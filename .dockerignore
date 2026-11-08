@@ -1,0 +1,9 @@
+.venv
+.git
+.pytest_cache
+__pycache__
+*.pyc
+ui/node_modules
+ui/.next
+logs/
+tests/

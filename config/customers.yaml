@@ -1,0 +1,70 @@
+customers:
+  - customer_id: "CUST001"
+    username: "jsmith"
+    password: "password123"
+    full_name: "John Smith"
+    email: "john.smith@example.com"
+    phone: "555-0101"
+    addresses:
+      - street: "456 Main St"
+        city: "Springfield"
+        state: "IL"
+        zip: "62701"
+        type: "primary"
+      - street: "PO Box 100"
+        city: "Springfield"
+        state: "IL"
+        zip: "62702"
+        type: "mailing"
+    accounts:
+      - account_id: "ACC-1001"
+        type: "checking"
+        balance: 5200.00
+      - account_id: "ACC-1002"
+        type: "savings"
+        balance: 15000.00
+
+  - customer_id: "CUST002"
+    username: "mjones"
+    password: "password123"
+    full_name: "Maria Jones"
+    email: "maria.jones@example.com"
+    phone: "555-0102"
+    addresses:
+      - street: "789 Oak Ave"
+        city: "Portland"
+        state: "OR"
+        zip: "97201"
+        type: "primary"
+    accounts:
+      - account_id: "ACC-2001"
+        type: "checking"
+        balance: 3400.00
+
+  - customer_id: "CUST003"
+    username: "bwilson"
+    password: "password123"
+    full_name: "Bob Wilson"
+    email: "bob.wilson@example.com"
+    phone: "555-0103"
+    addresses:
+      - street: "321 Pine Rd"
+        city: "Austin"
+        state: "TX"
+        zip: "73301"
+        type: "primary"
+      - street: "100 Business Blvd"
+        city: "Austin"
+        state: "TX"
+        zip: "73344"
+        type: "mailing"
+    accounts:
+      - account_id: "ACC-3001"
+        type: "checking"
+        balance: 8750.00
+      - account_id: "ACC-3002"
+        type: "savings"
+        balance: 42000.00
+      - account_id: "ACC-3003"
+        type: "savings"
+        balance: 10000.00

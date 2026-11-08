@@ -1,0 +1,99 @@
+services:
+  registry:
+    build: .
+    command: uv run --no-sync python -m agents.registry.server
+    ports:
+      - "8000:8000"
+    env_file:
+      - docker/common.env
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      retries: 10
+
+  address-change:
+    build: .
+    command: uv run --no-sync python -m agents.address_change.server
+    ports:
+      - "8201:8201"
+    env_file:
+      - docker/common.env
+      - docker/address-change.env
+    depends_on:
+      registry:
+        condition: service_healthy
+
+  mail-hold:
+    build: .
+    command: uv run --no-sync python -m agents.mail_hold.server
+    ports:
+      - "8202:8202"
+    env_file:
+      - docker/common.env
+      - docker/mail-hold.env
+    depends_on:
+      registry:
+        condition: service_healthy
+
+  new-account:
+    build: .
+    command: uv run --no-sync python -m agents.new_account.server
+    ports:
+      - "8203:8203"
+    env_file:
+      - docker/common.env
+      - docker/new-account.env
+    depends_on:
+      registry:
+        condition: service_healthy
+
+  close-account:
+    build: .
+    command: uv run --no-sync python -m agents.close_account.server
+    ports:
+      - "8204:8204"
+    env_file:
+      - docker/common.env
+      - docker/close-account.env
+    depends_on:
+      registry:
+        condition: service_healthy
+
+  command:
+    build: .
+    command: uv run --no-sync python -m agents.command.server
+    ports:
+      - "8100:8100"
+    env_file:
+      - docker/common.env
+    depends_on:
+      address-change:
+        condition: service_started
+      mail-hold:
+        condition: service_started
+      new-account:
+        condition: service_started
+      close-account:
+        condition: service_started
+
+  gateway:
+    build: .
+    command: uv run --no-sync python -m agents.gateway.server
+    ports:
+      - "8300:8300"
+    env_file:
+      - docker/common.env
+    depends_on:
+      command:
+        condition: service_started
+
+  ui:
+    build: ./ui
+    ports:
+      - "3000:3000"
+    env_file:
+      - docker/ui.env
+    volumes:
+      - ./config:/config:ro
+    depends_on:
+      - gateway

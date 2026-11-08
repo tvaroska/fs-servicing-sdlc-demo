@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+*.whl
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# uv
+.python-version
+
+# Environment files (templates and docker/*.env are tracked)
+.env
+.env.*
+!.env.example
+ui/.env
+ui/.env.*
+!ui/.env.local.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Testing & linting
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# SQLite
+*.db
+*.sqlite3
+
+# Logs
+logs/
+
+# Node.js / Next.js
+node_modules/
+ui/node_modules/
+ui/.next/
+ui/out/
