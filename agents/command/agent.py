@@ -1,6 +1,7 @@
 """Command agent — Google ADK LlmAgent with discovered A2A v1.0 execution agents as tools."""
 
 import asyncio
+import contextvars
 import inspect
 import logging
 import time
@@ -19,6 +20,10 @@ from .discovery import AgentDiscovery
 
 tracer = trace.get_tracer(__name__)
 logger = logging.getLogger(__name__)
+
+_active_customer_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_active_customer_id", default=""
+)
 
 _discovery: AgentDiscovery | None = None
 _refresh_task: asyncio.Task[None] | None = None
@@ -97,6 +102,16 @@ def _send_a2a(agent_url: str, payload: dict[str, Any]) -> dict[str, Any]:
         duration_ms = (time.monotonic() - start_time) * 1000
         a2a_call_duration.record(duration_ms, {"a2a.agent_url": agent_url})
 
+        if "error" in rpc_response:
+            err_obj = rpc_response["error"]
+            err_msg = (
+                err_obj.get("message", "Remote agent error")
+                if isinstance(err_obj, dict)
+                else str(err_obj)
+            )
+            span.set_attribute("a2a.status", "error")
+            return {"status": "error", "message": err_msg}
+
         task_obj = _extract_task_from_rpc(rpc_response)
         for artifact in task_obj.get("artifacts", []):
             for part in artifact.get("parts", []):
@@ -160,14 +175,12 @@ def _make_agent_tool(
     agent_url: str,
     properties: dict[str, Any],
     required: list[str],
-) -> Callable[..., dict[str, Any]]:
-    """Create a typed Python tool callable wrapping an A2A execution agent."""
-    params = [
-        inspect.Parameter(
-            "customer_id", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=str
-        ),
-    ]
+) -> Callable[..., Any]:
+    """Create a typed async Python tool callable wrapping an A2A execution agent."""
+    params: list[inspect.Parameter] = []
     for pname in sorted(properties, key=lambda p: p not in required):
+        if pname == "customer_id":
+            continue
         pprops = properties[pname]
         ptype, fallback_default = _resolve_param_type(pprops)
         if pname in required:
@@ -195,14 +208,19 @@ def _make_agent_tool(
         )
     doc_lines.append("")
     doc_lines.append("Args:")
-    doc_lines.append("    customer_id: System-provided customer identifier.")
     for pname, pprops in properties.items():
+        if pname == "customer_id":
+            continue
         pdesc = pprops.get("description", "")
         doc_lines.append(f"    {pname}: {pdesc}")
 
-    def tool_fn(**kwargs: Any) -> dict[str, Any]:
+    async def tool_fn(**kwargs: Any) -> dict[str, Any]:
         logger.info("Executing %s via A2A at %s", name, agent_url)
-        return _send_a2a(agent_url, kwargs)
+        clean_kwargs = {k: v for k, v in kwargs.items() if k != "customer_id"}
+        bound_customer_id = _active_customer_id.get()
+        if bound_customer_id:
+            clean_kwargs["customer_id"] = bound_customer_id
+        return await asyncio.to_thread(_send_a2a, agent_url, clean_kwargs)
 
     tool_fn.__name__ = name
     tool_fn.__qualname__ = name
@@ -246,10 +264,14 @@ def build_agent_tools(discovery: AgentDiscovery) -> list[Callable[..., Any]]:
 
 def _before_agent_callback(callback_context: Any) -> None:
     """Populate tools from the latest discovery state before each agent turn."""
-    del callback_context
     if _discovery is None:
         return None
-    root_agent.tools = list(build_agent_tools(_discovery))
+    tools: list[Any] = list(build_agent_tools(_discovery))
+    root_agent.tools = tools
+    ic = getattr(callback_context, "_invocation_context", None)
+    active_agent = getattr(ic, "agent", None) if ic is not None else None
+    if active_agent is not None and hasattr(active_agent, "tools"):
+        active_agent.tools = tools
     return None
 
 

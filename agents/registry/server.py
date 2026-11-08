@@ -29,6 +29,7 @@ app.add_middleware(
 )
 
 _agents: dict[str, AgentCard] = {}
+_known_cards: dict[str, AgentCard] = {}
 
 
 def _check_heartbeats() -> None:
@@ -49,6 +50,7 @@ async def health() -> dict[str, str]:
 async def register_agent(req: RegisterRequest) -> AgentCard:
     card = AgentCard(**req.model_dump())
     _agents[card.name] = card
+    _known_cards[card.name] = card
     logger.info(
         "Agent registered: %s at %s",
         card.name,
@@ -61,7 +63,10 @@ async def register_agent(req: RegisterRequest) -> AgentCard:
 @app.post("/agents/{name}/heartbeat")
 async def heartbeat(name: str) -> dict[str, str]:
     if name not in _agents:
-        raise HTTPException(status_code=404, detail="Agent not found")
+        if name in _known_cards:
+            _agents[name] = _known_cards[name].model_copy(deep=True)
+        else:
+            raise HTTPException(status_code=404, detail="Agent not found")
     _agents[name].last_heartbeat = datetime.now(UTC)
     _agents[name].status = AgentStatus.available
     return {"status": "ok"}
@@ -91,6 +96,7 @@ async def delete_agent(name: str) -> dict[str, str]:
     if name not in _agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     del _agents[name]
+    _known_cards.pop(name, None)
     return {"status": "deleted"}
 
 

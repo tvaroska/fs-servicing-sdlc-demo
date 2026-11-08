@@ -15,6 +15,7 @@ CALLBACK_WINDOW_SECONDS = 30 * 60
 VALID_HANDOFF_TAGS: frozenset[str] = frozenset(
     {
         "handoff",
+        "customer_requested",
         "complaint",
         "possible_takeover",
         "fraud_case",
@@ -238,3 +239,6 @@ async def create_handoff(
         },
     )
     return row
+
+
+open_handoff = create_handoff

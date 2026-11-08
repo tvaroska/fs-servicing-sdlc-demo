@@ -16,7 +16,7 @@ from bank.common.ids import (
     HEADER_IDENTITY,
     HEADER_REQUEST_ID,
 )
-from bank.common.keys import DEFAULT_AGENT_KEYS
+from bank.common.keys import load_agent_keys
 from bank.common.store import InMemoryBackend, SqlBackend
 from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
@@ -69,8 +69,9 @@ async def test_core_auth_matrix_refuses_and_records_blocked_attempts(core_env: d
     cp_store: ControlPlaneStore = core_env["cp_store"]
 
     john_id = issue_identity_token("CUST001", "customer")
-    close_key = str(DEFAULT_AGENT_KEYS["close_account"]["key"])
-    addr_key = str(DEFAULT_AGENT_KEYS["address_change"]["key"])
+    agent_keys = load_agent_keys()
+    close_key = str(agent_keys["close_account"]["key"])
+    addr_key = str(agent_keys["address_change"]["key"])
 
     # 1. Missing agent key
     r_no_key = await client.get(
@@ -239,8 +240,9 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
     client: httpx.AsyncClient = core_env["client"]
     john_id = issue_identity_token("CUST001", "customer")
     maria_id = issue_identity_token("CUST002", "customer")
-    close_key = str(DEFAULT_AGENT_KEYS["close_account"]["key"])
-    open_key = str(DEFAULT_AGENT_KEYS["open_account"]["key"])
+    agent_keys = load_agent_keys()
+    close_key = str(agent_keys["close_account"]["key"])
+    open_key = str(agent_keys["open_account"]["key"])
 
     # 1. Maria ($3,400 in ACC-2001) tries $7,500 -> insufficient_funds + $750 suggestion
     maria_vals = {

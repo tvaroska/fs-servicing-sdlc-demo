@@ -1,10 +1,30 @@
 """Shared test fixtures and helpers for A2A v1.0 agent tests."""
 
+import atexit
+import os
+import shutil
+import tempfile
 import uuid
+from pathlib import Path
 
 import httpx
+import pytest
+
+from bank.common.keys import write_all_keys
 
 A2A_HEADERS = {"A2A-Version": "1.0"}
+
+_SESSION_SECRETS_DIR = Path(tempfile.mkdtemp(prefix="fs_secrets_"))
+write_all_keys(_SESSION_SECRETS_DIR)
+os.environ["FS_SECRETS_DIR"] = str(_SESSION_SECRETS_DIR)
+atexit.register(shutil.rmtree, _SESSION_SECRETS_DIR, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _session_secrets_dir() -> str:
+    """Return the session-scoped temporary secrets directory (`FS_SECRETS_DIR`)."""
+    os.environ["FS_SECRETS_DIR"] = str(_SESSION_SECRETS_DIR)
+    return str(_SESSION_SECRETS_DIR)
 
 
 def a2a_request(payload: dict) -> dict:

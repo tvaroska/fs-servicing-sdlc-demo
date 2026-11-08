@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table
 
 from bank.common.ids import HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys
+from bank.common.keys import load_service_keys, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.control_plane.store import ControlPlaneStore
 from bank.records.store import AuditEventCreate, EventActor, RecordsStore
@@ -132,6 +132,11 @@ class CoreStore:
         self._seeded = False
 
     async def initialize(self, *, seed: bool = True) -> None:
+        require_service_keys_present(
+            public_keys=("web_identity", "control_plane_approval"),
+            need_service_keys=True,
+            need_agent_keys=True,
+        )
         await self.backend.initialize()
         if seed and not self._seeded:
             from bank.core.seed import seed_core_from_yaml
@@ -182,7 +187,7 @@ class CoreStore:
         if self.records_store is not None:
             await self.records_store.append_event(payload)
             return
-        svc_key = load_service_keys().get("core", "svc_key_core_v1")
+        svc_key = load_service_keys()["core"]
         headers = {HEADER_SERVICE_KEY: svc_key}
         body = payload.model_dump(mode="json")
         if self.records_client is not None:
@@ -190,3 +195,17 @@ class CoreStore:
         elif self.records_url:
             async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
                 await client.post("/events", json=body, headers=headers)
+
+    async def send_notice(self, notice_payload: Mapping[str, Any]) -> None:
+        """Emit a customer notice to `RecordsStore`, `records_client`, or `records_url`."""
+        body = dict(notice_payload)
+        if self.records_store is not None:
+            await self.records_store.add_notice(body)
+            return
+        svc_key = load_service_keys()["core"]
+        headers = {HEADER_SERVICE_KEY: svc_key}
+        if self.records_client is not None:
+            await self.records_client.post("/notices", json=body, headers=headers)
+        elif self.records_url:
+            async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
+                await client.post("/notices", json=body, headers=headers)

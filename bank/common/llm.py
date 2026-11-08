@@ -7,7 +7,7 @@ import os
 from google.adk.models.lite_llm import LiteLlm
 
 from bank.common.ids import build_litellm_metadata_header
-from bank.common.keys import load_model_keys
+from bank.common.keys import MissingKeyMaterialError, load_model_keys
 
 DEFAULT_MODEL_ALIAS = "fs-default"
 DEFAULT_MODEL_GATEWAY_URL = "http://localhost:4000/v1"
@@ -28,7 +28,13 @@ def build_litellm_model(
     resolved_key = api_key or os.getenv("FS_MODEL_GATEWAY_KEY")
     if not resolved_key:
         model_keys = load_model_keys()
-        resolved_key = model_keys.get(agent_name, f"model_key_{agent_name}_v1")
+        if agent_name not in model_keys:
+            msg = (
+                f"Model key for {agent_name!r} is missing from model_keys.yaml. "
+                "Run `python scripts/gen_keys.py`."
+            )
+            raise MissingKeyMaterialError(msg)
+        resolved_key = model_keys[agent_name]
 
     extra_headers: dict[str, str] = {}
     if request_id and conversation_id:

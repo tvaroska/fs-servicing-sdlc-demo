@@ -61,13 +61,12 @@ class A2AClient:
         context_id: str,
     ) -> dict[str, Any]:
         """Send an A2A v1.0 SendMessage JSON-RPC request."""
+        effective_payload = {**payload, "session_id": task_id} if task_id else dict(payload)
         message: dict[str, Any] = {
             "messageId": str(uuid.uuid4()),
             "role": "ROLE_USER",
-            "parts": [{"data": payload}],
+            "parts": [{"data": effective_payload}],
         }
-        if task_id:
-            message["taskId"] = task_id
         if context_id:
             message["contextId"] = context_id
 
@@ -97,7 +96,6 @@ class A2AClient:
             else raw_result
         )
 
-        a2a_task_id = task_obj.get("id", "")
         status = task_obj.get("status", {})
         task_state = _normalize_task_state(status.get("state", ""))
 
@@ -111,8 +109,11 @@ class A2AClient:
             if response_data:
                 break
 
+        a2a_task_id = str(response_data.get("session_id") or task_obj.get("id", ""))
+
         parsed: dict[str, Any] = {
             "response": response_data.get("response", ""),
+            "status": response_data.get("status", task_state or "completed"),
             "task_id": a2a_task_id,
             "task_state": task_state,
         }

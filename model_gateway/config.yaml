@@ -1,0 +1,14 @@
+model_list:
+  - model_name: fs-default
+    litellm_params:
+      model: os.environ/FS_MODEL_UPSTREAM
+      vertex_location: os.environ/FS_MODEL_LOCATION
+
+litellm_settings:
+  custom_auth: model_gateway.custom_auth.user_api_key_auth
+  callbacks:
+    - model_gateway.records_logger.RecordsLoggerCallback
+  drop_params: true
+
+general_settings:
+  disable_spend_logs: true

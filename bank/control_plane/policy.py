@@ -180,3 +180,38 @@ class PolicyEngine:
             payout=spec.get("payout"),
             policy_hash=self.policy_hash,
         )
+
+
+async def decide_and_record(
+    store: Any,
+    *,
+    action: str,
+    facts: Mapping[str, Any] | None = None,
+    request_id: str = "req_policy",
+    conversation_id: str = "conv_system",
+    customer_id: str | None = None,
+) -> PolicyDecision:
+    """Evaluate `policy.yaml` (including active 10-min OTP window) and record `policy_decided`."""
+    from bank.control_plane.otp import has_valid_plan_otp_window
+
+    reused = None
+    if customer_id and conversation_id:
+        reused = await has_valid_plan_otp_window(
+            store,
+            customer_id=customer_id,
+            conversation_id=conversation_id,
+        )
+    decision: PolicyDecision = store.policy.decide(
+        action,
+        facts,
+        recent_otp_verified=reused is not None,
+    )
+    await store.record_event(
+        request_id=request_id,
+        conversation_id=conversation_id,
+        event_type="policy_decided",
+        actor_kind="service",
+        actor_id="control_plane",
+        data=decision.model_dump(mode="json"),
+    )
+    return decision

@@ -22,7 +22,7 @@ from agents.common.metrics import (
     request_duration,
 )
 
-from .agent import _send_a2a, get_discovery
+from .agent import _active_customer_id, _send_a2a, get_discovery
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -58,15 +58,16 @@ class CommandAgentExecutor(AgentExecutor):
 
             task_id = context.task_id or ""
             context_id = context.context_id or ""
+            session_id = str(payload.get("session_id") or task_id)
 
             try:
                 if input_mode == "form" and workflow_type and payload.get("form_data"):
                     result = await self._handle_form(
-                        customer_id, workflow_type, payload["form_data"]
+                        customer_id, workflow_type, payload["form_data"], task_id=session_id
                     )
                 else:
                     result = await self._handle_text(
-                        customer_id, payload.get("text", ""), task_id, context_id
+                        customer_id, payload.get("text", ""), session_id, context_id
                     )
             except Exception:
                 logger.exception("Command agent execution failed")
@@ -75,6 +76,7 @@ class CommandAgentExecutor(AgentExecutor):
                     "status": "failed",
                     "response": "Sorry, something went wrong processing your request.",
                 }
+            result["session_id"] = session_id
 
             duration_ms = (time.monotonic() - start_time) * 1000
             request_duration.record(duration_ms, metric_attrs)
@@ -111,10 +113,26 @@ class CommandAgentExecutor(AgentExecutor):
         await updater.cancel()
 
     async def _handle_form(
-        self, customer_id: str, workflow_type: str, form_data: dict[str, Any]
+        self,
+        customer_id: str,
+        workflow_type: str,
+        form_data: dict[str, Any],
+        *,
+        task_id: str = "",
     ) -> dict[str, Any]:
         """Route structured form submission directly to execution agent, bypassing LLM."""
         logger.info("Form submission from %s: %s", customer_id, workflow_type)
+
+        if task_id and hasattr(self._session_service, "get_session"):
+            maybe_coro = self._session_service.get_session(
+                app_name="command_agent",
+                user_id=customer_id,
+                session_id=task_id,
+            )
+            if asyncio.iscoroutine(maybe_coro):
+                sess = await maybe_coro
+                if sess and getattr(sess, "state", None):
+                    sess.state.pop("pending_approval", None)
 
         discovery = get_discovery()
         if not discovery or workflow_type not in discovery.agents:
@@ -125,9 +143,15 @@ class CommandAgentExecutor(AgentExecutor):
 
         card = discovery.agents[workflow_type]
         agent_url = card.get("url", "")
-        payload = {"customer_id": customer_id, **form_data}
+        payload = {**form_data, "customer_id": customer_id}
         result = await asyncio.to_thread(_send_a2a, agent_url, payload)
-        message = result.get("message", result.get("status", "Request processed"))
+        errors_list = result.get("errors")
+        if isinstance(errors_list, list) and errors_list:
+            message = "; ".join(str(e) for e in errors_list)
+        else:
+            message = result.get("message") or "Request processed"
+        if result.get("status") in ("error", "failed", "refused"):
+            return {"status": "failed", "response": message}
         return {"status": "completed", "response": message}
 
     async def _handle_text(
@@ -158,17 +182,21 @@ class CommandAgentExecutor(AgentExecutor):
                 session_id=task_id,
                 state={"customer_id": customer_id},
             )
+        elif session.state:
+            session.state.pop("pending_approval", None)
 
         message = Content(parts=[Part(text=text)], role="user")
         response_text = ""
 
         event_count = 0
+        token = _active_customer_id.set(customer_id)
         try:
             async with asyncio.timeout(LLM_TIMEOUT):
                 async for event in self._runner.run_async(
                     user_id=customer_id,
                     session_id=session.id,
                     new_message=message,
+                    state_delta={"pending_approval": None},
                 ):
                     event_count += 1
                     if hasattr(event, "content") and event.content and event.content.parts:
@@ -180,6 +208,12 @@ class CommandAgentExecutor(AgentExecutor):
                         break
         except TimeoutError:
             logger.warning("Chat timed out for customer %s", customer_id)
+            return {
+                "status": "failed",
+                "response": "The request timed out. Please try again.",
+            }
+        finally:
+            _active_customer_id.reset(token)
 
         updated_session = await self._session_service.get_session(
             app_name="command_agent",
@@ -193,6 +227,8 @@ class CommandAgentExecutor(AgentExecutor):
         )
 
         if pending:
+            if updated_session and updated_session.state is not None:
+                updated_session.state.pop("pending_approval", None)
             discovery = get_discovery()
             workflow_type = pending["workflow_type"]
             card = discovery.agents.get(workflow_type, {}) if discovery else {}

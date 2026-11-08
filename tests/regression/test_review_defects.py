@@ -61,13 +61,6 @@ def probe_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P1: Gateway clears completed task_id so turn 2 starts a fresh ADK session. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p1_multiturn_chat_retains_previous_turn(probe_env: dict[str, Any]) -> None:
     """P1: Send turn 1 and turn 2 with the returned task_id; assert turn 2 sees turn 1."""
@@ -86,13 +79,6 @@ async def test_p1_multiturn_chat_retains_previous_turn(probe_env: dict[str, Any]
     assert "I need to change my address" in llm.seen[-1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P2: customer_id is in LLM tool signature and model-chosen CUST002 reaches "
-        "specialist. Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p2_model_picks_customer(probe_env: dict[str, Any]) -> None:
     """P2: Logged in as CUST001, scripted model calls tool with customer_id='CUST002'."""
@@ -130,13 +116,6 @@ async def test_p2_model_picks_customer(probe_env: dict[str, Any]) -> None:
     assert outbound[-1]["payload"]["customer_id"] == "CUST001"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P3: _handle_form merges form_data after customer_id, allowing form override. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p3_form_overrides_identity(probe_env: dict[str, Any]) -> None:
     """P3: Submit form_data containing customer_id='CUST002' as CUST001."""
@@ -155,13 +134,6 @@ async def test_p3_form_overrides_identity(probe_env: dict[str, Any]) -> None:
     assert outbound[-1]["payload"]["customer_id"] == "CUST001"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P4: _handle_form falls back to result['status'] == 'error' instead of errors list. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p4_validation_errors_surface_message(probe_env: dict[str, Any]) -> None:
     """P4: Submit a 120-day mail hold via form; assert user sees the 90-day limit message."""
@@ -181,13 +153,6 @@ async def test_p4_validation_errors_surface_message(probe_env: dict[str, Any]) -
     assert "cannot exceed 90 days" in r.get("response", "")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P5: _send_a2a ignores JSON-RPC error and returns 'Request processed'. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p5_specialist_crash_reports_failure(probe_env: dict[str, Any]) -> None:
     """P5: Send city=5 to Address Change so specialist throws; assert failure reported."""
@@ -244,13 +209,6 @@ def test_p7_nan_inf_negative_deposit_refused(bad_deposit: Any) -> None:
     assert "account_number" not in res
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P8: pending_approval remains in ADK session state after form approval. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p8_approval_card_cleared_after_approval(probe_env: dict[str, Any]) -> None:
     """P8: Trigger high-risk tool in turn 1, approve via form, chat in turn 2 on same task_id."""
@@ -286,13 +244,6 @@ async def test_p8_approval_card_cleared_after_approval(probe_env: dict[str, Any]
     assert r2.get("approval_form") is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P9: LLM timeout is caught and returns status='completed' with empty response ''. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_p9_llm_timeout_returns_failure(
     probe_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -317,13 +268,6 @@ async def test_p9_llm_timeout_returns_failure(
     assert r.get("status") == "failed"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "P10: _make_agent_tool builds sync tool functions using sync httpx.Client on the "
-        "event loop. Fixed in Pass B."
-    ),
-)
 def test_p10_tool_http_calls_do_not_block_event_loop() -> None:
     """P10: Tool functions built from discovery must be async coroutines."""
     discovery = build_seeded_discovery()
@@ -351,13 +295,6 @@ async def test_c1_usps_default_host_and_parameter_rules() -> None:
         mock_http.assert_not_called()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "C2: Heartbeat after registry restart returns 404 and agent never re-registers. "
-        "Fixed in Pass B."
-    ),
-)
 @pytest.mark.asyncio
 async def test_c2_agent_re_registers_after_registry_restart() -> None:
     """C2: Clear registry map, send heartbeat, and assert specialist is listed again."""

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from bank.common.identity import IdentityClaims, IdentityTokenError, Role, verify_identity_token
@@ -445,6 +446,34 @@ def create_control_plane_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/queue/{approval_id}/decision")
+    async def post_queue_decision(
+        approval_id: str,
+        req: StaffDecisionRequest,
+        claims: OpsOrRiskOrCooClaims,
+    ) -> Any:
+        try:
+            return await record_staff_decision(
+                cp_store,
+                approval_id,
+                staff_id=claims.sub,
+                decision=req.decision,
+                reason=req.reason,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            msg = str(exc)
+            code = (
+                "callback_required_before_approve"
+                if "call-back" in msg
+                else "invalid_staff_decision"
+            )
+            return JSONResponse(
+                status_code=409,
+                content={"code": code, "message": msg, "detail": msg},
+            )
 
     @app.post("/handoffs")
     async def post_handoffs(req: HandoffCreateRequest) -> dict[str, Any]:

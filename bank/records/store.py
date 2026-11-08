@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
+from bank.common.keys import require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.records.anchor import append_anchor, verify_anchors_against_events
 from bank.records.chain import (
@@ -212,6 +213,12 @@ class RecordsStore:
         self._append_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
+        if self._private_key_pem is None or self._public_key_pem is None:
+            require_service_keys_present(
+                private_keys=("records_signing",),
+                public_keys=("records_signing",),
+                need_service_keys=True,
+            )
         await self.backend.initialize()
 
     async def close(self) -> None:

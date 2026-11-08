@@ -33,7 +33,11 @@ from bank.common.ids import (
     META_IDENTITY,
     META_REQUEST_ID,
 )
-from bank.common.keys import load_service_keys
+from bank.common.keys import (
+    MissingKeyMaterialError,
+    load_service_keys,
+    require_service_keys_present,
+)
 from bank.common.servicing import ServiceResult, ServicingPayload
 
 logger = logging.getLogger(__name__)
@@ -93,6 +97,7 @@ class ServicingAgentExecutor(AgentExecutor):
         if handler is None and adk_node is None:
             msg = "ServicingAgentExecutor requires either `handler` or `adk_node`"
             raise ValueError(msg)
+        require_service_keys_present(need_service_keys=True)
         self.agent_name = agent_name
         self._handler = handler
         self._adk_node = adk_node
@@ -119,7 +124,14 @@ class ServicingAgentExecutor(AgentExecutor):
     ) -> None:
         if not self._records_url and self._records_client is None:
             return
-        svc_key = load_service_keys().get(self.agent_name, f"svc_key_{self.agent_name}_v1")
+        svc_keys = load_service_keys()
+        if self.agent_name not in svc_keys:
+            msg = (
+                f"Service key for {self.agent_name!r} is missing from service_keys.yaml. "
+                "Run `python scripts/gen_keys.py`."
+            )
+            raise MissingKeyMaterialError(msg)
+        svc_key = svc_keys[self.agent_name]
         entry = {
             "request_id": request_id,
             "conversation_id": conversation_id,
@@ -173,11 +185,12 @@ class ServicingAgentExecutor(AgentExecutor):
                 parts=[genai_types.Part.from_text(text=prompt_text)],
             )
 
+        session_id = str(meta.get("conversation_id") or task_id)
         last_output: dict[str, Any] | None = None
         last_text_parts: list[str] = []
         async for event in self._runner.run_async(
             user_id=str(meta.get("customer_id") or "specialist"),
-            session_id=task_id,
+            session_id=session_id,
             new_message=new_message,
             state_delta=state_delta,
         ):
@@ -192,7 +205,7 @@ class ServicingAgentExecutor(AgentExecutor):
         session = await self._session_service.get_session(
             app_name=self.agent_name,
             user_id=str(meta.get("customer_id") or "specialist"),
-            session_id=task_id,
+            session_id=session_id,
         )
         if session and isinstance(session.state.get("service_result"), dict):
             return _coerce_service_result(session.state["service_result"])

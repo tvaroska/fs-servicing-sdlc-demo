@@ -1,9 +1,15 @@
-"""Ed25519 keypairs and static service/agent/model key material management."""
+"""Ed25519 keypairs and static service/agent/model key material management.
+
+All keys are generated randomly via `scripts/gen_keys.py` (`Ed25519PrivateKey.generate()`
+and `secrets.token_urlsafe(32)`) and written with mode `0600` to `secrets/` (gitignored).
+There are zero deterministic seeds and zero fallback key constants in the repository:
+all loaders fail closed with `MissingKeyMaterialError` when key files are missing.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -20,62 +26,61 @@ KEY_NAMES: tuple[str, ...] = (
     "card_vendor",
 )
 
-DEFAULT_SERVICE_KEYS: dict[str, str] = {
-    "orchestrator": "svc_key_orchestrator_v1",
-    "control_plane": "svc_key_control_plane_v1",
-    "core": "svc_key_core_v1",
-    "channel": "svc_key_channel_v1",
-    "egress": "svc_key_egress_v1",
-    "model_gateway": "svc_key_model_gateway_v1",
-    "address_change": "svc_key_address_change_v1",
-    "mail_hold": "svc_key_mail_hold_v1",
-    "open_account": "svc_key_open_account_v1",
-    "close_account": "svc_key_close_account_v1",
+SERVICE_NAMES: tuple[str, ...] = (
+    "orchestrator",
+    "control_plane",
+    "core",
+    "channel",
+    "egress",
+    "model_gateway",
+    "address_change",
+    "mail_hold",
+    "open_account",
+    "close_account",
+)
+
+AGENT_SCOPES: dict[str, list[str]] = {
+    "orchestrator": ["handles:read", "facts:read"],
+    "address_change": ["facts:read", "address:write"],
+    "mail_hold": ["facts:read", "mail_hold:write"],
+    "open_account": [
+        "facts:read",
+        "handles:read",
+        "accounts:transfer",
+        "accounts:open",
+    ],
+    "close_account": [
+        "facts:read",
+        "handles:read",
+        "accounts:transfer",
+        "accounts:close",
+        "cards:cancel",
+    ],
+    "auditor": ["reconciliation:read", "facts:read", "handles:read"],
 }
 
-DEFAULT_AGENT_KEYS: dict[str, dict[str, Any]] = {
-    "orchestrator": {
-        "key": "agent_key_orchestrator_v1",
-        "scopes": ["handles:read", "facts:read"],
-    },
-    "address_change": {
-        "key": "agent_key_address_change_v1",
-        "scopes": ["facts:read", "address:write"],
-    },
-    "mail_hold": {
-        "key": "agent_key_mail_hold_v1",
-        "scopes": ["facts:read", "mail_hold:write"],
-    },
-    "open_account": {
-        "key": "agent_key_open_account_v1",
-        "scopes": ["facts:read", "handles:read", "accounts:transfer", "accounts:open"],
-    },
-    "close_account": {
-        "key": "agent_key_close_account_v1",
-        "scopes": [
-            "facts:read",
-            "handles:read",
-            "accounts:transfer",
-            "accounts:close",
-            "cards:cancel",
-        ],
-    },
-    "auditor": {
-        "key": "agent_key_auditor_v1",
-        "scopes": ["reconciliation:read", "facts:read", "handles:read"],
-    },
-}
+MODEL_AGENT_NAMES: tuple[str, ...] = (
+    "orchestrator",
+    "address_change",
+)
 
-DEFAULT_MODEL_KEYS: dict[str, str] = {
-    "orchestrator": "model_key_orchestrator_v1",
-    "address_change": "model_key_address_change_v1",
-}
+EGRESS_KEY_NAMES: tuple[str, ...] = (
+    "orchestrator",
+    "address_change",
+    "card_vendor_credential",
+)
 
-DEFAULT_EGRESS_KEYS: dict[str, str] = {
-    "orchestrator": "egress_key_orchestrator_v1",
-    "address_change": "egress_key_address_change_v1",
-    "card_vendor_credential": "vendor_bearer_springfield_bank_v1",
-}
+
+class MissingKeyMaterialError(RuntimeError):
+    """Raised when required key files in `secrets/` are missing or malformed."""
+
+
+def _missing_error(path: Path, detail: str = "") -> MissingKeyMaterialError:
+    suffix = f" ({detail})" if detail else ""
+    return MissingKeyMaterialError(
+        f"Missing or invalid key file {path}{suffix}. "
+        "Run `python scripts/gen_keys.py` before starting services."
+    )
 
 
 def get_secrets_dir() -> Path:
@@ -86,10 +91,9 @@ def get_secrets_dir() -> Path:
     return REPO_ROOT / "secrets"
 
 
-def derive_ed25519_keypair_pem(name: str) -> tuple[bytes, bytes]:
-    """Derive a deterministic Ed25519 (private_pem, public_pem) pair for `name`."""
-    seed = hashlib.sha256(f"fs-servicing-ed25519-v1:{name}".encode()).digest()
-    priv = Ed25519PrivateKey.from_private_bytes(seed)
+def generate_ed25519_keypair_pem() -> tuple[bytes, bytes]:
+    """Generate a fresh random Ed25519 `(private_pem, public_pem)` pair."""
+    priv = Ed25519PrivateKey.generate()
     priv_pem = priv.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
@@ -103,69 +107,102 @@ def derive_ed25519_keypair_pem(name: str) -> tuple[bytes, bytes]:
 
 
 def load_private_key_pem(name: str, secrets_dir: Path | None = None) -> bytes:
-    """Load `<name>.ed25519` from `secrets_dir`, falling back to deterministic key."""
+    """Load `<name>.ed25519` from `secrets_dir`, failing closed if missing."""
     base = secrets_dir or get_secrets_dir()
     path = base / f"{name}.ed25519"
-    if path.is_file():
-        return path.read_bytes()
-    priv_pem, _ = derive_ed25519_keypair_pem(name)
-    return priv_pem
+    if not path.is_file():
+        raise _missing_error(path)
+    data = path.read_bytes()
+    if not data.strip():
+        raise _missing_error(path, "empty private key file")
+    return data
 
 
 def load_public_key_pem(name: str, secrets_dir: Path | None = None) -> bytes:
-    """Load `<name>.ed25519.pub` from `secrets_dir`, falling back to deterministic key."""
+    """Load `<name>.ed25519.pub` from `secrets_dir`, failing closed if missing."""
     base = secrets_dir or get_secrets_dir()
     path = base / f"{name}.ed25519.pub"
-    if path.is_file():
-        return path.read_bytes()
-    _, pub_pem = derive_ed25519_keypair_pem(name)
-    return pub_pem
+    if not path.is_file():
+        raise _missing_error(path)
+    data = path.read_bytes()
+    if not data.strip():
+        raise _missing_error(path, "empty public key file")
+    return data
 
 
 def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `service_keys.yaml` mapping service name -> static secret key."""
     base = secrets_dir or get_secrets_dir()
     path = base / "service_keys.yaml"
-    if path.is_file():
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        if isinstance(raw.get("service_keys"), dict):
-            return {str(k): str(v) for k, v in raw["service_keys"].items()}
-    return dict(DEFAULT_SERVICE_KEYS)
+    if not path.is_file():
+        raise _missing_error(path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    mapping = raw.get("service_keys")
+    if not isinstance(mapping, dict) or not mapping:
+        raise _missing_error(path, "missing 'service_keys' mapping")
+    result = {str(k): str(v) for k, v in mapping.items() if str(v).strip()}
+    missing_svcs = [s for s in SERVICE_NAMES if s not in result]
+    if missing_svcs:
+        raise _missing_error(path, f"missing service keys for {missing_svcs}")
+    return result
 
 
 def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load `agent_keys.yaml` mapping agent name -> `{key, scopes}`."""
     base = secrets_dir or get_secrets_dir()
     path = base / "agent_keys.yaml"
-    if path.is_file():
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        if isinstance(raw.get("agent_keys"), dict):
-            return dict(raw["agent_keys"])
-    return {
-        k: {"key": v["key"], "scopes": list(v["scopes"])} for k, v in DEFAULT_AGENT_KEYS.items()
-    }
+    if not path.is_file():
+        raise _missing_error(path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    mapping = raw.get("agent_keys")
+    if not isinstance(mapping, dict) or not mapping:
+        raise _missing_error(path, "missing 'agent_keys' mapping")
+    result: dict[str, dict[str, Any]] = {}
+    for k, v in mapping.items():
+        if not isinstance(v, dict) or not str(v.get("key") or "").strip():
+            raise _missing_error(path, f"invalid agent key entry for {k!r}")
+        result[str(k)] = {
+            "key": str(v["key"]),
+            "scopes": [str(s) for s in (v.get("scopes") or [])],
+        }
+    missing_agents = [a for a in AGENT_SCOPES if a not in result]
+    if missing_agents:
+        raise _missing_error(path, f"missing agent keys for {missing_agents}")
+    return result
 
 
 def load_model_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `model_keys.yaml` mapping agent name -> model gateway key."""
     base = secrets_dir or get_secrets_dir()
     path = base / "model_keys.yaml"
-    if path.is_file():
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        if isinstance(raw.get("model_keys"), dict):
-            return {str(k): str(v) for k, v in raw["model_keys"].items()}
-    return dict(DEFAULT_MODEL_KEYS)
+    if not path.is_file():
+        raise _missing_error(path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    mapping = raw.get("model_keys")
+    if not isinstance(mapping, dict) or not mapping:
+        raise _missing_error(path, "missing 'model_keys' mapping")
+    result = {str(k): str(v) for k, v in mapping.items() if str(v).strip()}
+    missing_models = [m for m in MODEL_AGENT_NAMES if m not in result]
+    if missing_models:
+        raise _missing_error(path, f"missing model keys for {missing_models}")
+    return result
 
 
 def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `egress_keys.yaml` mapping agent name -> egress guard key."""
     base = secrets_dir or get_secrets_dir()
     path = base / "egress_keys.yaml"
-    if path.is_file():
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        if isinstance(raw.get("egress_keys"), dict):
-            return {str(k): str(v) for k, v in raw["egress_keys"].items()}
-    return dict(DEFAULT_EGRESS_KEYS)
+    if not path.is_file():
+        raise _missing_error(path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    mapping = raw.get("egress_keys")
+    if not isinstance(mapping, dict) or not mapping:
+        raise _missing_error(path, "missing 'egress_keys' mapping")
+    result = {str(k): str(v) for k, v in mapping.items() if str(v).strip()}
+    missing_egress = [e for e in EGRESS_KEY_NAMES if e not in result]
+    if missing_egress:
+        raise _missing_error(path, f"missing egress keys for {missing_egress}")
+    return result
 
 
 def get_all_keys_for_agent(agent_name: str, secrets_dir: Path | None = None) -> list[str]:
@@ -186,32 +223,81 @@ def get_all_keys_for_agent(agent_name: str, secrets_dir: Path | None = None) -> 
     return keys
 
 
+def require_service_keys_present(
+    secrets_dir: Path | None = None,
+    *,
+    private_keys: tuple[str, ...] = (),
+    public_keys: tuple[str, ...] = (),
+    need_service_keys: bool = False,
+    need_agent_keys: bool = False,
+    need_model_keys: bool = False,
+    need_egress_keys: bool = False,
+) -> None:
+    """Validate that required key files exist before a service starts."""
+    for name in private_keys:
+        load_private_key_pem(name, secrets_dir)
+    for name in public_keys:
+        load_public_key_pem(name, secrets_dir)
+    if need_service_keys:
+        load_service_keys(secrets_dir)
+    if need_agent_keys:
+        load_agent_keys(secrets_dir)
+    if need_model_keys:
+        load_model_keys(secrets_dir)
+    if need_egress_keys:
+        load_egress_keys(secrets_dir)
+
+
+def _write_secret_file(path: Path, content: bytes | str) -> None:
+    if isinstance(content, str):
+        path.write_text(content, encoding="utf-8")
+    else:
+        path.write_bytes(content)
+    path.chmod(0o600)
+
+
 def write_all_keys(secrets_dir: Path | None = None) -> Path:
-    """Write all Ed25519 keypairs and YAML key manifests into `secrets_dir`."""
+    """Generate fresh random Ed25519 keypairs and static YAML key manifests (`0600`)."""
     target = secrets_dir or get_secrets_dir()
     target.mkdir(parents=True, exist_ok=True)
     for name in KEY_NAMES:
-        priv_pem, pub_pem = derive_ed25519_keypair_pem(name)
-        priv_path = target / f"{name}.ed25519"
-        pub_path = target / f"{name}.ed25519.pub"
-        priv_path.write_bytes(priv_pem)
-        priv_path.chmod(0o600)
-        pub_path.write_bytes(pub_pem)
+        priv_pem, pub_pem = generate_ed25519_keypair_pem()
+        _write_secret_file(target / f"{name}.ed25519", priv_pem)
+        _write_secret_file(target / f"{name}.ed25519.pub", pub_pem)
 
-    (target / "service_keys.yaml").write_text(
-        yaml.safe_dump({"service_keys": DEFAULT_SERVICE_KEYS}, sort_keys=True),
-        encoding="utf-8",
+    service_keys = {
+        svc: f"svc_{svc}_{secrets.token_urlsafe(32)}" for svc in SERVICE_NAMES
+    }
+    agent_keys = {
+        agent: {
+            "key": f"agent_{agent}_{secrets.token_urlsafe(32)}",
+            "scopes": list(scopes),
+        }
+        for agent, scopes in AGENT_SCOPES.items()
+    }
+    model_keys = {
+        agent: f"model_{agent}_{secrets.token_urlsafe(32)}"
+        for agent in MODEL_AGENT_NAMES
+    }
+    egress_keys = {
+        name: f"egress_{name}_{secrets.token_urlsafe(32)}"
+        for name in EGRESS_KEY_NAMES
+    }
+
+    _write_secret_file(
+        target / "service_keys.yaml",
+        yaml.safe_dump({"service_keys": service_keys}, sort_keys=True),
     )
-    (target / "agent_keys.yaml").write_text(
-        yaml.safe_dump({"agent_keys": DEFAULT_AGENT_KEYS}, sort_keys=True),
-        encoding="utf-8",
+    _write_secret_file(
+        target / "agent_keys.yaml",
+        yaml.safe_dump({"agent_keys": agent_keys}, sort_keys=True),
     )
-    (target / "model_keys.yaml").write_text(
-        yaml.safe_dump({"model_keys": DEFAULT_MODEL_KEYS}, sort_keys=True),
-        encoding="utf-8",
+    _write_secret_file(
+        target / "model_keys.yaml",
+        yaml.safe_dump({"model_keys": model_keys}, sort_keys=True),
     )
-    (target / "egress_keys.yaml").write_text(
-        yaml.safe_dump({"egress_keys": DEFAULT_EGRESS_KEYS}, sort_keys=True),
-        encoding="utf-8",
+    _write_secret_file(
+        target / "egress_keys.yaml",
+        yaml.safe_dump({"egress_keys": egress_keys}, sort_keys=True),
     )
     return target

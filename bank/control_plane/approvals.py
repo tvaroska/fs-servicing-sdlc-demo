@@ -144,11 +144,25 @@ async def create_approval(
     return await _finalize_approval_if_ready(store, approval_id)
 
 
+async def get_approval(
+    store: ControlPlaneStore,
+    approval_id: str,
+) -> dict[str, Any] | None:
+    """Fetch an approval row by ID without exposing `otp_code`."""
+    row = await store.backend.select_one("approvals", where={"approval_id": approval_id})
+    if row is None:
+        return None
+    result = dict(row)
+    result.pop("otp_code", None)
+    return result
+
+
 async def record_customer_consent(
     store: ControlPlaneStore,
     approval_id: str,
     *,
     customer_id: str,
+    decision: str = "approve",
 ) -> dict[str, Any]:
     """Record customer consent on `approval_id` (`POST /approvals/{id}/consent`)."""
     row = await store.backend.select_one("approvals", where={"approval_id": approval_id})
@@ -161,6 +175,15 @@ async def record_customer_consent(
     if row["status"] == "locked":
         msg = "Approval is locked"
         raise ValueError(msg)
+
+    if decision == "reject":
+        await store.backend.update_rows(
+            "approvals",
+            where={"approval_id": approval_id},
+            values={"status": "rejected"},
+        )
+        updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
+        return dict(updated or row)
 
     completed = list(row.get("completed_steps") or [])
     if not any(s.get("type") == "consent" for s in completed):
@@ -180,3 +203,6 @@ async def record_customer_consent(
         )
 
     return await _finalize_approval_if_ready(store, approval_id)
+
+
+record_consent = record_customer_consent

@@ -90,7 +90,7 @@ def test_make_agent_tool_signature():
     )
     sig = inspect.signature(tool)
     params = list(sig.parameters.keys())
-    assert "customer_id" in params
+    assert "customer_id" not in params
     assert "street" in params
     assert "city" in params
 
@@ -196,15 +196,13 @@ def test_build_agent_tools_names():
 
 
 def test_build_agent_tools_excludes_customer_id():
-    """customer_id is not in tool parameters (except the first one we add)."""
+    """customer_id is never in tool parameters."""
     discovery = AgentDiscovery()
     discovery._agents = SAMPLE_AGENTS
     tools = build_agent_tools(discovery)
     addr_tool = next(t for t in tools if t.__name__ == "address_change")
     sig = inspect.signature(addr_tool)
-    # customer_id should be present (we add it explicitly)
-    assert "customer_id" in sig.parameters
-    # But schema fields like street, city should also be present
+    assert "customer_id" not in sig.parameters
     assert "street" in sig.parameters
     assert "city" in sig.parameters
 

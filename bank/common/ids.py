@@ -13,6 +13,8 @@ HEADER_IDENTITY = "x-fs-identity"
 HEADER_APPROVAL = "x-fs-approval"
 HEADER_AGENT_KEY = "x-fs-agent-key"
 HEADER_SERVICE_KEY = "x-fs-service-key"
+HEADER_EGRESS_KEY = "x-fs-egress-key"
+HEADER_VENDOR_CALL_ID = "x-vendor-call-id"
 HEADER_IDEMPOTENCY_STEP = "x-fs-idempotency-step"
 HEADER_LITELLM_METADATA = "x-litellm-spend-logs-metadata"
 

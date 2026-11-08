@@ -4,7 +4,4 @@ vendors:
     owner: "External Card Processor Inc."
     url: "http://localhost:8401"
     kid: "card-vendor-v1"
-    public_key_pem: |
-      -----BEGIN PUBLIC KEY-----
-      MCowBQYDK2VwAyEA8Aka2Xqg0W4mOF4DpXMGa7NCecAoSlNWmei0wn9stT0=
-      -----END PUBLIC KEY-----
+    public_key_file: "card_vendor.ed25519.pub"

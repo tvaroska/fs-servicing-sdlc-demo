@@ -1,0 +1,22 @@
+scenario: uc3_moving
+description: "Use Case 3 ('I'm moving') scripted model turns for offline CI and deterministic tests."
+turns:
+  - match_substring: "moving to 742 Evrgreen Ter"
+    tool_calls:
+      - name: address_change
+        args:
+          street: "742 Evrgreen Ter"
+          city: "Springfeld"
+          state: "IL"
+          zip_code: "62704"
+      - name: mail_hold
+        args:
+          start_date: "2026-03-16"
+          end_date: "2026-04-15"
+      - name: close_account
+        args:
+          account: "checking ending 1001"
+          payout_account: "savings ending 1002"
+          reason: "voluntary"
+  - match_substring: "No apartment, keep the PO Box"
+    response_text: "Got it — no apartment number and keeping your PO Box mailing address."

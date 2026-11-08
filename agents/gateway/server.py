@@ -53,6 +53,7 @@ class GatewayResponse(BaseModel):
     """Response returned to the channel."""
 
     response: str
+    status: str = "completed"
     channel: str
     customer_id: str
     task_id: str
@@ -154,13 +155,14 @@ async def receive_message(req: GatewayRequest) -> GatewayResponse:
             task_id, customer_id, req.channel,
         )
 
-    # Clear task if A2A reports terminal state
+    # Clear task if A2A reports canceled state (keep completed/active tasks for multi-turn)
     task_state = result.get("task_state", "")
-    if task_state in ("completed", "failed", "canceled"):
+    if task_state == "canceled":
         router.clear_task(task_id, customer_id)
 
     return GatewayResponse(
         response=response_text,
+        status=result.get("status", "completed"),
         channel=req.channel,
         customer_id=customer_id,
         task_id=task_id,

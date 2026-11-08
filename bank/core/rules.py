@@ -181,12 +181,12 @@ async def update_customer_address(
     )
 
     after_addrs = await store.backend.select_rows("addresses", where={"customer_id": customer_id})
-    if old_primary is not None and store.records_store is not None:
+    if old_primary is not None:
         old_dest = (
             f"{old_primary['street']}, {old_primary['city']}, "
             f"{old_primary['state']} {old_primary['zip_code']}"
         )
-        await store.records_store.add_notice(
+        await store.send_notice(
             {
                 "request_id": request_id,
                 "customer_id": customer_id,

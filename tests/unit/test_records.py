@@ -11,12 +11,14 @@ from fastapi.routing import APIRoute
 
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
-from bank.common.keys import DEFAULT_SERVICE_KEYS
+from bank.common.keys import load_service_keys
 from bank.common.store import InMemoryBackend, SqlBackend
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
-SVC_HEADERS = {HEADER_SERVICE_KEY: DEFAULT_SERVICE_KEYS["orchestrator"]}
+
+def _svc_headers() -> dict[str, str]:
+    return {HEADER_SERVICE_KEY: load_service_keys()["orchestrator"]}
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -54,7 +56,7 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
 
     r1 = await client.post(
         "/events",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_101",
             "conversation_id": "conv_101",
@@ -70,7 +72,7 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
 
     r2 = await client.post(
         "/events",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_101",
             "conversation_id": "conv_101",
@@ -89,7 +91,7 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
     assert verify_ok["event_count"] == 2
 
     # Write anchor
-    anchor_resp = await client.post("/anchor", headers=SVC_HEADERS)
+    anchor_resp = await client.post("/anchor", headers=_svc_headers())
     assert anchor_resp.status_code == 200
     assert anchor_resp.json()["seq"] == 2
 
@@ -115,7 +117,7 @@ async def test_records_rewritten_chain_fails_against_anchor(records_env: dict) -
 
     await client.post(
         "/events",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_201",
             "type": "request_started",
@@ -123,7 +125,7 @@ async def test_records_rewritten_chain_fails_against_anchor(records_env: dict) -
             "data": {"step": 1},
         },
     )
-    await client.post("/anchor", headers=SVC_HEADERS)
+    await client.post("/anchor", headers=_svc_headers())
 
     # Simulate an attacker deleting all rows in DB to rewrite the chain from scratch
     await store.backend.delete_rows("events", where={"seq": 1})
@@ -142,7 +144,7 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
     # Customer free text in event.data must be rejected
     bad_ev = await client.post(
         "/events",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_301",
             "type": "request_started",
@@ -155,7 +157,7 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
     # Log a request_started event, an approval_requested event, and a model call with prompts
     await client.post(
         "/events",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_301",
             "type": "request_started",
@@ -165,7 +167,7 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
     )
     await client.post(
         "/events",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_301",
             "type": "approval_requested",
@@ -175,7 +177,7 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
     )
     await client.post(
         "/model-calls",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "request_id": "req_301",
             "conversation_id": "conv_301",
@@ -217,7 +219,7 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
 
     await client.post(
         "/model-calls",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "at": old_date,
             "request_id": "req_old",
@@ -230,7 +232,7 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
     )
     await client.post(
         "/model-calls",
-        headers=SVC_HEADERS,
+        headers=_svc_headers(),
         json={
             "at": recent_date,
             "request_id": "req_new",
@@ -242,7 +244,7 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
         },
     )
 
-    purge_resp = await client.post("/retention/purge?retention_days=90", headers=SVC_HEADERS)
+    purge_resp = await client.post("/retention/purge?retention_days=90", headers=_svc_headers())
     assert purge_resp.status_code == 200
     assert purge_resp.json()["purged_model_calls"] == 1
 

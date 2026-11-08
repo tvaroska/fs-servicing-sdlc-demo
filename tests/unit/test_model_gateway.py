@@ -1,0 +1,131 @@
+"""Unit tests for `model_gateway`: static keys, revocation, PII masking, and records logging."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+from a2a.types import AgentSkill
+
+from bank.common.keys import load_model_keys
+from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
+from bank.common.store import InMemoryBackend
+from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
+from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.records.store import RECORDS_METADATA, RecordsStore
+from model_gateway.custom_auth import ModelAuthError, verify_model_caller_key
+from model_gateway.masking import mask_messages, mask_text
+from model_gateway.scripted import ScriptedGatewayLlm, create_model_gateway_app
+
+
+def test_masking_redacts_pan_account_and_customer_ids_but_keeps_handles() -> None:
+    raw = (
+        "Customer CUST001 wants to move $5,200.00 from ACC-1001 (checking ending 1001) "
+        "to account 123456789012 and cancel card 4532 0151 1283 0366 (debit ending 4421)."
+    )
+    masked = mask_text(raw)
+    assert "CUST001" not in masked
+    assert "ACC-1001" not in masked
+    assert "123456789012" not in masked
+    assert "4532 0151 1283 0366" not in masked
+    assert "[MASKED_CUSTOMER]" in masked
+    assert "[MASKED_ACCOUNT]" in masked
+    assert "[MASKED_CARD]" in masked
+    # Customer-facing 4-digit handles are preserved
+    assert "checking ending 1001" in masked
+    assert "debit ending 4421" in masked
+
+
+@pytest.mark.asyncio
+async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path) -> None:
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA),
+        anchor_path=tmp_path / "anchors.log",
+    )
+    await rec_store.initialize()
+    cp_store = ControlPlaneStore(
+        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+        records_store=rec_store,
+    )
+    await cp_store.initialize()
+
+    model_keys = load_model_keys()
+    orch_key = model_keys["orchestrator"]
+    addr_key = model_keys["address_change"]
+
+    # Valid key resolves to agent name
+    agent = await verify_model_caller_key(orch_key, control_plane_store=cp_store)
+    assert agent == "orchestrator"
+
+    # Unknown key is rejected
+    with pytest.raises(ModelAuthError, match="Unrecognized"):
+        await verify_model_caller_key("bad_key_123", control_plane_store=cp_store)
+
+    # Suspend address_change -> its model key is immediately revoked
+    card = build_servicing_agent_card(
+        name="address_change",
+        description="Address",
+        url="http://localhost:8201",
+        version="2.0.0",
+        display_name="Address",
+        owner="IT",
+        risk_tier="low",
+        skills=[
+            AgentSkill(id="address_change", name="Address", description="Address", tags=["a"])
+        ],
+        skill_specs={"address_change": SkillExtensionSpec(input_schema={}, data_scope=[])},
+    )
+    await register_internal_agent(cp_store, card=card, image_digest="sha256:1")
+    await suspend_catalog_agent(cp_store, name="address_change", staff_id="dana")
+
+    with pytest.raises(ModelAuthError, match="revoked"):
+        await verify_model_caller_key(addr_key, control_plane_store=cp_store)
+
+    # Proxy endpoint masks prompts and logs to records
+    gw_app = create_model_gateway_app(records_store=rec_store, control_plane_store=cp_store)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gw_app), base_url="http://model-gateway"
+    ) as client:
+        resp = await client.post(
+            "/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {orch_key}",
+                "x-litellm-spend-logs-metadata": (
+                    '{"request_id": "req_mg_1", "conversation_id": "conv_mg_1"}'
+                ),
+            },
+            json={
+                "model": "fs-default",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "I'm moving to 742 Evrgreen Ter for CUST001 and ACC-1001",
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200
+        choice = resp.json()["choices"][0]["message"]
+        assert len(choice["tool_calls"]) == 3
+
+    tl = await rec_store.get_request_timeline("req_mg_1", viewer_role="auditor")
+    assert len(tl["model_calls"]) == 1
+    logged_prompt = tl["model_calls"][0]["prompt_messages"][0]["content"]
+    assert "CUST001" not in logged_prompt
+    assert "ACC-1001" not in logged_prompt
+    assert "[MASKED_CUSTOMER]" in logged_prompt
+    assert "[MASKED_ACCOUNT]" in logged_prompt
+
+    # Also verify ScriptedGatewayLlm masks messages
+    msgs = mask_messages([{"role": "user", "content": "Close ACC-1001 for CUST001"}])
+    assert "[MASKED_ACCOUNT]" in msgs[0]["content"]
+    llm = ScriptedGatewayLlm(
+        agent_name="orchestrator",
+        records_store=rec_store,
+        control_plane_store=cp_store,
+    )
+    assert llm.model == "fs-default"
+
+    await cp_store.close()
+    await rec_store.close()

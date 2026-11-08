@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
 from bank.common.ids import HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys
+from bank.common.keys import load_service_keys, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.control_plane.policy import PolicyEngine
 from bank.records.store import AuditEventCreate, EventActor, RecordsStore
@@ -135,6 +135,11 @@ class ControlPlaneStore:
         self.records_client = records_client
 
     async def initialize(self) -> None:
+        require_service_keys_present(
+            private_keys=("control_plane_approval",),
+            public_keys=("web_identity", "control_plane_approval"),
+            need_service_keys=True,
+        )
         await self.backend.initialize()
 
     async def close(self) -> None:
@@ -162,18 +167,14 @@ class ControlPlaneStore:
         if self.records_store is not None:
             await self.records_store.append_event(payload)
             return
-        svc_key = load_service_keys().get("control_plane", "svc_key_control_plane_v1")
+        svc_key = load_service_keys()["control_plane"]
         headers = {HEADER_SERVICE_KEY: svc_key}
         body = payload.model_dump(mode="json")
         if self.records_client is not None:
             await self.records_client.post("/events", json=body, headers=headers)
         elif self.records_url:
             async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
-                await self.records_client.post(
-                    "/events", json=body, headers=headers
-                ) if self.records_client else await client.post(
-                    "/events", json=body, headers=headers
-                )
+                await client.post("/events", json=body, headers=headers)
 
     async def send_notice(
         self,
@@ -197,7 +198,7 @@ class ControlPlaneStore:
         if self.records_store is not None:
             await self.records_store.add_notice(notice_payload)
             return
-        svc_key = load_service_keys().get("control_plane", "svc_key_control_plane_v1")
+        svc_key = load_service_keys()["control_plane"]
         headers = {HEADER_SERVICE_KEY: svc_key}
         if self.records_client is not None:
             await self.records_client.post("/notices", json=notice_payload, headers=headers)

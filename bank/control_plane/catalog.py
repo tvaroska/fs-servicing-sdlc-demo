@@ -10,7 +10,7 @@ import yaml
 from a2a.types import AgentCard
 
 from bank.common.canonical import sha256_canonical
-from bank.common.keys import REPO_ROOT, get_all_keys_for_agent
+from bank.common.keys import REPO_ROOT, get_all_keys_for_agent, load_public_key_pem
 from bank.common.servicing import (
     agent_card_to_dict,
     dict_to_agent_card,
@@ -65,10 +65,17 @@ def _load_vendor_public_key(vendor_name: str, vendors_path: Path | None = None) 
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     vendors = raw.get("vendors") or {}
     entry = vendors.get(vendor_name)
-    if not isinstance(entry, Mapping) or not entry.get("public_key_pem"):
+    if not isinstance(entry, Mapping):
         msg = f"Vendor {vendor_name!r} is not configured in {path.name}"
         raise ValueError(msg)
-    return str(entry["public_key_pem"]).encode("utf-8")
+    if entry.get("public_key_pem"):
+        return str(entry["public_key_pem"]).encode("utf-8")
+    pub_file = str(entry.get("public_key_file") or "")
+    if pub_file:
+        key_name = pub_file.removesuffix(".ed25519.pub")
+        return load_public_key_pem(key_name)
+    msg = f"Vendor {vendor_name!r} is missing public_key_pem / public_key_file in {path.name}"
+    raise ValueError(msg)
 
 
 async def register_internal_agent(

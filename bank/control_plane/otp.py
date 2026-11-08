@@ -131,8 +131,10 @@ async def verify_approval_otp(
     if row["status"] == "locked":
         return {
             "verified": False,
+            "locked": True,
             "status": "locked",
             "tries_left": 0,
+            "remaining_attempts": 0,
             "message": (
                 "Verification locked after 3 failed attempts. A specialist has been notified."
             ),
@@ -141,10 +143,13 @@ async def verify_approval_otp(
     now = now_epoch if now_epoch is not None else int(time.time())
     expires_at = row.get("otp_expires_at")
     if expires_at is not None and now > int(expires_at):
+        rem = max(0, max_attempts - int(row.get("otp_attempts") or 0))
         return {
             "verified": False,
+            "locked": False,
             "status": "expired",
-            "tries_left": max(0, max_attempts - int(row.get("otp_attempts") or 0)),
+            "tries_left": rem,
+            "remaining_attempts": rem,
             "message": "That verification code has expired. Please request a new code.",
         }
 
@@ -175,10 +180,19 @@ async def verify_approval_otp(
                 "step_record": step_rec,
             },
         )
+        from bank.control_plane.approvals import _finalize_approval_if_ready
+
+        finalized = await _finalize_approval_if_ready(store, approval_id)
+        rem = max_attempts - int(row.get("otp_attempts") or 0)
         return {
             "verified": True,
+            "locked": False,
             "status": "ok",
-            "tries_left": max_attempts - int(row.get("otp_attempts") or 0),
+            "tries_left": rem,
+            "remaining_attempts": rem,
+            "approval": finalized,
+            "approval_status": finalized["status"],
+            "token": finalized.get("token"),
             "message": "Verification code accepted.",
         }
 
@@ -205,8 +219,10 @@ async def verify_approval_otp(
         plural = "try" if tries_left == 1 else "tries"
         return {
             "verified": False,
+            "locked": False,
             "status": "retry",
             "tries_left": tries_left,
+            "remaining_attempts": tries_left,
             "message": f"That code didn't match. {tries_left} {plural} left.",
         }
 
@@ -279,8 +295,33 @@ async def verify_approval_otp(
     )
     return {
         "verified": False,
+        "locked": True,
         "status": "locked",
         "tries_left": 0,
+        "remaining_attempts": 0,
         "handoff_id": handoff_id,
         "message": "Too many incorrect codes. For your security, this request has been stopped.",
     }
+
+
+send_otp_for_approval = send_approval_otp
+
+
+async def verify_otp_for_approval(
+    store: ControlPlaneStore,
+    *,
+    approval_id: str,
+    customer_id: str | None = None,
+    code: str,
+    now_epoch: int | None = None,
+) -> dict[str, Any]:
+    """Verify OTP for `approval_id` after optional customer ownership check."""
+    if customer_id is not None:
+        row = await store.backend.select_one("approvals", where={"approval_id": approval_id})
+        if row is None:
+            msg = f"Approval {approval_id!r} not found"
+            raise KeyError(msg)
+        if row["customer_id"] != customer_id:
+            msg = f"Customer {customer_id!r} does not own approval {approval_id!r}"
+            raise PermissionError(msg)
+    return await verify_approval_otp(store, approval_id, code, now_epoch=now_epoch)

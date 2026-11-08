@@ -54,9 +54,14 @@ from bank.common.ids import (
     new_vendor_call_id,
 )
 from bank.common.keys import (
-    derive_ed25519_keypair_pem,
+    MissingKeyMaterialError,
+    generate_ed25519_keypair_pem,
+    load_agent_keys,
+    load_egress_keys,
+    load_model_keys,
     load_private_key_pem,
     load_public_key_pem,
+    load_service_keys,
     write_all_keys,
 )
 from bank.common.llm import build_litellm_model
@@ -153,7 +158,7 @@ def test_identity_token_lifecycle() -> None:
     with pytest.raises(IdentityTokenError):
         verify_identity_token(expired_token)
 
-    other_priv, _ = derive_ed25519_keypair_pem("card_vendor")
+    other_priv, _ = generate_ed25519_keypair_pem()
     forged = issue_identity_token("CUST001", "customer", private_key_pem=other_priv)
     with pytest.raises(IdentityTokenError):
         verify_identity_token(forged)
@@ -281,6 +286,61 @@ def test_gen_keys_and_litellm_helper(tmp_path: Path) -> None:
         conversation_id="conv_456",
     )
     assert llm.model == "openai/fs-default"
+
+
+def test_two_key_generation_runs_produce_different_keys(tmp_path: Path) -> None:
+    dir1 = write_all_keys(tmp_path / "run1")
+    dir2 = write_all_keys(tmp_path / "run2")
+
+    for name in ("web_identity", "control_plane_approval", "records_signing", "card_vendor"):
+        priv1 = load_private_key_pem(name, dir1)
+        priv2 = load_private_key_pem(name, dir2)
+        pub1 = load_public_key_pem(name, dir1)
+        pub2 = load_public_key_pem(name, dir2)
+        assert priv1 != priv2
+        assert pub1 != pub2
+        assert ((dir1 / f"{name}.ed25519").stat().st_mode & 0o777) == 0o600
+        assert ((dir1 / f"{name}.ed25519.pub").stat().st_mode & 0o777) == 0o600
+
+    assert load_service_keys(dir1) != load_service_keys(dir2)
+    assert load_agent_keys(dir1) != load_agent_keys(dir2)
+    assert load_model_keys(dir1) != load_model_keys(dir2)
+    assert load_egress_keys(dir1) != load_egress_keys(dir2)
+    for fname in ("service_keys.yaml", "agent_keys.yaml", "model_keys.yaml", "egress_keys.yaml"):
+        assert ((dir1 / fname).stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_key_loaders_and_services_fail_closed_when_keys_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_dir = tmp_path / "missing_secrets"
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        load_private_key_pem("web_identity", empty_dir)
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        load_public_key_pem("web_identity", empty_dir)
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        load_service_keys(empty_dir)
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        load_agent_keys(empty_dir)
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        load_model_keys(empty_dir)
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        load_egress_keys(empty_dir)
+
+    monkeypatch.setenv("FS_SECRETS_DIR", str(empty_dir))
+    from bank.control_plane.store import ControlPlaneStore
+    from bank.core.store import CoreStore
+    from bank.records.store import RecordsStore
+
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        await RecordsStore().initialize()
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        await ControlPlaneStore().initialize()
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        await CoreStore().initialize(seed=False)
+    with pytest.raises(MissingKeyMaterialError, match=r"gen_keys\.py"):
+        ServicingAgentExecutor("mail_hold", handler=lambda p, m: ServiceResult(status="ready"))
 
 
 def test_zero_sqlalchemy_orm_imports_in_bank() -> None:
