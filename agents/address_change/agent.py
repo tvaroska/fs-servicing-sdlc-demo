@@ -2,21 +2,18 @@
 
 import asyncio
 import re
-import time
+from typing import Any
 
-from google.adk import Agent
 from opentelemetry import trace
-
-from agents.common.config import GEMINI_MODEL
 
 from .enrichment import enrich_address
 
 tracer = trace.get_tracer(__name__)
 
 
-def validate_address(street: str, city: str, state: str, zip_code: str) -> dict:
+def validate_address(street: str, city: str, state: str, zip_code: str) -> dict[str, Any]:
     """Validate address fields for format correctness."""
-    errors = []
+    errors: list[str] = []
     if not street or not street.strip():
         errors.append("street is required")
     if not city or not city.strip():
@@ -47,13 +44,11 @@ def process_address_change(
     state: str,
     zip_code: str,
     effective_date: str,
-) -> dict:
+) -> dict[str, Any]:
     """Validate an address change request and return a confirmation payload."""
     validation = validate_address(street, city, state, zip_code)
     if not validation["valid"]:
         return {"status": "error", "errors": validation["errors"]}
-
-    time.sleep(0.05)
 
     return {
         "status": "completed",
@@ -64,22 +59,19 @@ def process_address_change(
     }
 
 
-def _is_incomplete(data: dict) -> bool:
+def _is_incomplete(data: dict[str, Any]) -> bool:
     """Return True if address fields resolvable via USPS are missing."""
-    for field in ("city", "state", "zip_code"):
-        if not data.get(field, "").strip():
-            return True
-    return False
+    return any(not data.get(field, "").strip() for field in ("city", "state", "zip_code"))
 
 
-def execute(data: dict) -> dict:
+def execute(data: dict[str, Any]) -> dict[str, Any]:
     """Two-phase execution entry point for A2A task handling.
 
     - Phase 1: Incomplete address triggers USPS enrichment -> needs_confirmation.
     - Phase 2: confirmed=True skips enrichment and processes directly.
     """
     with tracer.start_as_current_span("address_change.execute") as span:
-        span.set_attribute("app.customer_id", data.get("customer_id", ""))
+        span.set_attribute("app.customer_id", str(data.get("customer_id", "")))
         span.set_attribute("app.workflow_type", "address_change")
 
         required = ["customer_id", "street", "effective_date"]
@@ -144,16 +136,3 @@ def execute(data: dict) -> dict:
         )
         span.set_attribute("app.result_status", result.get("status", "unknown"))
         return result
-
-
-agent = Agent(
-    name="address_change",
-    description="Updates a customer's mailing or primary address on file",
-    model=GEMINI_MODEL,
-    instruction=(
-        "You process address change requests for banking customers. "
-        "When given an address change request, use the process_address_change tool "
-        "to validate and apply the change. Ask for any missing information before proceeding."
-    ),
-    tools=[process_address_change],
-)

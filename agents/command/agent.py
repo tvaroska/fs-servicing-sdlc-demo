@@ -21,7 +21,7 @@ tracer = trace.get_tracer(__name__)
 logger = logging.getLogger(__name__)
 
 _discovery: AgentDiscovery | None = None
-_refresh_task: asyncio.Task | None = None
+_refresh_task: asyncio.Task[None] | None = None
 _http_client: httpx.AsyncClient | None = None
 
 
@@ -49,7 +49,7 @@ async def stop_discovery() -> None:
         _http_client = None
 
 
-def _extract_task_from_rpc(rpc_response: dict) -> dict:
+def _extract_task_from_rpc(rpc_response: dict[str, Any]) -> dict[str, Any]:
     """Return the task dict from an A2A v1.0 ('result.task') or v0.3 ('result') response."""
     rpc_result = rpc_response.get("result", {})
     if isinstance(rpc_result.get("task"), dict):
@@ -64,7 +64,7 @@ def _normalize_task_state(raw_state: str) -> str:
     return state.lower()
 
 
-def _send_a2a(agent_url: str, payload: dict) -> dict:
+def _send_a2a(agent_url: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Send a JSON DataPart to an A2A v1.0 agent and return its structured artifact data."""
     from agents.common.metrics import a2a_call_duration
 
@@ -113,11 +113,6 @@ def _send_a2a(agent_url: str, payload: dict) -> dict:
         return {"status": "completed", "message": "Request processed"}
 
 
-def send_a2a_direct(agent_url: str, payload: dict) -> dict:
-    """Public wrapper for direct A2A calls (structured form submissions)."""
-    return _send_a2a(agent_url, payload)
-
-
 def get_discovery() -> AgentDiscovery | None:
     """Return the current discovery instance."""
     return _discovery
@@ -128,7 +123,7 @@ _high_risk_tools: set[str] = set()
 
 def _before_tool_callback(
     tool: BaseTool, args: dict[str, Any], tool_context: Any
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Intercept high-risk tool calls during chat to trigger customer approval."""
     tool_name = tool.name if hasattr(tool, "name") else str(tool)
     if tool_name not in _high_risk_tools:
@@ -147,7 +142,7 @@ def _before_tool_callback(
     }
 
 
-def _resolve_param_type(pprops: dict) -> tuple[type, Any]:
+def _resolve_param_type(pprops: dict[str, Any]) -> tuple[type, Any]:
     json_type = pprops.get("type")
     if json_type == "number":
         return float, 0.0
@@ -163,9 +158,9 @@ def _make_agent_tool(
     description: str,
     risk_level: str,
     agent_url: str,
-    properties: dict,
+    properties: dict[str, Any],
     required: list[str],
-) -> Callable:
+) -> Callable[..., dict[str, Any]]:
     """Create a typed Python tool callable wrapping an A2A execution agent."""
     params = [
         inspect.Parameter(
@@ -205,7 +200,7 @@ def _make_agent_tool(
         pdesc = pprops.get("description", "")
         doc_lines.append(f"    {pname}: {pdesc}")
 
-    def tool_fn(**kwargs: Any) -> dict:
+    def tool_fn(**kwargs: Any) -> dict[str, Any]:
         logger.info("Executing %s via A2A at %s", name, agent_url)
         return _send_a2a(agent_url, kwargs)
 
@@ -217,11 +212,11 @@ def _make_agent_tool(
     return tool_fn
 
 
-def build_agent_tools(discovery: AgentDiscovery) -> list[Callable]:
+def build_agent_tools(discovery: AgentDiscovery) -> list[Callable[..., Any]]:
     """Create one ADK tool function per discovered A2A agent."""
     global _high_risk_tools
-    tools = []
-    high_risk = set()
+    tools: list[Callable[..., Any]] = []
+    high_risk: set[str] = set()
     for card_name, card in discovery.agents.items():
         ext = card.get("extensions", {})
         schema = ext.get("input_schema", card.get("input_schema", {}))
@@ -254,7 +249,7 @@ def _before_agent_callback(callback_context: Any) -> None:
     del callback_context
     if _discovery is None:
         return None
-    root_agent.tools = build_agent_tools(_discovery)
+    root_agent.tools = list(build_agent_tools(_discovery))
     return None
 
 
@@ -308,7 +303,9 @@ def _instruction(ctx: Any) -> str:
 
 root_agent = LlmAgent(
     name="command_agent",
-    description="Banking service assistant that classifies requests and executes them via A2A agents",
+    description=(
+        "Banking service assistant that classifies requests and executes them via A2A agents"
+    ),
     model=GEMINI_MODEL,
     instruction=_instruction,
     tools=[],

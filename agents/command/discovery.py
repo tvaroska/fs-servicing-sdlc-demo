@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from typing import Any
 
 import httpx
 
@@ -15,16 +16,16 @@ REFRESH_INTERVAL = 30
 class AgentDiscovery:
     """Queries the Agent Registry and maintains an in-memory map of available agents."""
 
-    def __init__(self, registry_url: str = REGISTRY_URL):
+    def __init__(self, registry_url: str = REGISTRY_URL) -> None:
         self._registry_url = registry_url
-        self._agents: dict[str, dict] = {}
+        self._agents: dict[str, dict[str, Any]] = {}
 
     @property
-    def agents(self) -> dict[str, dict]:
+    def agents(self) -> dict[str, dict[str, Any]]:
         """Map of agent name -> agent card dict."""
         return dict(self._agents)
 
-    def get_agent(self, name: str) -> dict | None:
+    def get_agent(self, name: str) -> dict[str, Any] | None:
         return self._agents.get(name)
 
     async def refresh(self, client: httpx.AsyncClient) -> None:
@@ -49,4 +50,3 @@ class AgentDiscovery:
         while True:
             await self.refresh(client)
             await asyncio.sleep(REFRESH_INTERVAL)
-

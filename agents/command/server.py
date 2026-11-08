@@ -38,7 +38,9 @@ _sdk_card = build_sdk_agent_card(
     name=AGENT_NAME,
     url=get_self_url(PORT),
     version="1.0.0",
-    description="Banking service orchestrator that classifies requests and routes to execution agents",
+    description=(
+        "Banking service orchestrator that classifies requests and routes to execution agents"
+    ),
     display_name="Command Agent",
     risk_level="orchestrator",
 )

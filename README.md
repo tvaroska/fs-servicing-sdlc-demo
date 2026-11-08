@@ -1,32 +1,52 @@
-# FS Servicing — Multi-Agent Banking Service Requests
+# FS Servicing — Governed Multi-Agent Banking Servicing
 
-A reference platform where retail banking customers describe what they need in plain language — or pick a dynamically generated service form — and specialized AI agents validate, enrich, and process the request over **A2A Protocol v1.0**.
+A reference platform demonstrating how a community bank (**Springfield Savings**) runs customer servicing across **Google ADK**, **LangGraph (`StateGraph`)**, and external vendor agents over **A2A Protocol v1.0** — with cryptographic identity binding, risk-tiered human approval, and a verifiable audit trail.
 
-> *"I moved to 742 Evergreen Ter, Springfield, IL 62704. Please update my address starting March 1st."*
+> *"I'm moving to 742 Evergreen Ter, Springfield, IL 62704 on March 15. Please update my address, hold my mail for two weeks starting March 1, and close my checking account ending in 1001 and move what's left to my savings."*
 
-The Command Agent understands the intent, extracts structured details, resolves typos or missing postal fields, enforces human-in-the-loop approval on high-risk account changes, and routes execution to independent specialist agents.
+Read the [Story](design/story.md) for the end-to-end user journeys and governance scenarios, the [Build Plan](design/build-plan.md) for technical contracts, and the [Pass Tracker](docs/roadmap.md) for current implementation progress.
 
-## Why It Matters
+## Implementation Status (Pass A Complete)
 
-Banking service operations are traditionally slow, siloed, and error-prone: customers wait in queues or hunt through rigid forms while back-office staff re-key details across disconnected systems. `fs-servicing` demonstrates how to replace manual handoffs with a safe, extensible multi-agent architecture:
+The repository is undergoing a four-pass architecture upgrade ([Pass Tracker](docs/roadmap.md)). Below is the live status of each subsystem and regression gate:
 
-- **Faster resolution** — routine servicing requests complete in a single conversational turn or structured form submission.
-- **Two-phase data enrichment** — incomplete or misspelled addresses (e.g., *"742 Evrgreen Ter, Springfeld"*) are standardized via USPS Address Validation and confirmed with the customer before execution.
-- **Risk-gated safety** — low-risk requests (`address_change`, `mail_hold`) execute automatically once complete, while high-risk requests (`open_new_account`, `close_account`) pause and present an editable approval card in chat.
-- **Polyglot & plug-and-play** — Google ADK agents and compiled LangGraph `StateGraph` agents coexist behind uniform A2A v1.0 Agent Cards and self-register with a central Agent Registry.
+| Area | Current State (Pass A) | Target Pass |
+| :--- | :--- | :--- |
+| **Model Gateway Spike (`ADR-006`)** | **Verified**: ADK `LiteLlm` → LiteLLM proxy → live `gemini-3.8-flash` on the Gemini platform preserves `thought_signature` across a 3-step tool chain and follow-up turn (`scripts/spike_thought_signatures.py`) | Complete (Day-1 Spike) |
+| **Specialist Input & Money Hygiene (`P6`, `P7`, `C1`)** | **Real**: `Decimal` currency validation rejecting `NaN`/`Inf`/negative/boolean deposits (`P7`), account ownership checks against `config/customers.yaml` on closure (`P6`), and `https://apis.usps.com` + `(city & state) \| zip_code` local validation (`C1`) | Complete (Pass A) |
+| **Quality & Type Gates** | **Real**: Locked `uv.lock`, full Ruff lint (`E,W,F,I,B,C4,UP,S,BLE,ANN,RUF`), `mypy` type checking, and offline `pytest` regression suite | Complete (Pass A) |
+| **Multi-Turn Session & Identity Binding (`P1–P5`, `P8–P10`, `C2`)** | **Reproduced as strict `xfail` tests** in `tests/regression/test_review_defects.py`; fixed by the `bank/` spine and `ServicingAgentExecutor` | Pass B |
+| **Core Banking, Signed Ledger, Control Plane & Egress Guard** | **Simulated in-memory today** (`agents/`); replaced by SQLite-backed `bank/{core,records,control_plane,egress,orchestrator,channel}` and Use Case 3 ("I'm moving") | Pass B |
+| **Polyglot Vendor Agent (TypeScript) & Catalog Governance** | **Planned**: `vendor/card_services` (`@a2a-js/sdk`), multi-turn savings opening (`specialists/open_account`), dual-approver catalog & kill switch | Pass C |
+| **Tamper-Evident Audit Verifier & Scripted Screenshots** | **Planned**: `scripts/check_records.py` completeness/tamper check, consolidated docs, and scripted Playwright screenshot capture | Pass D |
 
-Read [Key Concepts](docs/concepts.md) for a plain-language overview or [Architecture](docs/architecture.md) for the engineering deep-dive.
+### Active Regression Suite (`tests/regression/test_review_defects.py`)
 
-## Specialist Agents
+| ID | Defect | Pass A Status |
+| :--- | :--- | :--- |
+| `P1` | Multi-turn chat loses context after turn 1 completes | `xfail(strict=True)` → Pass B |
+| `P2` | LLM-visible `customer_id` parameter allows model to pick target customer | `xfail(strict=True)` → Pass B |
+| `P3` | Form submission `form_data` can override `customer_id` | `xfail(strict=True)` → Pass B |
+| `P4` | Specialist validation errors surface as the literal string `"error"` | `xfail(strict=True)` → Pass B |
+| `P5` | Unhandled specialist error (`-32603`) reported as `"Request processed"` | `xfail(strict=True)` → Pass B |
+| `P6` | Closing a nonexistent or unowned account succeeds | **Passing** (Fixed in Pass A) |
+| `P7` | `NaN`, `Infinity`, negative, or boolean opening deposit accepted | **Passing** (Fixed in Pass A) |
+| `P8` | Stale `pending_approval` in session state re-triggers approval card | `xfail(strict=True)` → Pass B |
+| `P9` | LLM timeout returns `status="completed"` with empty response `""` | `xfail(strict=True)` → Pass B |
+| `P10` | Synchronous `httpx.Client` tool calls run on the event-loop thread | `xfail(strict=True)` → Pass B |
+| `C1` | Wrong default USPS host and missing `(city & state) \| zip_code` check | **Passing** (Fixed in Pass A) |
+| `C2` | Specialists vanish after registry restart (404 on heartbeat) | `xfail(strict=True)` → Pass B |
+
+## Specialist Agents (Current Topology)
 
 | Service | Port | Framework | Risk | What It Does |
 | :--- | :--- | :--- | :--- | :--- |
 | **Address Change** | `8201` | Google ADK + USPS v3 | `low` | Validates addresses and runs two-phase `needs_confirmation` postal enrichment |
 | **Mail Hold** | `8202` | LangGraph (`StateGraph`) | `low` | Pauses mail delivery for a validated `1–90` day date window |
-| **Open New Account** | `8203` | LangGraph (`StateGraph`) | `high` | Opens a checking or savings account (`USD 25` minimum initial deposit) |
-| **Close Account** | `8204` | LangGraph (`StateGraph`) | `high` | Closes an existing account with reason & optional transfer target validation |
+| **Open New Account** | `8203` | LangGraph (`StateGraph`) | `high` | Opens a checking or savings account (`Decimal("25.00")` minimum initial deposit) |
+| **Close Account** | `8204` | LangGraph (`StateGraph`) | `high` | Verifies account ownership and closes an existing account with optional balance transfer |
 
-> **Showcase Disclaimer:** This repository is a reference architecture using simulated banking records, mock customer logins (`config/customers.yaml`), and local SQLite state. It is not connected to real financial institutions.
+> **Showcase Disclaimer:** This repository is a reference architecture using synthetic customer records (`config/customers.yaml`). It is not connected to real financial institutions.
 
 ## Quick Start
 
@@ -48,47 +68,25 @@ cp ui/.env.local.example ui/.env.local
 uv sync --extra dev
 (cd ui && npm install)
 
-# 3. Start all 8 services (Registry, 4 Execution Agents, Command Agent, Gateway, Web UI)
+# 3. Start all services
 bash scripts/run_all.sh
 ```
 
-Open `http://localhost:3000` and sign in with `jsmith` / `password123` (see the [Demo Guide](docs/demo-guide.md) for step-by-step walkthroughs). You can also run the full stack in containers via `docker compose up --build`.
+Open `http://localhost:3000` and sign in with `jsmith` / `password123` (see the [Demo Guide](docs/demo-guide.md) for walkthroughs).
 
-### Lint & Test (100% Offline)
+### Lint, Type-Check & Test (100% Offline)
 
 ```bash
 uv run ruff check --no-cache .
+uv run mypy agents tests
 uv run pytest -v
-```
-
-## Architecture at a Glance
-
-```
-Customer Channels (Web UI :3000, Slack, Email, SMS)
-        |
-        v
-Channel Gateway (:8300, FastAPI)
-  - identity resolution & session routing
-        |
-        |  A2A v1.0 (SendMessage JSON-RPC)
-        v
-Command Agent (:8100, Google ADK + gemini-3.8-flash)      Agent Registry (:8000, FastAPI)
-  - dynamic tool synthesis from Agent Cards  ---------->    - POST /agents/register
-  - high-risk approval gate (before_tool_callback)          - POST /agents/{name}/heartbeat
-        |                                                   - GET  /agents?status=available
-        |  A2A v1.0 (SendMessage JSON-RPC)                         ^
-        +-------------------+------------------+-------------------+
-        |                   |                  |                   |
-        v                   v                  v                   | self-register
-  Address Change       Mail Hold        Open / Close Account ------+ + 30s heartbeat
-  (:8201, ADK)      (:8202, LangGraph)  (:8203/:8204, LangGraph)
 ```
 
 ## Project Structure
 
 ```
-agents/              # Backend microservices
-  common/            # A2A v1.0 server helpers, models, SQLite storage, OpenTelemetry
+agents/              # Current backend services (migrating to bank/ and specialists/ in Pass B)
+  common/            # A2A v1.0 server helpers, Decimal-validated models, OpenTelemetry
   registry/          # Agent Registry (:8000)
   gateway/           # Channel Gateway (:8300) — identity, session router, A2A v1.0 client
   command/           # Command Agent (:8100) — Google ADK orchestrator
@@ -97,44 +95,26 @@ agents/              # Backend microservices
   new_account/       # Open New Account specialist (:8203) — LangGraph StateGraph
   close_account/     # Close Account specialist (:8204) — LangGraph StateGraph
 config/              # Synthetic customer seed data & multi-channel identity map
+design/              # Narrative specification (story.md) & technical contracts (build-plan.md)
+scripts/             # Local launchers and the Day-1 thought-signature spike script
 ui/                  # Next.js 16 + React 19 + Tailwind v4 Web UI (GM3 Light tokens)
-docs/                # Architecture, concepts, enrichment, demo walkthrough, roadmap
-tests/               # Offline unit, A2A integration, enrichment, & hygiene test suite
+docs/                # Architecture, concepts, enrichment, demo walkthrough, pass tracker
+tests/               # Offline unit, A2A integration, regression (P1-P10, C1-C2), & hygiene tests
 ```
-
-## Key Technologies
-
-- **[Google ADK](https://google.github.io/adk-docs/)** (`google-adk[a2a]`) — Conversational orchestrator and tool runtime
-- **[LangGraph](https://langchain-ai.github.io/langgraph/)** (`langgraph`) — Compiled `StateGraph` execution workflows
-- **[A2A Protocol v1.0](https://a2a-protocol.org/)** (`a2a-sdk`) — Standard JSON-RPC inter-agent communication & Agent Cards
-- **Gemini platform** (`gemini-3.8-flash`) — Intent classification, slot extraction, and multi-turn clarification
-- **OpenTelemetry** — Distributed W3C trace propagation and metrics (`none`, `console`, or `otlp` exporter)
-- **FastAPI & Next.js** — Registry/Gateway HTTP services and dynamic schema-driven Web UI
-
-## Environment Variables
-
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `GOOGLE_CLOUD_PROJECT` | _(required for live chat)_ | Google Cloud project for the Gemini platform |
-| `GOOGLE_CLOUD_LOCATION` | `global` | Google Cloud location for Gemini model calls |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Model identifier used by Google ADK agents |
-| `REGISTRY_URL` | `http://localhost:8000` | Agent Registry base URL |
-| `COMMAND_AGENT_URL` | `http://localhost:8100` | Command Agent base URL |
-| `OTEL_EXPORTER` | `none` | Telemetry exporter: `none`, `console`, or `otlp` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | OTLP HTTP collector endpoint when `OTEL_EXPORTER=otlp` |
-| `USPS_CLIENT_ID` / `USPS_CLIENT_SECRET` | _(optional)_ | USPS Addresses v3 OAuth credentials for live postal enrichment |
 
 ## Documentation
 
 | Document | Audience | Description |
 | :--- | :--- | :--- |
+| [Story](design/story.md) | Everyone | Narrative specification for Springfield Savings (UC1–UC3 & trust scenes) |
+| [Build Plan](design/build-plan.md) | Engineers | Target contracts, schemas, and four-pass implementation plan |
+| [Pass Tracker](docs/roadmap.md) | Engineers | Pass-by-pass status and exit criteria (`Day-1 Spike`, `A`, `B`, `C`, `D`) |
 | [Key Concepts](docs/concepts.md) | Everyone | Plain-language guide to agents, risk gates, and enrichment |
 | [Demo Guide](docs/demo-guide.md) | Everyone | Step-by-step walkthrough with screenshots and `curl` examples |
 | [Architecture](docs/architecture.md) | Engineers | Deep-dive into components, A2A v1.0 lifecycles, and OpenTelemetry |
 | [Specification](docs/spec.md) | Engineers | Functional and data model specification |
 | [Enrichment Design](docs/enrichment.md) | Engineers | Two-phase `needs_confirmation` protocol and multi-session routing |
 | [Adding Agents](docs/adding-agents.md) | Engineers | How to build and register a new specialist agent |
-| [Roadmap](docs/roadmap.md) | Engineers | Planned channel adapters, storage backends, and UI extensions |
 
 ## License
 

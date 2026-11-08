@@ -35,13 +35,13 @@ def test_validate_closure_invalid_reason():
 def test_execute_success():
     data = {
         "customer_id": "CUST001",
-        "account_id": "ACC123",
+        "account_id": "ACC-1001",
         "reason": "voluntary",
     }
     result = execute(data)
     assert result["status"] == "completed"
     assert result["customer_id"] == "CUST001"
-    assert result["account_id"] == "ACC123"
+    assert result["account_id"] == "ACC-1001"
     assert result["reason"] == "voluntary"
     assert len(result["confirmation_id"]) == 10
 
@@ -49,20 +49,20 @@ def test_execute_success():
 def test_execute_with_transfer():
     data = {
         "customer_id": "CUST001",
-        "account_id": "ACC123",
+        "account_id": "ACC-1001",
         "reason": "voluntary",
-        "transfer_account_id": "ACC456",
+        "transfer_account_id": "ACC-1002",
     }
     result = execute(data)
     assert result["status"] == "completed"
-    assert result["transfer_account_id"] == "ACC456"
-    assert "ACC456" in result["message"]
+    assert result["transfer_account_id"] == "ACC-1002"
+    assert "ACC-1002" in result["message"]
 
 
 def test_execute_invalid_reason():
     data = {
         "customer_id": "CUST001",
-        "account_id": "ACC123",
+        "account_id": "ACC-1001",
         "reason": "invalid",
     }
     result = execute(data)
@@ -108,21 +108,21 @@ def test_close_account_uses_compiled_langgraph():
 async def test_task_send(client):
     payload = {
         "customer_id": "CUST001",
-        "account_id": "ACC123",
+        "account_id": "ACC-1001",
         "reason": "voluntary",
     }
     resp = await client.post("/", json=a2a_request(payload))
     assert resp.status_code == 200
     result = extract_result(resp.json())
     assert result["status"] == "completed"
-    assert result["account_id"] == "ACC123"
+    assert result["account_id"] == "ACC-1001"
     assert len(result["confirmation_id"]) == 10
 
 
 async def test_task_send_invalid(client):
     payload = {
         "customer_id": "CUST001",
-        "account_id": "ACC123",
+        "account_id": "ACC-1001",
         "reason": "invalid_reason",
     }
     resp = await client.post("/", json=a2a_request(payload))

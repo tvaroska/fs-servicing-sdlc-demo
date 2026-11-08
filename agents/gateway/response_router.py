@@ -7,6 +7,7 @@ session resolution and TTL-based expiry.
 import logging
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ class RouteEntry:
     channel_message_id: str
     customer_id: str
     thread_id: str = ""
-    metadata: dict = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     created_at: float = field(default_factory=time.monotonic)
     last_activity: float = field(default_factory=time.monotonic)
 
@@ -32,11 +33,11 @@ class ResponseRouter:
     resolved by explicit task_id, channel thread_id, or default to new.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._routes: dict[str, RouteEntry] = {}
         # 1:many — customer can have multiple active sessions
         self._customer_sessions: dict[str, list[str]] = {}
-        # Channel thread → session mapping
+        # Channel thread -> session mapping
         self._thread_sessions: dict[tuple[str, str], str] = {}
 
     def register(
@@ -47,7 +48,7 @@ class ResponseRouter:
         channel_user_id: str,
         channel_message_id: str = "",
         thread_id: str = "",
-        metadata: dict | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         """Record the originating channel for a task."""
         now = time.monotonic()
@@ -77,7 +78,7 @@ class ResponseRouter:
         Resolution order:
         1. Explicit task_id (from UI or form submission)
         2. Channel thread_id lookup
-        3. None → caller creates new session
+        3. None -> caller creates new session
         """
         # Lazily sweep expired sessions
         self._sweep_expired()
@@ -116,7 +117,7 @@ class ResponseRouter:
         channel_user_id: str,
         channel_message_id: str = "",
         thread_id: str = "",
-        metadata: dict | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         """Update the reply channel and refresh activity timestamp."""
         entry = self._routes.get(task_id)

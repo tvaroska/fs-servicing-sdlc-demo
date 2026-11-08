@@ -11,18 +11,19 @@ session.
 
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agents.common.logging import setup_logging
 
 from .a2a_client import A2AClient
-from .adapters.web import WebAdapter
 from .identity import IdentityResolver
 from .response_router import ResponseRouter
 
@@ -30,11 +31,6 @@ setup_logging("gateway")
 logger = logging.getLogger(__name__)
 
 PORT = 8300
-
-# Channel adapters keyed by channel name
-_adapters = {
-    "web": WebAdapter(),
-}
 
 
 class GatewayRequest(BaseModel):
@@ -46,11 +42,11 @@ class GatewayRequest(BaseModel):
     message_id: str = ""
     thread_id: str = ""  # channel-native thread ID (Slack thread_ts, email In-Reply-To)
     task_id: str | None = None  # explicit session follow-up (from UI)
-    metadata: dict = {}
+    metadata: dict[str, Any] = Field(default_factory=dict)
     # Form submission fields (passed through to command agent)
     input_mode: str = "text"
     workflow_type: str | None = None
-    form_data: dict | None = None
+    form_data: dict[str, Any] | None = None
 
 
 class GatewayResponse(BaseModel):
@@ -60,12 +56,11 @@ class GatewayResponse(BaseModel):
     channel: str
     customer_id: str
     task_id: str
-    approval_form: dict | None = None
-    active_sessions: list[dict] | None = None
+    approval_form: dict[str, Any] | None = None
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.identity = IdentityResolver()
     app.state.router = ResponseRouter()
     app.state.a2a_client = A2AClient()
@@ -99,7 +94,7 @@ async def receive_message(req: GatewayRequest) -> GatewayResponse:
             detail=f"Unknown user: channel={req.channel}, user={req.channel_user_id}",
         )
 
-    # Session resolution: explicit task_id → thread_id → new session
+    # Session resolution: explicit task_id -> thread_id -> new session
     resolved_task_id = router.resolve_session(
         customer_id=customer_id,
         channel=req.channel,
@@ -174,7 +169,7 @@ async def receive_message(req: GatewayRequest) -> GatewayResponse:
 
 
 @app.get("/health")
-async def health():
+async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 

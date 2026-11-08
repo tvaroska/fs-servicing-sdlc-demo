@@ -41,20 +41,25 @@ def _check_heartbeats() -> None:
 
 
 @app.get("/health")
-async def health():
+async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
 @app.post("/agents/register")
-async def register_agent(req: RegisterRequest):
+async def register_agent(req: RegisterRequest) -> AgentCard:
     card = AgentCard(**req.model_dump())
     _agents[card.name] = card
-    logger.info("Agent registered: %s at %s", card.name, card.url, extra={"agent_name": card.name})
+    logger.info(
+        "Agent registered: %s at %s",
+        card.name,
+        card.url,
+        extra={"agent_name": card.name},
+    )
     return card
 
 
 @app.post("/agents/{name}/heartbeat")
-async def heartbeat(name: str):
+async def heartbeat(name: str) -> dict[str, str]:
     if name not in _agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     _agents[name].last_heartbeat = datetime.now(UTC)
@@ -63,7 +68,9 @@ async def heartbeat(name: str):
 
 
 @app.get("/agents")
-async def list_agents(status: Annotated[AgentStatus | None, Query()] = None):
+async def list_agents(
+    status: Annotated[AgentStatus | None, Query()] = None,
+) -> list[AgentCard]:
     _check_heartbeats()
     agents = list(_agents.values())
     if status is not None:
@@ -72,7 +79,7 @@ async def list_agents(status: Annotated[AgentStatus | None, Query()] = None):
 
 
 @app.get("/agents/{name}")
-async def get_agent(name: str):
+async def get_agent(name: str) -> AgentCard:
     if name not in _agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     _check_heartbeats()
@@ -80,7 +87,7 @@ async def get_agent(name: str):
 
 
 @app.delete("/agents/{name}")
-async def delete_agent(name: str):
+async def delete_agent(name: str) -> dict[str, str]:
     if name not in _agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     del _agents[name]

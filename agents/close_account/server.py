@@ -26,14 +26,21 @@ _INPUT_SCHEMA = {
     "type": "object",
     "required": ["customer_id", "account_id", "reason"],
     "properties": {
-        "customer_id": {"type": "string", "description": "System-provided customer identifier", "x-internal": True},
+        "customer_id": {
+            "type": "string",
+            "description": "System-provided customer identifier",
+            "x-internal": True,
+        },
         "account_id": {"type": "string", "description": "ID of the account to close"},
         "reason": {
             "type": "string",
             "enum": ["voluntary", "dormant", "fraud"],
             "description": "Reason for closing the account",
         },
-        "transfer_account_id": {"type": "string", "description": "Account to transfer remaining balance to (optional)"},
+        "transfer_account_id": {
+            "type": "string",
+            "description": "Account to transfer remaining balance to (optional)",
+        },
     },
 }
 
@@ -61,7 +68,6 @@ app = build_a2a_app(
     agent_card=_sdk_card,
     execute_fn=execute,
     agent_name=AGENT_NAME,
-    port=PORT,
     registry_card=AGENT_CARD,
 )
 

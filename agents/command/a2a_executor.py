@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from typing import Any
 
 from a2a.helpers import proto_helpers as ph
 from a2a.server.agent_execution import AgentExecutor, RequestContext
@@ -21,7 +22,7 @@ from agents.common.metrics import (
     request_duration,
 )
 
-from .agent import get_discovery, send_a2a_direct
+from .agent import _send_a2a, get_discovery
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -33,7 +34,7 @@ LLM_TIMEOUT = 30
 class CommandAgentExecutor(AgentExecutor):
     """A2A executor that runs the command agent's ADK LLM loop."""
 
-    def __init__(self, runner: Runner, session_service: InMemorySessionService):
+    def __init__(self, runner: Runner, session_service: InMemorySessionService) -> None:
         self._runner = runner
         self._session_service = session_service
 
@@ -41,7 +42,7 @@ class CommandAgentExecutor(AgentExecutor):
         with tracer.start_as_current_span("command_agent_execute") as span:
             start_time = time.monotonic()
 
-            payload = self._extract_payload(context)
+            payload = extract_a2a_payload(context)
             customer_id = payload.get("customer_id", "")
             input_mode = payload.get("input_mode", "text")
             workflow_type = payload.get("workflow_type", "")
@@ -110,8 +111,8 @@ class CommandAgentExecutor(AgentExecutor):
         await updater.cancel()
 
     async def _handle_form(
-        self, customer_id: str, workflow_type: str, form_data: dict
-    ) -> dict:
+        self, customer_id: str, workflow_type: str, form_data: dict[str, Any]
+    ) -> dict[str, Any]:
         """Route structured form submission directly to execution agent, bypassing LLM."""
         logger.info("Form submission from %s: %s", customer_id, workflow_type)
 
@@ -125,7 +126,7 @@ class CommandAgentExecutor(AgentExecutor):
         card = discovery.agents[workflow_type]
         agent_url = card.get("url", "")
         payload = {"customer_id": customer_id, **form_data}
-        result = await asyncio.to_thread(send_a2a_direct, agent_url, payload)
+        result = await asyncio.to_thread(_send_a2a, agent_url, payload)
         message = result.get("message", result.get("status", "Request processed"))
         return {"status": "completed", "response": message}
 
@@ -135,7 +136,7 @@ class CommandAgentExecutor(AgentExecutor):
         text: str,
         task_id: str,
         context_id: str,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Run free-text message through the ADK LLM loop."""
         del context_id
         logger.info(
@@ -211,7 +212,3 @@ class CommandAgentExecutor(AgentExecutor):
             }
 
         return {"status": "completed", "response": response_text}
-
-    @staticmethod
-    def _extract_payload(context: RequestContext) -> dict:
-        return extract_a2a_payload(context)

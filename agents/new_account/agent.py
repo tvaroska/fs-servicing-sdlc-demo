@@ -1,7 +1,7 @@
 """LangGraph execution agent for new account opening."""
 
-import time
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -10,7 +10,7 @@ from opentelemetry import trace
 tracer = trace.get_tracer(__name__)
 
 VALID_ACCOUNT_TYPES = ("checking", "savings")
-MIN_DEPOSIT = 25
+MIN_DEPOSIT = Decimal("25.00")
 
 
 class NewAccountState(TypedDict, total=False):
@@ -21,22 +21,38 @@ class NewAccountState(TypedDict, total=False):
     result: dict[str, Any]
 
 
-def validate_account(account_type: str, initial_deposit: float) -> dict:
+def _parse_deposit(value: Decimal | float | int | str | None) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not dec.is_finite():
+        return None
+    return dec.quantize(Decimal("0.01"))
+
+
+def validate_account(
+    account_type: str, initial_deposit: Decimal | float | int | str
+) -> dict[str, Any]:
     """Validate account type and minimum opening deposit."""
-    errors = []
+    errors: list[str] = []
 
     if account_type not in VALID_ACCOUNT_TYPES:
         errors.append(
             f"account_type must be one of: {', '.join(VALID_ACCOUNT_TYPES)}"
         )
 
-    try:
-        deposit = float(initial_deposit)
-        if deposit < MIN_DEPOSIT:
-            errors.append(f"initial_deposit must be at least ${MIN_DEPOSIT}")
-    except (ValueError, TypeError):
+    dec = _parse_deposit(initial_deposit)
+    if dec is None:
         errors.append("initial_deposit must be a number")
+        deposit: float | None = None
+    elif dec < MIN_DEPOSIT:
+        errors.append(f"initial_deposit must be at least ${int(MIN_DEPOSIT)}")
         deposit = None
+    else:
+        deposit = float(dec)
 
     if errors:
         return {"valid": False, "errors": errors}
@@ -47,15 +63,13 @@ def validate_account(account_type: str, initial_deposit: float) -> dict:
 def process_new_account(
     customer_id: str,
     account_type: str,
-    initial_deposit: float,
+    initial_deposit: Decimal | float | int | str,
     currency: str = "USD",
-) -> dict:
+) -> dict[str, Any]:
     """Validate inputs and open a simulated checking or savings account."""
     validation = validate_account(account_type, initial_deposit)
     if not validation["valid"]:
         return {"status": "error", "errors": validation["errors"]}
-
-    time.sleep(0.05)
 
     account_number = uuid.uuid4().hex[:10].upper()
 
@@ -121,14 +135,14 @@ def _build_graph() -> Any:
 NEW_ACCOUNT_GRAPH = _build_graph()
 
 
-def execute(data: dict) -> dict:
+def execute(data: dict[str, Any]) -> dict[str, Any]:
     """Execute a new account request through the compiled LangGraph workflow."""
     with tracer.start_as_current_span("new_account.execute") as span:
-        span.set_attribute("app.customer_id", data.get("customer_id", ""))
+        span.set_attribute("app.customer_id", str(data.get("customer_id", "")))
         span.set_attribute("app.workflow_type", "new_account")
-        span.set_attribute("app.account_type", data.get("account_type", ""))
+        span.set_attribute("app.account_type", str(data.get("account_type", "")))
 
         out = NEW_ACCOUNT_GRAPH.invoke({"data": data})
-        result = out["result"]
+        result: dict[str, Any] = out["result"]
         span.set_attribute("app.result_status", result.get("status", "unknown"))
         return result

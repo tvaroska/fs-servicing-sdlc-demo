@@ -29,7 +29,13 @@ SAMPLE_AGENT = {
     "capabilities": {"streaming": False, "pushNotifications": False},
     "defaultInputModes": ["text/plain"],
     "defaultOutputModes": ["text/plain"],
-    "skills": [{"id": "address_change", "name": "Address Change", "description": "Handles address change requests"}],
+    "skills": [
+        {
+            "id": "address_change",
+            "name": "Address Change",
+            "description": "Handles address change requests",
+        }
+    ],
     "extensions": {
         "display_name": "Address Change",
         "risk_level": "low",
@@ -131,7 +137,11 @@ async def test_delete_not_found(client):
 
 async def test_filter_by_status(client):
     await client.post("/agents/register", json=SAMPLE_AGENT)
-    other = {**SAMPLE_AGENT, "name": "mail_hold", "extensions": {**SAMPLE_AGENT["extensions"], "display_name": "Mail Hold"}}
+    other = {
+        **SAMPLE_AGENT,
+        "name": "mail_hold",
+        "extensions": {**SAMPLE_AGENT["extensions"], "display_name": "Mail Hold"},
+    }
     await client.post("/agents/register", json=other)
 
     # Expire one agent

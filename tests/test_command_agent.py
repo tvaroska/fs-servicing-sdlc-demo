@@ -4,6 +4,8 @@ import inspect
 from unittest.mock import MagicMock, patch
 
 import pytest
+from a2a.helpers import proto_helpers as ph
+from a2a.types import TaskState
 
 import agents.command.agent as agent_mod
 from agents.command.agent import (
@@ -15,7 +17,6 @@ from agents.command.agent import (
     root_agent,
 )
 from agents.command.discovery import AgentDiscovery
-from agents.common.storage import Storage
 
 SAMPLE_AGENTS = {
     "address_change": {
@@ -37,7 +38,11 @@ SAMPLE_AGENTS = {
                     "city": {"type": "string", "description": "City name"},
                     "state": {"type": "string", "description": "State code"},
                     "zip_code": {"type": "string", "description": "ZIP code"},
-                    "effective_date": {"type": "string", "format": "date", "description": "Date the change takes effect"},
+                    "effective_date": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Date the change takes effect",
+                    },
                 },
             },
         },
@@ -137,6 +142,7 @@ def test_make_agent_tool_high_risk_docstring():
         properties={"account_id": {"type": "string"}},
         required=["account_id"],
     )
+    assert tool.__doc__ is not None
     assert "HIGH-RISK" in tool.__doc__
 
 
@@ -150,6 +156,7 @@ def test_make_agent_tool_low_risk_no_warning():
         properties={"street": {"type": "string"}},
         required=["street"],
     )
+    assert tool.__doc__ is not None
     assert "HIGH-RISK" not in tool.__doc__
 
 
@@ -261,10 +268,10 @@ def test_send_a2a_success():
         },
     }
 
-    with patch("agents.command.agent.httpx.Client") as MockClient:
+    with patch("agents.command.agent.httpx.Client") as mock_cls:
         mock_client = MagicMock()
-        MockClient.return_value.__enter__ = MagicMock(return_value=mock_client)
-        MockClient.return_value.__exit__ = MagicMock(return_value=False)
+        mock_cls.return_value.__enter__ = MagicMock(return_value=mock_client)
+        mock_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_resp = MagicMock()
         mock_resp.json.return_value = mock_response
         mock_client.post.return_value = mock_resp
@@ -284,10 +291,10 @@ def test_send_a2a_failed_status():
         },
     }
 
-    with patch("agents.command.agent.httpx.Client") as MockClient:
+    with patch("agents.command.agent.httpx.Client") as mock_cls:
         mock_client = MagicMock()
-        MockClient.return_value.__enter__ = MagicMock(return_value=mock_client)
-        MockClient.return_value.__exit__ = MagicMock(return_value=False)
+        mock_cls.return_value.__enter__ = MagicMock(return_value=mock_client)
+        mock_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_resp = MagicMock()
         mock_resp.json.return_value = mock_response
         mock_client.post.return_value = mock_resp
@@ -306,10 +313,10 @@ def test_send_a2a_no_artifacts():
         },
     }
 
-    with patch("agents.command.agent.httpx.Client") as MockClient:
+    with patch("agents.command.agent.httpx.Client") as mock_cls:
         mock_client = MagicMock()
-        MockClient.return_value.__enter__ = MagicMock(return_value=mock_client)
-        MockClient.return_value.__exit__ = MagicMock(return_value=False)
+        mock_cls.return_value.__enter__ = MagicMock(return_value=mock_client)
+        mock_cls.return_value.__exit__ = MagicMock(return_value=False)
         mock_resp = MagicMock()
         mock_resp.json.return_value = mock_response
         mock_client.post.return_value = mock_resp
@@ -366,25 +373,6 @@ def test_before_agent_callback_no_discovery():
     agent_mod._discovery = old
 
 
-# --- Layer 6: Storage tests ---
-
-
-def test_update_workflow_type():
-    storage = Storage()
-    req = storage.create_request(customer_id="c1", original_text="test")
-    assert req.workflow_type is None
-    updated = storage.update_workflow_type(req.request_id, "address_change")
-    assert updated.workflow_type == "address_change"
-
-
-def test_merge_extracted_data():
-    storage = Storage()
-    req = storage.create_request(customer_id="c1", original_text="test")
-    storage.update_extracted_data(req.request_id, {"street": "123 Main", "city": "NY"})
-    merged = storage.merge_extracted_data(req.request_id, {"state": "NY", "city": "LA"})
-    assert merged.extracted_data == {"street": "123 Main", "city": "LA", "state": "NY"}
-
-
 # --- Layer 7: Server endpoint tests ---
 
 
@@ -416,15 +404,11 @@ class FakeEventQueue:
 class FakeRequestContext:
     """Minimal RequestContext stub for executor tests."""
 
-    def __init__(self, payload: dict, task_id="test-task", context_id="test-ctx"):
+    def __init__(self, payload: dict, task_id: str = "test-task", context_id: str = "test-ctx"):
         self.task_id = task_id
         self.context_id = context_id
-        self._params = MagicMock()
-        # Simulate DataPart with payload
-        part = MagicMock()
-        part.root = MagicMock()
-        part.root.data = payload
-        self._params.message.parts = [part]
+        self.current_task = MagicMock()
+        self.message = ph.new_message(parts=[ph.new_data_part(payload)])
 
 
 @pytest.mark.asyncio
@@ -444,19 +428,19 @@ async def test_executor_form_submission():
     })
     queue = FakeEventQueue()
 
-    # Mock discovery and send_a2a_direct
     mock_discovery = MagicMock()
     mock_discovery.agents = {
         "address_change": {"url": "http://localhost:8201", "extensions": {}},
     }
 
-    with patch("agents.command.a2a_executor.get_discovery", return_value=mock_discovery), \
-         patch("agents.command.a2a_executor.send_a2a_direct", return_value={"status": "completed", "message": "Address updated"}):
+    with (
+        patch("agents.command.a2a_executor.get_discovery", return_value=mock_discovery),
+        patch(
+            "agents.command.a2a_executor._send_a2a",
+            return_value={"status": "completed", "message": "Address updated"},
+        ),
+    ):
         await executor.execute(context, queue)
-
-    # Should have artifact + status events
-    from a2a.helpers import proto_helpers as ph
-    from a2a.types import TaskState
 
     assert len(queue.events) == 2
     artifact_event = queue.events[0]
@@ -473,8 +457,6 @@ async def test_executor_form_submission():
 @pytest.mark.asyncio
 async def test_executor_form_unknown_workflow():
     """CommandAgentExecutor returns error for unknown workflow type."""
-    from a2a.helpers import proto_helpers as ph
-
     from agents.command.a2a_executor import CommandAgentExecutor
 
     runner = MagicMock()

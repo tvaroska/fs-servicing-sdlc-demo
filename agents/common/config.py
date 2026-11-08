@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from dotenv import load_dotenv
@@ -19,7 +19,7 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 
 USPS_CLIENT_ID = os.environ.get("USPS_CLIENT_ID", "")
 USPS_CLIENT_SECRET = os.environ.get("USPS_CLIENT_SECRET", "")
-USPS_BASE_URL = os.environ.get("USPS_BASE_URL", "https://api.usps.com")
+USPS_BASE_URL = os.environ.get("USPS_BASE_URL", "https://apis.usps.com")
 ENRICHMENT_CONFIDENCE_THRESHOLD = float(
     os.environ.get("ENRICHMENT_CONFIDENCE_THRESHOLD", "0.7")
 )
@@ -33,12 +33,13 @@ def get_self_url(port: int) -> str:
 CONFIG_DIR = Path(__file__).resolve().parent.parent.parent / "config"
 
 
-def load_customers() -> list[dict]:
+def load_customers() -> list[dict[str, Any]]:
     """Load pre-seeded customer data from config/customers.yaml."""
     customers_file = CONFIG_DIR / "customers.yaml"
     with open(customers_file, encoding="utf-8") as f:
         data = yaml.safe_load(f)
-    return data.get("customers", [])
+    customers = data.get("customers", []) if isinstance(data, dict) else []
+    return list(customers)
 
 
 def get_customers() -> list["Customer"]:

@@ -10,9 +10,12 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
-    "google-adk[a2a]>=2.11.0,<3",
+    "google-adk[a2a,extensions]>=2.11,<3",
     "a2a-sdk[http-server]>=1.1,<2",
     "langgraph>=1.2,<2",
+    "sqlalchemy>=2.0",
+    "pyjwt[crypto]>=2.8",
+    "python-ulid>=3",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "httpx>=0.27",
@@ -22,6 +25,9 @@ dependencies = [
     "opentelemetry-api>=1.25",
     "opentelemetry-sdk>=1.25",
     "opentelemetry-exporter-otlp-proto-http>=1.25",
+    "opentelemetry-instrumentation-httpx>=0.46b0",
+    "opentelemetry-instrumentation-starlette>=0.46b0",
+    "opentelemetry-instrumentation-fastapi>=0.46b0",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +35,8 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "ruff>=0.16",
+    "mypy>=1.11",
+    "types-PyYAML>=6.0",
 ]
 
 [dependency-groups]
@@ -36,6 +44,8 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "ruff>=0.16",
+    "mypy>=1.11",
+    "types-PyYAML>=6.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -55,10 +65,22 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+select = ["E", "W", "F", "I", "B", "C4", "UP", "S", "BLE", "ANN", "RUF"]
+ignore = ["ANN401"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "ANN"]
+"scripts/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607"]
+"agents/**/server.py" = ["S104"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agents", "tests"]
+known-first-party = ["agents", "bank", "specialists", "tests"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
 
 [[tool.uv.index]]
 name = "pypi"

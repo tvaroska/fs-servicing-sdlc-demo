@@ -75,18 +75,18 @@ def _reset_token_cache():
 
 @pytest.mark.asyncio
 async def test_enrich_fills_missing_fields():
-    """USPS fills in missing city, state, zip from partial address."""
+    """USPS fills in missing city and state from street + zip_code."""
     mock_client = _mock_usps_client(address_response=USPS_SUCCESS_RESPONSE)
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as MockClient:
-        MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_cls:
+        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
         result = await enrich_address(
             street="742 Evrgreen Ter",
             city="",
             state="",
-            zip_code="",
+            zip_code="62704",
         )
 
     assert result["enriched"] is True
@@ -96,7 +96,6 @@ async def test_enrich_fills_missing_fields():
     assert result["confidence"] == 0.98
     assert any("Added city" in c for c in result["changes"])
     assert any("Added state" in c for c in result["changes"])
-    assert any("Added zip_code" in c for c in result["changes"])
 
 
 @pytest.mark.asyncio
@@ -104,9 +103,9 @@ async def test_enrich_corrects_typos():
     """USPS corrects misspelled street and city."""
     mock_client = _mock_usps_client(address_response=USPS_SUCCESS_RESPONSE)
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as MockClient:
-        MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_cls:
+        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
         result = await enrich_address(
             street="742 Evrgreen Ter",
@@ -135,9 +134,9 @@ async def test_enrich_no_changes_needed():
     }
     mock_client = _mock_usps_client(address_response=response)
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as MockClient:
-        MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_cls:
+        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
         result = await enrich_address(
             street="123 Main St",
@@ -155,15 +154,15 @@ async def test_enrich_low_confidence_rejected():
     """Low DPV confidence below threshold returns enriched=False."""
     mock_client = _mock_usps_client(address_response=USPS_LOW_CONFIDENCE_RESPONSE)
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as MockClient:
-        MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_cls:
+        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
         result = await enrich_address(
             street="742 Evrgreen Ter",
             city="",
             state="",
-            zip_code="",
+            zip_code="62704",
         )
 
     assert result["enriched"] is False
@@ -179,15 +178,15 @@ async def test_enrich_usps_api_error():
         )
     )
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as MockClient:
-        MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_cls:
+        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
         result = await enrich_address(
             street="742 Evergreen Ter",
             city="",
             state="",
-            zip_code="",
+            zip_code="62704",
         )
 
     assert result["enriched"] is False
@@ -207,15 +206,15 @@ async def test_enrich_no_match():
     """USPS returns empty response -> enriched=False."""
     mock_client = _mock_usps_client(address_response=USPS_EMPTY_RESPONSE)
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as MockClient:
-        MockClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        MockClient.return_value.__aexit__ = AsyncMock(return_value=False)
+    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_cls:
+        mock_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
         result = await enrich_address(
             street="999 Nonexistent Blvd",
             city="",
             state="",
-            zip_code="",
+            zip_code="62704",
         )
 
     assert result["enriched"] is False

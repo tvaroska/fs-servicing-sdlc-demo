@@ -46,9 +46,9 @@ def build_a2a_agent_card(
     description: str,
     display_name: str,
     risk_level: str,
-    input_schema: dict,
-    skills: list[dict] | None = None,
-) -> dict:
+    input_schema: dict[str, Any],
+    skills: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Construct the registry agent card dict carrying UI/routing extensions."""
     return {
         "name": name,
@@ -58,7 +58,8 @@ def build_a2a_agent_card(
         "capabilities": {"streaming": False, "pushNotifications": False},
         "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["application/json"],
-        "skills": skills or [{"id": name, "name": display_name, "description": description}],
+        "skills": skills
+        or [{"id": name, "name": display_name, "description": description}],
         "extensions": {
             "display_name": display_name,
             "risk_level": risk_level,
@@ -75,7 +76,7 @@ def build_sdk_agent_card(
     description: str,
     display_name: str,
     risk_level: str,
-    input_schema: dict | None = None,
+    input_schema: dict[str, Any] | None = None,
 ) -> AgentCard:
     """Build an a2a-sdk 1.1+ protobuf AgentCard advertising A2A v1.0 JSON-RPC."""
     del input_schema
@@ -104,11 +105,8 @@ def build_sdk_agent_card(
     )
 
 
-_build_a2a_agent_card = build_sdk_agent_card
-
-
 def extract_a2a_payload(context: RequestContext) -> dict[str, Any]:
-    """Extract a JSON dict payload from an inbound A2A v1.0 or unit-test message."""
+    """Extract a JSON dict payload from an inbound A2A v1.0 message."""
     msg = getattr(context, "message", None)
     if msg is not None and getattr(msg, "parts", None):
         data_parts = ph.get_data_parts(msg.parts)
@@ -122,31 +120,23 @@ def extract_a2a_payload(context: RequestContext) -> dict[str, Any]:
                     return parsed
             except json.JSONDecodeError:
                 continue
-
-    params = getattr(context, "_params", None)
-    if params and getattr(params, "message", None):
-        for part in params.message.parts:
-            root = getattr(part, "root", part)
-            if hasattr(root, "data") and isinstance(root.data, dict):
-                return root.data
-            if hasattr(root, "text") and isinstance(root.text, str):
-                try:
-                    parsed = json.loads(root.text)
-                    if isinstance(parsed, dict):
-                        return parsed
-                except json.JSONDecodeError:
-                    continue
     return {}
 
 
 class SimpleAgentExecutor(AgentExecutor):
     """Wraps an execute(data) -> dict callable into an A2A v1.0 AgentExecutor."""
 
-    def __init__(self, execute_fn: Callable[[dict], Any], agent_name: str = ""):
+    def __init__(
+        self,
+        execute_fn: Callable[[dict[str, Any]], Any],
+        agent_name: str = "",
+    ) -> None:
         self._execute_fn = execute_fn
         self._agent_name = agent_name
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+    async def execute(
+        self, context: RequestContext, event_queue: EventQueue
+    ) -> None:
         with tracer.start_as_current_span("agent_execute") as span:
             task_id = context.task_id or ""
             context_id = context.context_id or ""
@@ -196,8 +186,12 @@ class SimpleAgentExecutor(AgentExecutor):
             else:
                 await updater.failed()
 
-    async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
-        updater = TaskUpdater(event_queue, context.task_id or "", context.context_id or "")
+    async def cancel(
+        self, context: RequestContext, event_queue: EventQueue
+    ) -> None:
+        updater = TaskUpdater(
+            event_queue, context.task_id or "", context.context_id or ""
+        )
         await updater.cancel()
 
 
@@ -206,33 +200,44 @@ def _make_lifespan(
     agent_name: str,
     register_with_registry: bool,
     heartbeat_interval: int,
-    registry_card: dict | None,
-    extra_lifespan: Callable[[Starlette], AbstractAsyncContextManager[None]] | None = None,
-):
+    registry_card: dict[str, Any] | None,
+    extra_lifespan: (
+        Callable[[Starlette], AbstractAsyncContextManager[None]] | None
+    ) = None,
+) -> Callable[[Starlette], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         http_client: httpx.AsyncClient | None = None
-        heartbeat_task: asyncio.Task | None = None
+        heartbeat_task: asyncio.Task[None] | None = None
 
         if register_with_registry and registry_card is not None:
             http_client = httpx.AsyncClient()
             app.state.http_client = http_client
             try:
-                resp = await http_client.post(f"{REGISTRY_URL}/agents/register", json=registry_card)
+                resp = await http_client.post(
+                    f"{REGISTRY_URL}/agents/register", json=registry_card
+                )
                 resp.raise_for_status()
-                logger.info("Registered %s with registry at %s", agent_name, REGISTRY_URL)
+                logger.info(
+                    "Registered %s with registry at %s", agent_name, REGISTRY_URL
+                )
             except httpx.HTTPError as exc:
                 logger.warning("Failed to register %s: %s", agent_name, exc)
 
             async def _heartbeat_loop() -> None:
-                assert http_client is not None
+                if http_client is None:
+                    return
                 while True:
                     await asyncio.sleep(heartbeat_interval)
                     try:
-                        hb = await http_client.post(f"{REGISTRY_URL}/agents/{agent_name}/heartbeat")
+                        hb = await http_client.post(
+                            f"{REGISTRY_URL}/agents/{agent_name}/heartbeat"
+                        )
                         hb.raise_for_status()
                     except httpx.HTTPError as exc:
-                        logger.warning("Heartbeat failed for %s: %s", agent_name, exc)
+                        logger.warning(
+                            "Heartbeat failed for %s: %s", agent_name, exc
+                        )
 
             heartbeat_task = asyncio.create_task(_heartbeat_loop())
             app.state.heartbeat_task = heartbeat_task
@@ -263,8 +268,10 @@ def _assemble_starlette_app(
     agent_name: str,
     register_with_registry: bool,
     heartbeat_interval: int,
-    registry_card: dict | None,
-    extra_lifespan: Callable[[Starlette], AbstractAsyncContextManager[None]] | None = None,
+    registry_card: dict[str, Any] | None,
+    extra_lifespan: (
+        Callable[[Starlette], AbstractAsyncContextManager[None]] | None
+    ) = None,
 ) -> Starlette:
     handler = DefaultRequestHandler(
         agent_executor=executor,
@@ -296,14 +303,12 @@ def _assemble_starlette_app(
 def build_a2a_app(
     *,
     agent_card: AgentCard,
-    execute_fn: Callable[[dict], Any],
+    execute_fn: Callable[[dict[str, Any]], Any],
     agent_name: str,
-    port: int,
     heartbeat_interval: int = 30,
-    registry_card: dict | None = None,
+    registry_card: dict[str, Any] | None = None,
 ) -> Starlette:
     """Build a complete A2A v1.0 Starlette app with registry self-registration."""
-    del port
     executor = SimpleAgentExecutor(execute_fn, agent_name=agent_name)
     return _assemble_starlette_app(
         agent_card=agent_card,
@@ -322,8 +327,10 @@ def build_a2a_app_custom(
     agent_name: str = "",
     register_with_registry: bool = False,
     heartbeat_interval: int = 30,
-    registry_card: dict | None = None,
-    extra_lifespan: Callable[[Starlette], AbstractAsyncContextManager[None]] | None = None,
+    registry_card: dict[str, Any] | None = None,
+    extra_lifespan: (
+        Callable[[Starlette], AbstractAsyncContextManager[None]] | None
+    ) = None,
 ) -> Starlette:
     """Build an A2A v1.0 Starlette app with a custom AgentExecutor."""
     return _assemble_starlette_app(

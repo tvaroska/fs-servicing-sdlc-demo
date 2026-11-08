@@ -16,7 +16,7 @@ class IdentityResolver:
     Uses a static YAML mapping loaded from config/identity.yaml.
     """
 
-    def __init__(self, config_path: Path | None = None):
+    def __init__(self, config_path: Path | None = None) -> None:
         self._map: dict[tuple[str, str], str] = {}
         path = config_path or (CONFIG_DIR / "identity.yaml")
         self._load(path)

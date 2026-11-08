@@ -1,4 +1,4 @@
-"""A2A v1.0 server for the Google ADK address change agent."""
+"""A2A v1.0 server for the address change agent."""
 
 import logging
 
@@ -84,7 +84,6 @@ app = build_a2a_app(
     agent_card=_sdk_card,
     execute_fn=execute,
     agent_name=AGENT_NAME,
-    port=PORT,
     registry_card=AGENT_CARD,
 )
 

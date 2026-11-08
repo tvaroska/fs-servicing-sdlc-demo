@@ -3,6 +3,7 @@
 import logging
 import os
 import uuid
+from typing import Any
 
 import httpx
 
@@ -21,7 +22,7 @@ def _normalize_task_state(raw_state: str) -> str:
 class A2AClient:
     """Sends A2A v1.0 SendMessage JSON-RPC requests to the command agent."""
 
-    def __init__(self, base_url: str = COMMAND_AGENT_URL):
+    def __init__(self, base_url: str = COMMAND_AGENT_URL) -> None:
         self._base_url = base_url
 
     async def send_message(
@@ -30,7 +31,7 @@ class A2AClient:
         text: str,
         http_client: httpx.AsyncClient,
         task_id: str | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Send a text message to the command agent via A2A."""
         payload = {"customer_id": customer_id, "text": text}
         return await self._send_a2a(payload, http_client, task_id, customer_id)
@@ -39,10 +40,10 @@ class A2AClient:
         self,
         customer_id: str,
         workflow_type: str,
-        form_data: dict,
+        form_data: dict[str, Any],
         http_client: httpx.AsyncClient,
         task_id: str | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Send a structured form submission to the command agent via A2A."""
         payload = {
             "customer_id": customer_id,
@@ -54,13 +55,13 @@ class A2AClient:
 
     async def _send_a2a(
         self,
-        payload: dict,
+        payload: dict[str, Any],
         http_client: httpx.AsyncClient,
         task_id: str | None,
         context_id: str,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Send an A2A v1.0 SendMessage JSON-RPC request."""
-        message: dict = {
+        message: dict[str, Any] = {
             "messageId": str(uuid.uuid4()),
             "role": "ROLE_USER",
             "parts": [{"data": payload}],
@@ -87,16 +88,20 @@ class A2AClient:
         return self._parse_response(resp.json())
 
     @staticmethod
-    def _parse_response(rpc_response: dict) -> dict:
+    def _parse_response(rpc_response: dict[str, Any]) -> dict[str, Any]:
         """Parse an A2A v1.0 (or v0.3) JSON-RPC response into a flat gateway dict."""
         raw_result = rpc_response.get("result", {})
-        task_obj = raw_result.get("task") if isinstance(raw_result.get("task"), dict) else raw_result
+        task_obj = (
+            raw_result.get("task")
+            if isinstance(raw_result.get("task"), dict)
+            else raw_result
+        )
 
         a2a_task_id = task_obj.get("id", "")
         status = task_obj.get("status", {})
         task_state = _normalize_task_state(status.get("state", ""))
 
-        response_data: dict = {}
+        response_data: dict[str, Any] = {}
         for artifact in task_obj.get("artifacts", []):
             for part in artifact.get("parts", []):
                 data = part.get("data")
@@ -106,7 +111,7 @@ class A2AClient:
             if response_data:
                 break
 
-        parsed: dict = {
+        parsed: dict[str, Any] = {
             "response": response_data.get("response", ""),
             "task_id": a2a_task_id,
             "task_state": task_state,

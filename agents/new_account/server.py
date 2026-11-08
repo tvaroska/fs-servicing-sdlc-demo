@@ -26,14 +26,26 @@ _INPUT_SCHEMA = {
     "type": "object",
     "required": ["customer_id", "account_type", "initial_deposit"],
     "properties": {
-        "customer_id": {"type": "string", "description": "System-provided customer identifier", "x-internal": True},
+        "customer_id": {
+            "type": "string",
+            "description": "System-provided customer identifier",
+            "x-internal": True,
+        },
         "account_type": {
             "type": "string",
             "enum": ["checking", "savings"],
             "description": "Type of account to open",
         },
-        "initial_deposit": {"type": "number", "minimum": 25, "description": "Opening deposit amount in dollars"},
-        "currency": {"type": "string", "default": "USD", "description": "Currency code (defaults to USD)"},
+        "initial_deposit": {
+            "type": "number",
+            "minimum": 25,
+            "description": "Opening deposit amount in dollars",
+        },
+        "currency": {
+            "type": "string",
+            "default": "USD",
+            "description": "Currency code (defaults to USD)",
+        },
     },
 }
 
@@ -61,7 +73,6 @@ app = build_a2a_app(
     agent_card=_sdk_card,
     execute_fn=execute,
     agent_name=AGENT_NAME,
-    port=PORT,
     registry_card=AGENT_CARD,
 )
 

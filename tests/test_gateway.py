@@ -7,8 +7,6 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from agents.gateway.adapters.base import InboundMessage
-from agents.gateway.adapters.web import WebAdapter
 from agents.gateway.identity import IdentityResolver
 from agents.gateway.response_router import SESSION_TTL_SECONDS, ResponseRouter
 
@@ -75,6 +73,7 @@ class TestResponseRouter:
             task_id="t1", channel="slack", channel_user_id="U04ABC",
         )
         route = router.get_route("t1")
+        assert route is not None
         assert route.channel == "slack"
         assert route.channel_user_id == "U04ABC"
 
@@ -137,7 +136,7 @@ class TestResponseRouter:
             task_id="t1", customer_id="C001",
             channel="web", channel_user_id="u1",
         )
-        # No explicit task_id, no thread_id → new session
+        # No explicit task_id, no thread_id -> new session
         resolved = router.resolve_session("C001", "web")
         assert resolved is None
 
@@ -150,6 +149,7 @@ class TestResponseRouter:
         )
         # Simulate expiry by backdating last_activity
         entry = router.get_route("t1")
+        assert entry is not None
         entry.last_activity = time.monotonic() - SESSION_TTL_SECONDS - 1
 
         # Thread should no longer resolve
@@ -170,35 +170,6 @@ class TestResponseRouter:
         # Thread mapping should be gone
         resolved = router.resolve_session("C001", "slack", thread_id="my-thread")
         assert resolved is None
-
-
-# ── Web Adapter ────────────────────────────────────────────────
-
-class TestWebAdapter:
-    def test_parse_message(self):
-        adapter = WebAdapter()
-        msg = adapter.parse_message({
-            "text": "change my address",
-            "channel_user_id": "session_abc",
-            "message_id": "msg-1",
-        })
-        assert isinstance(msg, InboundMessage)
-        assert msg.text == "change my address"
-        assert msg.channel == "web"
-        assert msg.channel_user_id == "session_abc"
-        assert msg.channel_message_id == "msg-1"
-
-    def test_parse_message_with_thread_id(self):
-        adapter = WebAdapter()
-        msg = adapter.parse_message({
-            "text": "yes confirm",
-            "channel_user_id": "session_abc",
-            "thread_id": "thread-123",
-        })
-        assert msg.thread_id == "thread-123"
-
-    def test_channel_name(self):
-        assert WebAdapter().channel_name == "web"
 
 
 # ── Gateway Server ─────────────────────────────────────────────
@@ -265,6 +236,7 @@ async def test_gateway_concurrent_sessions(gateway_client):
     call_count = 0
 
     async def mock_send(customer_id, text, http_client, task_id=None):
+        del customer_id, text, http_client, task_id
         nonlocal call_count
         call_count += 1
         return {"response": f"Response {call_count}", "task_id": f"task-{call_count}"}

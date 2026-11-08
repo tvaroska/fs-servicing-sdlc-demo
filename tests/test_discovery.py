@@ -17,13 +17,26 @@ SAMPLE_AGENTS = [
         "capabilities": {"streaming": False, "pushNotifications": False},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
-        "skills": [{"id": "address_change", "name": "Address Change", "description": "Updates a customer's mailing or primary address on file"}],
+        "skills": [
+            {
+                "id": "address_change",
+                "name": "Address Change",
+                "description": "Updates a customer's mailing or primary address on file",
+            }
+        ],
         "extensions": {
             "display_name": "Address Change",
             "risk_level": "low",
             "input_schema": {
                 "type": "object",
-                "required": ["customer_id", "street", "city", "state", "zip_code", "effective_date"],
+                "required": [
+                    "customer_id",
+                    "street",
+                    "city",
+                    "state",
+                    "zip_code",
+                    "effective_date",
+                ],
                 "properties": {
                     "customer_id": {"type": "string"},
                     "street": {"type": "string"},
@@ -44,7 +57,13 @@ SAMPLE_AGENTS = [
         "capabilities": {"streaming": False, "pushNotifications": False},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
-        "skills": [{"id": "open_new_account", "name": "Open New Account", "description": "Opens a new checking or savings account for an existing customer"}],
+        "skills": [
+            {
+                "id": "open_new_account",
+                "name": "Open New Account",
+                "description": "Opens a new checking or savings account for an existing customer",
+            }
+        ],
         "extensions": {
             "display_name": "Open New Account",
             "risk_level": "high",
@@ -135,7 +154,6 @@ async def test_get_agent():
     assert discovery.get_agent("nonexistent") is None
 
 
-
 async def test_agents_property_returns_copy():
     """Ensure the agents property returns a copy, not the internal dict."""
     discovery = AgentDiscovery()
@@ -153,6 +171,7 @@ async def test_refresh_loop_calls_refresh(monkeypatch):
     call_count = 0
 
     async def mock_refresh(client):
+        del client
         nonlocal call_count
         call_count += 1
         if call_count >= 2:

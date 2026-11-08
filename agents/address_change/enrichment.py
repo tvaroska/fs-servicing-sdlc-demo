@@ -7,6 +7,7 @@ and a human-readable list of changes.
 
 import logging
 import time
+from typing import Any
 
 import httpx
 
@@ -19,16 +20,14 @@ from agents.common.config import (
 
 logger = logging.getLogger(__name__)
 
-# DPV Confirmation → confidence score
 _DPV_CONFIDENCE = {
-    "Y": 0.98,  # Confirmed deliverable
-    "D": 0.85,  # Primary confirmed, secondary address missing
-    "S": 0.75,  # Primary confirmed, secondary not confirmed
-    "N": 0.40,  # Not confirmed
+    "Y": 0.98,
+    "D": 0.85,
+    "S": 0.75,
+    "N": 0.40,
 }
 _DEFAULT_CONFIDENCE = 0.30
 
-# Token cache
 _token: str = ""
 _token_expires_at: float = 0.0
 
@@ -49,39 +48,52 @@ async def _get_token(client: httpx.AsyncClient) -> str:
         },
     )
     resp.raise_for_status()
-    data = resp.json()
-    _token = data["access_token"]
-    # Refresh 60 seconds before expiry
-    _token_expires_at = time.monotonic() + data.get("expires_in", 3600) - 60
+    data: dict[str, Any] = resp.json()
+    _token = str(data["access_token"])
+    _token_expires_at = time.monotonic() + float(data.get("expires_in", 3600)) - 60
     return _token
 
 
 async def enrich_address(
-    street: str, city: str, state: str, zip_code: str
-) -> dict:
-    """Validate and enrich an address via USPS.
+    street: str,
+    city: str,
+    state: str,
+    zip_code: str,
+) -> dict[str, Any]:
+    """Validate and enrich an address via USPS."""
+    if not isinstance(street, str) or not street.strip():
+        return {
+            "enriched": False,
+            "reason": "Street address is required for USPS lookup",
+        }
 
-    Returns:
-        {"enriched": True, "suggested": {...}, "confidence": float, "changes": [...]}
-        or {"enriched": False, "reason": "..."}
-    """
-    if not street or not street.strip():
-        return {"enriched": False, "reason": "Street address is required for USPS lookup"}
+    city_clean = city.strip() if isinstance(city, str) else ""
+    state_clean = state.strip() if isinstance(state, str) else ""
+    zip_clean = zip_code.strip() if isinstance(zip_code, str) else ""
+
+    if not ((city_clean and state_clean) or zip_clean):
+        return {
+            "enriched": False,
+            "reason": "USPS lookup requires either city and state or a 5-digit ZIP code",
+        }
 
     async with httpx.AsyncClient() as client:
         try:
             token = await _get_token(client)
-        except httpx.HTTPError as e:
-            logger.warning("USPS OAuth failed: %s", e)
-            return {"enriched": False, "reason": f"USPS authentication failed: {e}"}
+        except httpx.HTTPError as exc:
+            logger.warning("USPS OAuth failed: %s", exc)
+            return {
+                "enriched": False,
+                "reason": f"USPS authentication failed: {exc}",
+            }
 
-        params = {"streetAddress": street.strip()}
-        if city and city.strip():
-            params["city"] = city.strip()
-        if state and state.strip():
-            params["state"] = state.strip()
-        if zip_code and zip_code.strip():
-            params["ZIPCode"] = zip_code.strip()
+        params: dict[str, str] = {"streetAddress": street.strip()}
+        if city_clean:
+            params["city"] = city_clean
+        if state_clean:
+            params["state"] = state_clean
+        if zip_clean:
+            params["ZIPCode"] = zip_clean
 
         try:
             resp = await client.get(
@@ -90,44 +102,52 @@ async def enrich_address(
                 headers={"Authorization": f"Bearer {token}"},
             )
             resp.raise_for_status()
-            data = resp.json()
-        except httpx.HTTPError as e:
-            logger.warning("USPS address lookup failed: %s", e)
-            return {"enriched": False, "reason": f"USPS lookup failed: {e}"}
+            data: dict[str, Any] = resp.json()
+        except httpx.HTTPError as exc:
+            logger.warning("USPS address lookup failed: %s", exc)
+            return {"enriched": False, "reason": f"USPS lookup failed: {exc}"}
 
-    # Parse USPS response
-    address = data.get("address", {})
-    additional = data.get("additionalInfo", {})
+    address: dict[str, Any] = data.get("address", {})
+    additional: dict[str, Any] = data.get("additionalInfo", {})
 
     if not address:
         return {"enriched": False, "reason": "USPS returned no address match"}
 
     suggested = {
-        "street": address.get("streetAddress", street).strip(),
-        "city": address.get("city", city).strip(),
-        "state": address.get("state", state).strip(),
-        "zip_code": address.get("ZIPCode", zip_code).strip(),
+        "street": str(address.get("streetAddress", street)).strip(),
+        "city": str(address.get("city", city_clean)).strip(),
+        "state": str(address.get("state", state_clean)).strip(),
+        "zip_code": str(address.get("ZIPCode", zip_clean)).strip(),
     }
 
-    # Confidence from DPV confirmation
-    dpv = additional.get("DPVConfirmation", "")
+    dpv = str(additional.get("DPVConfirmation", ""))
     confidence = _DPV_CONFIDENCE.get(dpv, _DEFAULT_CONFIDENCE)
 
-    # Below threshold → don't suggest, ask customer instead
     if confidence < ENRICHMENT_CONFIDENCE_THRESHOLD:
         return {
             "enriched": False,
-            "reason": f"USPS confidence too low ({confidence:.2f}). Please provide a complete address.",
+            "reason": (
+                f"USPS confidence too low ({confidence:.2f}). "
+                "Please provide a complete address."
+            ),
         }
 
-    # Build change list
-    original = {"street": street, "city": city, "state": state, "zip_code": zip_code}
-    changes = []
+    original = {
+        "street": street,
+        "city": city_clean,
+        "state": state_clean,
+        "zip_code": zip_clean,
+    }
+    changes: list[str] = []
     for field, new_val in suggested.items():
         old_val = original[field]
         if not old_val and new_val:
             changes.append(f"Added {field}: {new_val}")
-        elif old_val and new_val and old_val.strip().lower() != new_val.strip().lower():
+        elif (
+            old_val
+            and new_val
+            and old_val.strip().lower() != new_val.strip().lower()
+        ):
             changes.append(f"Corrected {field}: '{old_val}' -> '{new_val}'")
 
     return {

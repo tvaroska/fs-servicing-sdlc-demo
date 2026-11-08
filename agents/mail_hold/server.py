@@ -26,10 +26,25 @@ _INPUT_SCHEMA = {
     "type": "object",
     "required": ["customer_id", "start_date", "end_date", "address"],
     "properties": {
-        "customer_id": {"type": "string", "description": "System-provided customer identifier", "x-internal": True},
-        "start_date": {"type": "string", "format": "date", "description": "First day of hold (YYYY-MM-DD)"},
-        "end_date": {"type": "string", "format": "date", "description": "Last day of hold (YYYY-MM-DD)"},
-        "address": {"type": "string", "description": "Full mailing address to hold mail for"},
+        "customer_id": {
+            "type": "string",
+            "description": "System-provided customer identifier",
+            "x-internal": True,
+        },
+        "start_date": {
+            "type": "string",
+            "format": "date",
+            "description": "First day of hold (YYYY-MM-DD)",
+        },
+        "end_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Last day of hold (YYYY-MM-DD)",
+        },
+        "address": {
+            "type": "string",
+            "description": "Full mailing address to hold mail for",
+        },
     },
 }
 
@@ -57,7 +72,6 @@ app = build_a2a_app(
     agent_card=_sdk_card,
     execute_fn=execute,
     agent_name=AGENT_NAME,
-    port=PORT,
     registry_card=AGENT_CARD,
 )
 

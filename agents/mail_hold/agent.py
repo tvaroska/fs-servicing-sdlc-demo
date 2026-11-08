@@ -1,6 +1,5 @@
 """LangGraph execution agent for temporary mail holds."""
 
-import time
 from datetime import date
 from typing import Any, TypedDict
 
@@ -20,21 +19,29 @@ class MailHoldState(TypedDict, total=False):
     result: dict[str, Any]
 
 
-def validate_mail_hold(start_date: str, end_date: str) -> dict:
+def validate_mail_hold(start_date: str, end_date: str) -> dict[str, Any]:
     """Validate mail hold date range (ISO dates, end > start, max 90 days)."""
-    errors = []
+    errors: list[str] = []
 
-    try:
-        start = date.fromisoformat(start_date)
-    except (ValueError, TypeError):
+    if not isinstance(start_date, str):
         errors.append("start_date must be a valid ISO date (YYYY-MM-DD)")
         start = None
+    else:
+        try:
+            start = date.fromisoformat(start_date)
+        except (ValueError, TypeError):
+            errors.append("start_date must be a valid ISO date (YYYY-MM-DD)")
+            start = None
 
-    try:
-        end = date.fromisoformat(end_date)
-    except (ValueError, TypeError):
+    if not isinstance(end_date, str):
         errors.append("end_date must be a valid ISO date (YYYY-MM-DD)")
         end = None
+    else:
+        try:
+            end = date.fromisoformat(end_date)
+        except (ValueError, TypeError):
+            errors.append("end_date must be a valid ISO date (YYYY-MM-DD)")
+            end = None
 
     if start and end:
         if end <= start:
@@ -50,13 +57,14 @@ def validate_mail_hold(start_date: str, end_date: str) -> dict:
 
 def process_mail_hold(
     customer_id: str, start_date: str, end_date: str, address: str
-) -> dict:
+) -> dict[str, Any]:
     """Validate dates and apply a simulated mail hold."""
+    if not isinstance(address, str) or not address.strip():
+        return {"status": "error", "errors": ["address is required"]}
+
     validation = validate_mail_hold(start_date, end_date)
     if not validation["valid"]:
         return {"status": "error", "errors": validation["errors"]}
-
-    time.sleep(0.05)
 
     start = date.fromisoformat(start_date)
     end = date.fromisoformat(end_date)
@@ -80,7 +88,11 @@ def process_mail_hold(
 def _validate_node(state: MailHoldState) -> dict[str, Any]:
     data = state.get("data", {})
     required = ["customer_id", "start_date", "end_date", "address"]
-    missing = [f for f in required if f not in data or not data[f]]
+    missing = [
+        f
+        for f in required
+        if f not in data or not isinstance(data[f], str) or not data[f].strip()
+    ]
     if missing:
         return {
             "valid": False,
@@ -124,14 +136,14 @@ def _build_graph() -> Any:
 MAIL_HOLD_GRAPH = _build_graph()
 
 
-def execute(data: dict) -> dict:
+def execute(data: dict[str, Any]) -> dict[str, Any]:
     """Execute a mail hold request through the compiled LangGraph workflow."""
     with tracer.start_as_current_span("mail_hold.execute") as span:
-        span.set_attribute("app.customer_id", data.get("customer_id", ""))
+        span.set_attribute("app.customer_id", str(data.get("customer_id", "")))
         span.set_attribute("app.workflow_type", "mail_hold")
 
         out = MAIL_HOLD_GRAPH.invoke({"data": data})
-        result = out["result"]
+        result: dict[str, Any] = out["result"]
         span.set_attribute("app.result_status", result.get("status", "unknown"))
         if "hold_days" in result:
             span.set_attribute("app.hold_days", result["hold_days"])
