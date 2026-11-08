@@ -1,0 +1,45 @@
+version: 1
+otp:
+  digits: 6
+  attempts: 3
+  ttl_seconds: 300
+  valid_for_plan_minutes: 10
+plan_order:
+  - address_change
+  - mail_hold
+  - freeze_card
+  - open_account
+  - close_account
+actions:
+  freeze_card:
+    steps: []
+  mail_hold:
+    steps: []
+    limits:
+      min_days: 1
+      max_days: 90
+  address_change:
+    steps:
+      - consent
+      - otp
+    confirm_if_corrected: true
+    notify_old_address: true
+  open_account:
+    steps:
+      - consent
+    disclosure: savings-v1
+    staff_if:
+      - "deposit >= 25000"
+    stop_if:
+      - "sanctions_hit"
+  close_account:
+    steps:
+      - consent
+      - otp
+    staff_if:
+      - "balance >= 1000"
+      - "address_changed_days < 30"
+    stop_if:
+      - "reason == 'fraud'"
+    payout: on_file_only
+    callback_required: true

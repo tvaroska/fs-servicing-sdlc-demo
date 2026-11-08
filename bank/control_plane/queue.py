@@ -1,0 +1,240 @@
+"""Staff queue: call-back gate (`Log the call-back first.`), staff decisions, handoffs."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+from typing import Any
+
+from bank.common.ids import new_handoff_id
+from bank.control_plane.approvals import _finalize_approval_if_ready
+from bank.control_plane.store import ControlPlaneStore, utc_now_iso
+
+CALLBACK_WINDOW_SECONDS = 30 * 60
+
+VALID_HANDOFF_TAGS: frozenset[str] = frozenset(
+    {
+        "handoff",
+        "complaint",
+        "possible_takeover",
+        "fraud_case",
+        "vendor_unavailable",
+        "sanctions_review",
+    }
+)
+
+
+async def list_staff_queue(store: ControlPlaneStore) -> dict[str, Any]:
+    """Return pending staff approvals (with call-back status) and open handoffs (`GET /queue`)."""
+    all_approvals = await store.backend.select_rows("approvals", order_by="created_at")
+    staff_approvals: list[dict[str, Any]] = []
+    for appr in all_approvals:
+        req_steps = list(appr.get("required_steps") or [])
+        if "staff" not in req_steps:
+            continue
+        callbacks = await store.backend.select_rows(
+            "staff_callbacks",
+            where={"approval_id": appr["approval_id"]},
+            order_by="id",
+        )
+        staff_approvals.append({**appr, "callbacks": callbacks})
+
+    handoffs = await store.backend.select_rows("handoffs", order_by="created_at")
+    return {
+        "approvals": staff_approvals,
+        "handoffs": handoffs,
+    }
+
+
+async def log_staff_callback(
+    store: ControlPlaneStore,
+    approval_id: str,
+    *,
+    staff_id: str,
+    outcome: str,
+    notes: str | None = None,
+    now_epoch: int | None = None,
+) -> dict[str, Any]:
+    """Record a staff phone call-back for `approval_id` (`POST /queue/{id}/callback`)."""
+    appr = await store.backend.select_one("approvals", where={"approval_id": approval_id})
+    if appr is None:
+        msg = f"Approval {approval_id!r} not found"
+        raise KeyError(msg)
+
+    now = now_epoch if now_epoch is not None else int(time.time())
+    at_iso = utc_now_iso()
+    row = await store.backend.insert_row(
+        "staff_callbacks",
+        {
+            "approval_id": approval_id,
+            "staff_id": staff_id,
+            "outcome": outcome,
+            "notes": notes or "",
+            "logged_at_epoch": now,
+            "logged_at": at_iso,
+        },
+    )
+    await store.record_event(
+        request_id=str(appr["request_id"]),
+        conversation_id=str(appr["conversation_id"]),
+        event_type="staff_callback_logged",
+        actor_kind="staff",
+        actor_id=staff_id,
+        data={
+            "approval_id": approval_id,
+            "outcome": outcome,
+        },
+    )
+    return row
+
+
+async def record_staff_decision(
+    store: ControlPlaneStore,
+    approval_id: str,
+    *,
+    staff_id: str,
+    decision: str,
+    reason: str | None = None,
+    now_epoch: int | None = None,
+) -> dict[str, Any]:
+    """Record a staff approval/rejection, enforcing the 30-minute `reached` call-back gate (§5)."""
+    appr = await store.backend.select_one("approvals", where={"approval_id": approval_id})
+    if appr is None:
+        msg = f"Approval {approval_id!r} not found"
+        raise KeyError(msg)
+    if appr["status"] == "locked":
+        msg = "Approval is locked"
+        raise ValueError(msg)
+
+    now = now_epoch if now_epoch is not None else int(time.time())
+    callback_outcome: str | None = None
+    if decision == "approve" and appr.get("callback_required"):
+        callbacks = await store.backend.select_rows(
+            "staff_callbacks",
+            where={"approval_id": approval_id, "staff_id": staff_id},
+            order_by="id",
+            descending=True,
+        )
+        recent_reached = [
+            cb
+            for cb in callbacks
+            if cb.get("outcome") == "reached"
+            and (now - int(cb.get("logged_at_epoch") or 0)) <= CALLBACK_WINDOW_SECONDS
+        ]
+        if not recent_reached:
+            await store.record_event(
+                request_id=str(appr["request_id"]),
+                conversation_id=str(appr["conversation_id"]),
+                event_type="blocked_attempt",
+                actor_kind="staff",
+                actor_id=staff_id,
+                data={
+                    "approval_id": approval_id,
+                    "reason": "approve_before_callback",
+                },
+            )
+            msg = "Log the call-back first."
+            raise ValueError(msg)
+        callback_outcome = "reached"
+
+    if decision == "reject":
+        await store.backend.update_rows(
+            "approvals",
+            where={"approval_id": approval_id},
+            values={"status": "rejected"},
+        )
+        await store.record_event(
+            request_id=str(appr["request_id"]),
+            conversation_id=str(appr["conversation_id"]),
+            event_type="staff_decision",
+            actor_kind="staff",
+            actor_id=staff_id,
+            data={
+                "approval_id": approval_id,
+                "decision": "reject",
+                "reason": reason or "",
+            },
+        )
+        updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
+        return dict(updated or appr)
+
+    if decision != "approve":
+        msg = f"Unsupported staff decision: {decision!r}"
+        raise ValueError(msg)
+
+    completed = list(appr.get("completed_steps") or [])
+    if not any(s.get("type") == "staff" for s in completed):
+        step_entry: dict[str, Any] = {
+            "type": "staff",
+            "by": staff_id,
+            "at": utc_now_iso(),
+        }
+        if callback_outcome:
+            step_entry["callback"] = callback_outcome
+        completed.append(step_entry)
+        await store.backend.update_rows(
+            "approvals",
+            where={"approval_id": approval_id},
+            values={"completed_steps": completed},
+        )
+
+    await store.record_event(
+        request_id=str(appr["request_id"]),
+        conversation_id=str(appr["conversation_id"]),
+        event_type="staff_decision",
+        actor_kind="staff",
+        actor_id=staff_id,
+        data={
+            "approval_id": approval_id,
+            "decision": "approve",
+            "callback": callback_outcome,
+        },
+    )
+    return await _finalize_approval_if_ready(store, approval_id)
+
+
+async def create_handoff(
+    store: ControlPlaneStore,
+    *,
+    request_id: str,
+    conversation_id: str,
+    customer_id: str,
+    tag: str,
+    summary: str,
+    details: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Open a staff handoff item (`POST /handoffs`, Build Plan §3.2)."""
+    if tag not in VALID_HANDOFF_TAGS:
+        msg = f"Unsupported handoff tag {tag!r} (expected one of {sorted(VALID_HANDOFF_TAGS)})"
+        raise ValueError(msg)
+
+    handoff_id = new_handoff_id()
+    row = await store.backend.insert_row(
+        "handoffs",
+        {
+            "handoff_id": handoff_id,
+            "request_id": request_id,
+            "conversation_id": conversation_id,
+            "customer_id": customer_id,
+            "tag": tag,
+            "summary": summary,
+            "details": dict(details or {}),
+            "status": "open",
+            "created_at": utc_now_iso(),
+        },
+    )
+    event_type = "fraud_case_opened" if tag == "fraud_case" else "handoff_opened"
+    await store.record_event(
+        request_id=request_id,
+        conversation_id=conversation_id,
+        event_type=event_type,
+        actor_kind="service",
+        actor_id="control_plane",
+        data={
+            "handoff_id": handoff_id,
+            "tag": tag,
+            "customer_id": customer_id,
+            "summary": summary,
+        },
+    )
+    return row

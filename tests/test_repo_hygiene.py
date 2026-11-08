@@ -24,6 +24,8 @@ EXCLUDED_DIRS = {
     "coverage",
     ".terraform",
     "logs",
+    "secrets",
+    "data",
 }
 
 TEXT_EXTENSIONS = {

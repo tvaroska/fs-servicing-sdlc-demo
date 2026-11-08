@@ -2,9 +2,11 @@ customers:
   - customer_id: "CUST001"
     username: "jsmith"
     password: "password123"
+    password_hash: "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
     full_name: "John Smith"
     email: "john.smith@example.com"
     phone: "555-0101"
+    last_address_change_days: 180
     addresses:
       - street: "456 Main St"
         city: "Springfield"
@@ -20,16 +22,30 @@ customers:
       - account_id: "ACC-1001"
         type: "checking"
         balance: 5200.00
+        debit_card_token: "tok_deb_1001"
       - account_id: "ACC-1002"
         type: "savings"
         balance: 15000.00
+    cards:
+      - card_id: "tok_deb_1001"
+        type: "debit"
+        last4: "1001"
+        linked_account_id: "ACC-1001"
+        status: "active"
+      - card_id: "tok_cc_4821"
+        type: "credit"
+        last4: "4821"
+        vendor: "card_services"
+        status: "active"
 
   - customer_id: "CUST002"
     username: "mjones"
     password: "password123"
+    password_hash: "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
     full_name: "Maria Jones"
     email: "maria.jones@example.com"
     phone: "555-0102"
+    last_address_change_days: 365
     addresses:
       - street: "789 Oak Ave"
         city: "Portland"
@@ -40,13 +56,16 @@ customers:
       - account_id: "ACC-2001"
         type: "checking"
         balance: 3400.00
+    cards: []
 
   - customer_id: "CUST003"
     username: "bwilson"
     password: "password123"
+    password_hash: "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
     full_name: "Bob Wilson"
     email: "bob.wilson@example.com"
     phone: "555-0103"
+    last_address_change_days: 400
     addresses:
       - street: "321 Pine Rd"
         city: "Austin"
@@ -68,3 +87,4 @@ customers:
       - account_id: "ACC-3003"
         type: "savings"
         balance: 10000.00
+    cards: []

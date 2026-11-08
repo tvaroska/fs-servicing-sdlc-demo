@@ -40,9 +40,11 @@ ui/.env.*
 htmlcov/
 .mypy_cache/
 
-# SQLite
+# SQLite & runtime state
 *.db
 *.sqlite3
+data/
+secrets/
 
 # Logs
 logs/

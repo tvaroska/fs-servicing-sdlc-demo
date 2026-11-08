@@ -1,0 +1,337 @@
+"""`ServicingAgentExecutor` and A2A v1.0 specialist server factory (Build Plan §2.4, `ADR-008`)."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx
+from a2a.helpers import proto_helpers as ph
+from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.events import EventQueue
+from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
+from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
+from a2a.types import AgentCard, TaskState
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.adk.workflow import BaseNode
+from google.genai import types as genai_types
+from pydantic import ValidationError
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from bank.common.ids import (
+    HEADER_SERVICE_KEY,
+    META_APPROVAL,
+    META_CONVERSATION_ID,
+    META_IDENTITY,
+    META_REQUEST_ID,
+)
+from bank.common.keys import load_service_keys
+from bank.common.servicing import ServiceResult, ServicingPayload
+
+logger = logging.getLogger(__name__)
+
+SpecialistHandler = Callable[
+    [ServicingPayload, dict[str, Any]],
+    ServiceResult | dict[str, Any] | Awaitable[ServiceResult | dict[str, Any]],
+]
+
+
+def _extract_data_and_text(context: RequestContext) -> tuple[dict[str, Any] | None, str]:
+    data_payload: dict[str, Any] | None = None
+    texts: list[str] = []
+    msg = getattr(context, "message", None)
+    if msg is not None and getattr(msg, "parts", None):
+        for item in ph.get_data_parts(msg.parts):
+            if isinstance(item, dict):
+                data_payload = dict(item)
+                break
+        for text in ph.get_text_parts(msg.parts):
+            if text:
+                texts.append(text)
+    return data_payload, "\n".join(texts).strip()
+
+
+def _coerce_service_result(raw: ServiceResult | dict[str, Any] | None) -> ServiceResult:
+    if isinstance(raw, ServiceResult):
+        return raw
+    if isinstance(raw, dict):
+        try:
+            return ServiceResult.model_validate(raw)
+        except ValidationError as exc:
+            return ServiceResult(
+                status="refused",
+                code="invalid_specialist_output",
+                errors=[str(exc)],
+            )
+    return ServiceResult(
+        status="refused",
+        code="empty_specialist_output",
+        errors=["Specialist returned no structured ServiceResult"],
+    )
+
+
+class ServicingAgentExecutor(AgentExecutor):
+    """Unified A2A executor for Python, ADK `LlmAgent`, and ADK `Workflow` specialists."""
+
+    def __init__(
+        self,
+        agent_name: str,
+        *,
+        handler: SpecialistHandler | None = None,
+        adk_node: BaseNode | None = None,
+        records_url: str | None = None,
+        records_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if handler is None and adk_node is None:
+            msg = "ServicingAgentExecutor requires either `handler` or `adk_node`"
+            raise ValueError(msg)
+        self.agent_name = agent_name
+        self._handler = handler
+        self._adk_node = adk_node
+        self._records_url = records_url
+        self._records_client = records_client
+        self._session_service = InMemorySessionService()
+        self._runner: Runner | None = None
+        if adk_node is not None:
+            self._runner = Runner(
+                app_name=agent_name,
+                node=adk_node,
+                session_service=self._session_service,
+                auto_create_session=True,
+            )
+
+    async def _log_inbound_call(
+        self,
+        *,
+        request_id: str,
+        conversation_id: str,
+        task_id: str,
+        payload: ServicingPayload,
+        status: str,
+    ) -> None:
+        if not self._records_url and self._records_client is None:
+            return
+        svc_key = load_service_keys().get(self.agent_name, f"svc_key_{self.agent_name}_v1")
+        entry = {
+            "request_id": request_id,
+            "conversation_id": conversation_id,
+            "agent": self.agent_name,
+            "task_id": task_id,
+            "mode": payload.mode,
+            "skill": payload.skill,
+            "status": status,
+        }
+        headers = {HEADER_SERVICE_KEY: svc_key}
+        try:
+            if self._records_client is not None:
+                await self._records_client.post("/agent-inbound", json=entry, headers=headers)
+            elif self._records_url:
+                async with httpx.AsyncClient(base_url=self._records_url, timeout=5.0) as client:
+                    await client.post("/agent-inbound", json=entry, headers=headers)
+        except httpx.HTTPError as exc:
+            logger.warning("Failed to log inbound call for %s: %s", self.agent_name, exc)
+
+    async def _run_adk_node(
+        self,
+        *,
+        task_id: str,
+        payload: ServicingPayload,
+        meta: dict[str, Any],
+        user_text: str,
+    ) -> ServiceResult:
+        if self._runner is None:
+            return ServiceResult(
+                status="refused",
+                code="runner_not_configured",
+                errors=["ADK Runner is not configured"],
+            )
+        state_delta: dict[str, Any] = {
+            "mode": payload.mode,
+            "skill": payload.skill,
+            "values": dict(payload.values),
+            "meta": dict(meta),
+            **payload.values,
+        }
+        new_message: genai_types.Content | None = None
+        if user_text:
+            new_message = genai_types.Content(
+                role="user",
+                parts=[genai_types.Part.from_text(text=user_text)],
+            )
+        elif hasattr(self._adk_node, "model"):
+            prompt_text = f"mode={payload.mode} skill={payload.skill} values={payload.values}"
+            new_message = genai_types.Content(
+                role="user",
+                parts=[genai_types.Part.from_text(text=prompt_text)],
+            )
+
+        last_output: dict[str, Any] | None = None
+        last_text_parts: list[str] = []
+        async for event in self._runner.run_async(
+            user_id=str(meta.get("customer_id") or "specialist"),
+            session_id=task_id,
+            new_message=new_message,
+            state_delta=state_delta,
+        ):
+            ev_output = getattr(event, "output", None)
+            if isinstance(ev_output, dict):
+                last_output = ev_output
+            if event.content and event.content.parts:
+                for p in event.content.parts:
+                    if p.text:
+                        last_text_parts.append(p.text)
+
+        session = await self._session_service.get_session(
+            app_name=self.agent_name,
+            user_id=str(meta.get("customer_id") or "specialist"),
+            session_id=task_id,
+        )
+        if session and isinstance(session.state.get("service_result"), dict):
+            return _coerce_service_result(session.state["service_result"])
+        if last_output is not None:
+            return _coerce_service_result(last_output)
+        if last_text_parts:
+            question = "\n".join(last_text_parts).strip()
+            return ServiceResult(status="input_required", question=question)
+        return ServiceResult(
+            status="refused",
+            code="no_workflow_result",
+            errors=["ADK execution completed without producing a ServiceResult"],
+        )
+
+    async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        task_id = context.task_id or "task-default"
+        context_id = context.context_id or "ctx-default"
+        if getattr(context, "current_task", None) is None:
+            msg = getattr(context, "message", None)
+            await event_queue.enqueue_event(
+                ph.new_task(
+                    task_id,
+                    context_id,
+                    TaskState.TASK_STATE_SUBMITTED,
+                    history=[msg] if msg is not None else [],
+                )
+            )
+        updater = TaskUpdater(event_queue, task_id, context_id)
+        await updater.start_work()
+
+        req_meta = dict(context.metadata or {})
+        request_id = str(req_meta.get(META_REQUEST_ID) or "req_unknown")
+        conversation_id = str(req_meta.get(META_CONVERSATION_ID) or context_id)
+        meta = {
+            "identity_token": req_meta.get(META_IDENTITY),
+            "approval_token": req_meta.get(META_APPROVAL),
+            "request_id": request_id,
+            "conversation_id": conversation_id,
+            "task_id": task_id,
+            "raw_metadata": req_meta,
+        }
+
+        raw_data, user_text = _extract_data_and_text(context)
+        try:
+            if raw_data is not None:
+                payload = ServicingPayload.model_validate(raw_data)
+            else:
+                payload = ServicingPayload(
+                    mode="prepare",
+                    skill=self.agent_name,
+                    values={"user_text": user_text} if user_text else {},
+                )
+        except ValidationError as exc:
+            refused = ServiceResult(
+                status="refused",
+                code="invalid_request_payload",
+                errors=[str(exc)],
+            )
+            await self._emit_result(updater, refused)
+            return
+
+        try:
+            if self._handler is not None:
+                if inspect.iscoroutinefunction(self._handler):
+                    raw_res = await self._handler(payload, meta)
+                else:
+                    raw_res = await asyncio.to_thread(self._handler, payload, meta)
+                result = _coerce_service_result(raw_res)
+            else:
+                result = await self._run_adk_node(
+                    task_id=task_id,
+                    payload=payload,
+                    meta=meta,
+                    user_text=user_text,
+                )
+        except Exception as exc:
+            logger.exception("Unhandled error in specialist %s", self.agent_name)
+            result = ServiceResult(
+                status="refused",
+                code="specialist_exception",
+                errors=[str(exc)],
+            )
+
+        await self._log_inbound_call(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            task_id=task_id,
+            payload=payload,
+            status=result.status,
+        )
+        await self._emit_result(updater, result)
+
+    @staticmethod
+    async def _emit_result(updater: TaskUpdater, result: ServiceResult) -> None:
+        result_dict = result.model_dump(mode="json", exclude_none=True)
+        await updater.add_artifact(
+            [ph.new_data_part(result_dict)],
+            name="service_result",
+            last_chunk=True,
+        )
+        if result.status == "input_required":
+            msg = updater.new_agent_message(
+                [ph.new_text_part(result.question or "Additional input required.")]
+            )
+            await updater.requires_input(message=msg)
+            return
+
+        summary = result.question or (result.errors[0] if result.errors else None) or result.status
+        msg = updater.new_agent_message([ph.new_text_part(summary)])
+        await updater.complete(message=msg)
+
+    async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
+        updater = TaskUpdater(
+            event_queue,
+            context.task_id or "task-default",
+            context.context_id or "ctx-default",
+        )
+        await updater.cancel()
+
+
+def create_servicing_app(
+    *,
+    agent_card: AgentCard,
+    executor: ServicingAgentExecutor,
+) -> Starlette:
+    """Create an A2A v1.0 Starlette app serving `agent_card` and `executor`."""
+    handler = DefaultRequestHandler(
+        agent_executor=executor,
+        task_store=InMemoryTaskStore(),
+        agent_card=agent_card,
+    )
+
+    async def health(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "healthy", "agent": agent_card.name})
+
+    routes = [
+        Route("/health", health, methods=["GET"]),
+        *create_agent_card_routes(agent_card),
+        *create_agent_card_routes(agent_card, card_url="/.well-known/agent.json"),
+        *create_jsonrpc_routes(handler, "/", enable_v0_3_compat=True),
+    ]
+    return Starlette(routes=routes)

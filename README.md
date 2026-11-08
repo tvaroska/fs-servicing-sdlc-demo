@@ -6,18 +6,18 @@ A reference platform demonstrating how a community bank (**Springfield Savings**
 
 Read the [Story](design/story.md) for the end-to-end user journeys and governance scenarios, the [Build Plan](design/build-plan.md) for technical contracts, and the [Pass Tracker](docs/roadmap.md) for current implementation progress.
 
-## Implementation Status (Pass A Complete)
+## Implementation Status (Pass B Checkpoint — Steps 1–4 Complete)
 
 The repository is undergoing a four-pass architecture upgrade ([Pass Tracker](docs/roadmap.md)). Below is the live status of each subsystem and regression gate:
 
-| Area | Current State (Pass A) | Target Pass |
+| Area | Current State (Pass B Steps 1–4) | Target Pass |
 | :--- | :--- | :--- |
 | **Model Gateway Spike (`ADR-006`)** | **Verified**: ADK `LiteLlm` → LiteLLM proxy → live `gemini-3.8-flash` on the Gemini platform preserves `thought_signature` across a 3-step tool chain and follow-up turn (`scripts/spike_thought_signatures.py`) | Complete (Day-1 Spike) |
 | **Specialist Input & Money Hygiene (`P6`, `P7`, `C1`)** | **Real**: `Decimal` currency validation rejecting `NaN`/`Inf`/negative/boolean deposits (`P7`), account ownership checks against `config/customers.yaml` on closure (`P6`), and `https://apis.usps.com` + `(city & state) \| zip_code` local validation (`C1`) | Complete (Pass A) |
-| **Quality & Type Gates** | **Real**: Locked `uv.lock`, full Ruff lint (`E,W,F,I,B,C4,UP,S,BLE,ANN,RUF`), `mypy` type checking, and offline `pytest` regression suite | Complete (Pass A) |
-| **Multi-Turn Session & Identity Binding (`P1–P5`, `P8–P10`, `C2`)** | **Reproduced as strict `xfail` tests** in `tests/regression/test_review_defects.py`; fixed by the `bank/` spine and `ServicingAgentExecutor` | Pass B |
-| **Core Banking, Signed Ledger, Control Plane & Egress Guard** | **Simulated in-memory today** (`agents/`); replaced by SQLite-backed `bank/{core,records,control_plane,egress,orchestrator,channel}` and Use Case 3 ("I'm moving") | Pass B |
-| **Polyglot Vendor Agent (TypeScript) & Catalog Governance** | **Planned**: `vendor/card_services` (`@a2a-js/sdk`), multi-turn savings opening (`specialists/open_account`), dual-approver catalog & kill switch | Pass C |
+| **Quality & Type Gates** | **Real**: Locked `uv.lock`, full Ruff lint (`E,W,F,I,B,C4,UP,S,BLE,ANN,RUF`), `mypy` type checking, and offline `pytest` regression + unit suites | Complete (Pass A) |
+| **Contracts, Signed Ledger, Control Plane & Core Banking (`bank/{common,records,control_plane,core}`)** | **Real**: Ed25519 identity/approval JWS, `StorageBackend` (`InMemoryBackend` + `SqlBackend` on SQLAlchemy 2.0 Core), signed hash-chained ledger (`:8010`), policy/catalog/OTP/approvals (`:8000`), and core banking (`:8020`) with `(jti, step)` idempotency | Complete (Pass B Steps 1–4) |
+| **Egress Guard, Model Gateway, UC3 Specialists, Orchestrator & Channel (`P1–P5`, `P8–P10`, `C2`)** | **Next**: `bank/{egress,orchestrator,channel}`, `model_gateway`, `specialists/{address_change,mail_hold,close_account}`, and Use Case 3 ("I'm moving") end-to-end | Pass B (Steps 5–10) |
+| **Polyglot Vendor Agent (TypeScript) & Catalog Governance UI** | **Planned**: `vendor/card_services` (`@a2a-js/sdk`), multi-turn savings opening (`specialists/open_account`), dual-approver catalog & kill switch UI | Pass C |
 | **Tamper-Evident Audit Verifier & Scripted Screenshots** | **Planned**: `scripts/check_records.py` completeness/tamper check, consolidated docs, and scripted Playwright screenshot capture | Pass D |
 
 ### Active Regression Suite (`tests/regression/test_review_defects.py`)

@@ -49,7 +49,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["agents"]
+packages = ["agents", "bank"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -72,6 +72,8 @@ ignore = ["ANN401"]
 "tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "ANN"]
 "scripts/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607"]
 "agents/**/server.py" = ["S104"]
+"bank/**/server.py" = ["S104"]
+"specialists/**/server.py" = ["S104"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["agents", "bank", "specialists", "tests"]

@@ -1,0 +1,29 @@
+fixtures:
+  - input_match: "742 evrgreen ter"
+    standardized:
+      street: "742 Evergreen Ter"
+      city: "Springfield"
+      state: "IL"
+      zip_code: "62704"
+    corrected: true
+    changes:
+      - "Street standardized from '742 Evrgreen Ter' to '742 Evergreen Ter'"
+      - "City standardized to 'Springfield'"
+      - "State resolved to 'IL'"
+      - "ZIP code resolved to '62704'"
+  - input_match: "742 evergreen ter"
+    standardized:
+      street: "742 Evergreen Ter"
+      city: "Springfield"
+      state: "IL"
+      zip_code: "62704"
+    corrected: false
+    changes: []
+  - input_match: "1 elm st"
+    standardized:
+      street: "1 Elm St"
+      city: "Springfield"
+      state: "IL"
+      zip_code: "62701"
+    corrected: false
+    changes: []
