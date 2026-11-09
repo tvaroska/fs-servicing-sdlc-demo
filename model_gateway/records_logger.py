@@ -74,7 +74,7 @@ async def log_model_call_to_records(
         resp = await records_client.post("/model-calls", json=payload, headers=headers)
         return resp.json() if resp.status_code == 200 else payload
 
-    base = records_url or os.getenv("FS_RECORDS_URL", DEFAULT_RECORDS_URL)
+    base: str = records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
     async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
         resp = await client.post("/model-calls", json=payload, headers=headers)
         return resp.json() if resp.status_code == 200 else payload

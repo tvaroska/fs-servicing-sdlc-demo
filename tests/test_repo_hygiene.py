@@ -256,9 +256,12 @@ def test_compose_networks_v1_and_ui_bff_hygiene() -> None:
         "records": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
         "core": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
         "model-gateway": {"internet", "core", "sp_address"},
+        "egress": {"internet", "core", "sp_address"},
         "address-change": {"sp_address"},
         "mail-hold": {"sp_mailhold"},
+        "open-account": {"sp_open"},
         "close-account": {"sp_close"},
+        "card-vendor": {"internet"},
     }
     for svc_name, expected_nets in expected_service_nets.items():
         assert svc_name in services, f"Missing service {svc_name} in docker-compose.yaml"
@@ -291,5 +294,57 @@ def test_compose_networks_v1_and_ui_bff_hygiene() -> None:
         REPO_ROOT / "ui" / "src" / "app" / "staff" / "queue" / "page.tsx"
     ).read_text(encoding="utf-8")
     assert "Log the call-back first." in queue_page
+
+
+def test_compose_secret_mounts_least_privilege() -> None:
+    """Verify every compose service mounts only its own keys (Fix 2)."""
+    compose_data = yaml.safe_load(
+        (REPO_ROOT / "docker-compose.yaml").read_text(encoding="utf-8")
+    )
+    services = compose_data.get("services", {})
+    assert services, "docker-compose.yaml must define services"
+
+    private_key_owners = {
+        "web_identity.ed25519": "ui",
+        "control_plane_approval.ed25519": "control-plane",
+        "records_signing.ed25519": "records",
+        "card_vendor.ed25519": "card-vendor",
+    }
+
+    specialist_bundle_map = {
+        "address-change": "address_change.yaml",
+        "mail-hold": "mail_hold.yaml",
+        "close-account": "close_account.yaml",
+        "open-account": "open_account.yaml",
+    }
+
+    for svc_name, svc_cfg in services.items():
+        volumes = [str(v) for v in svc_cfg.get("volumes", [])]
+        for vol in volumes:
+            host_src = vol.split(":", 1)[0].rstrip("/")
+            assert host_src != "./secrets", (
+                f"Service {svc_name!r} mounts the whole ./secrets directory: {vol}"
+            )
+            src_name = Path(host_src).name
+            # Check private key mounts (.ed25519 but not .ed25519.pub)
+            if src_name.endswith(".ed25519"):
+                expected_owner = private_key_owners.get(src_name)
+                assert svc_name == expected_owner, (
+                    f"Private key {src_name!r} mounted in {svc_name!r}; "
+                    f"only {expected_owner!r} may mount it"
+                )
+
+        if svc_name in specialist_bundle_map:
+            expected_bundle = f"./secrets/services/{specialist_bundle_map[svc_name]}"
+            host_sources = {v.split(":", 1)[0] for v in volumes}
+            assert expected_bundle in host_sources, (
+                f"Specialist {svc_name!r} must mount {expected_bundle}"
+            )
+            for src in host_sources:
+                if src.startswith("./secrets/"):
+                    assert src.endswith(".ed25519.pub") or src == expected_bundle, (
+                        f"Specialist {svc_name!r} has non-least-privilege secret mount: {src}"
+                    )
+
 
 

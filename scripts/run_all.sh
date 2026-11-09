@@ -53,8 +53,8 @@ echo "Starting Core Banking Service (port 8500)..."
 uv run python -m bank.core.server &
 wait_for_health "http://localhost:8500/health" "Core Banking Service"
 
-echo "Registering and approving internal specialists in Control Plane..."
-uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --auto-approve
+echo "Seeding baseline Dana/COO catalog approvals and registering internal specialists..."
+uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --seed-approvals
 
 echo "Starting Address Change Specialist (port 8201)..."
 uv run python -m specialists.address_change.server &
@@ -62,12 +62,20 @@ uv run python -m specialists.address_change.server &
 echo "Starting Mail Hold Specialist (port 8202)..."
 uv run python -m specialists.mail_hold.server &
 
+echo "Starting Open Account Specialist (port 8203)..."
+uv run python -m specialists.open_account.server &
+
 echo "Starting Close Account Specialist (port 8204)..."
 uv run python -m specialists.close_account.server &
 
+echo "Starting Egress Guard (port 8030)..."
+uv run python -m bank.egress.server &
+
 wait_for_health "http://localhost:8201/health" "Address Change Specialist"
 wait_for_health "http://localhost:8202/health" "Mail Hold Specialist"
+wait_for_health "http://localhost:8203/health" "Open Account Specialist"
 wait_for_health "http://localhost:8204/health" "Close Account Specialist"
+wait_for_health "http://localhost:8030/health" "Egress Guard"
 
 echo "Starting Orchestrator (port 8100)..."
 uv run python -m bank.orchestrator.server &

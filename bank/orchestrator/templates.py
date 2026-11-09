@@ -67,7 +67,7 @@ def format_receipt_confirmation(receipt: Mapping[str, Any]) -> str:
         )
 
     if action in {"freeze_card", "replace_card"}:
-        card_id = after.get("card_id", "")
+        card_id = after.get("card_id") or after.get("card_token") or ""
         status = after.get("status", action)
         return f"Card {card_id} updated to {status} (Receipt {receipt_id})."
 
@@ -114,5 +114,10 @@ def format_policy_stop(handoff_tag: str, reasons: list[str] | None = None) -> st
         return (
             "Your request requires a compliance review before we can proceed and has been "
             f"routed to our compliance team{reason_suffix}."
+        )
+    if handoff_tag == "vendor_unavailable":
+        return (
+            "The card servicing vendor is temporarily unavailable. We have routed your "
+            f"request to an operations specialist who will complete it for you{reason_suffix}."
         )
     return f"Your request has been routed to a specialist for review{reason_suffix}."

@@ -6,20 +6,21 @@ A reference platform demonstrating how a community bank (**Springfield Savings**
 
 Read the [Story](design/story.md) for the end-to-end user journeys and governance scenarios, the [Build Plan](design/build-plan.md) for technical contracts, and the [Pass Tracker](docs/roadmap.md) for current implementation progress.
 
-## Implementation Status (Pass B Complete — Spine & Use Case 3)
+## Implementation Status (Pass C Complete — Egress, Vendor Card Services, Open Account & Catalog Governance)
 
 The repository is undergoing a four-pass architecture upgrade ([Pass Tracker](docs/roadmap.md)). Below is the live status of each subsystem and regression gate:
 
-| Area | Current State (Pass B Complete) | Target Pass |
+| Area | Current State (Pass C Complete) | Target Pass |
 | :--- | :--- | :--- |
 | **Model Gateway Spike (`ADR-006`)** | **Verified**: ADK `LiteLlm` → LiteLLM proxy → live `gemini-3.8-flash` on the Gemini platform preserves `thought_signature` across a 3-step tool chain and follow-up turn (`scripts/spike_thought_signatures.py`) | Complete (Day-1 Spike) |
-| **Specialist Input & Money Hygiene (`P6`, `P7`, `C1`)** | **Real**: `Decimal` currency validation rejecting `NaN`/`Inf`/negative/boolean deposits (`P7`), account ownership checks against `config/customers.yaml` on closure (`P6`), and `https://apis.usps.com` + `(city & state) \| zip_code` local validation (`C1`) | Complete (Pass A & B) |
-| **Quality & Type Gates** | **Real**: Locked `uv.lock`, full Ruff lint (`E,W,F,I,B,C4,UP,S,BLE,ANN,RUF`), `mypy` type checking across `bank/`, `specialists/`, `model_gateway/`, `scripts/`, `tests/`, and offline `pytest` regression + unit + scenario suites (legacy `agents/` removed) | Complete (Pass A & B) |
-| **Contracts, Signed Ledger, Control Plane & Core Banking (`bank/{common,records,control_plane,core}`)** | **Real**: Random `0600` Ed25519 & static keys (`scripts/gen_keys.py`, fail-closed loaders), identity/approval JWS, `StorageBackend` (`InMemoryBackend` + `SqlBackend` on SQLAlchemy 2.0 Core), signed hash-chained ledger (`:8400`), policy/catalog/OTP/approvals (`:8000`) + deploy-time registration (`scripts/register_agents.py`), and core banking (`:8500`) with `(jti, step)` idempotency | Complete (Pass B Steps 1–4) |
-| **Channel, Orchestrator, UC3 Specialists & Model Gateway (`P1–P10`, `C1–C2`, `UC3`)** | **Real**: Conversation store (`:8300`), ADK `LlmAgent` orchestrator (`:8100`) with `ServicingToolset`, ADK `LlmAgent` `address_change` (`:8201`), plain Python `mail_hold` (`:8202`), ADK `Workflow` `close_account` (`:8204`) with transfer compensation, LiteLLM `model_gateway` (`:4000`), and in-process `test_uc3_moving.py` + all 12 regression tests exercising `bank/` and `specialists/` | Complete (Pass B Steps 5–8) |
-| **Web UI BFF, Staff Console & Compose Networks v1 (`ui/`, `docker-compose.yaml`)** | **Real**: Next.js BFF signing Ed25519 identity tokens (`jose` + `bcryptjs`, `httpOnly` cookie), approval card with consent + 6-digit OTP entry (tries left + 10-min reuse window), simulated phone & mail panels, Priya's queue (`/staff/queue`) with call-back gate, and `docker-compose.yaml` network isolation v1 | Complete (Pass B Steps 9–10) |
-| **Egress Guard, Polyglot Vendor Agent (TypeScript), Open Account & Catalog Governance UI** | **Next**: `bank/egress`, `vendor/card_services` (`@a2a-js/sdk`), multi-turn savings opening (`specialists/open_account` — Open Account returns in Pass C with LangGraph `StateGraph` + `InMemorySaver` checkpoint recovery), and dual-approver catalog & kill switch UI | Pass C |
-| **Tamper-Evident Audit Verifier & Scripted Screenshots** | **Planned**: `scripts/auditor_check.py` completeness/tamper check, consolidated docs, and scripted Playwright screenshot capture | Pass D |
+| **Specialist Input & Money Hygiene (`P6`, `P7`, `C1`)** | **Real**: `Decimal` currency validation rejecting `NaN`/`Inf`/negative/boolean deposits (`P7`), account ownership checks enforced by core banking (`bank.core`, `P6`), and `https://apis.usps.com` + `(city & state) \| zip_code` local validation (`C1`) | Complete (Pass A & B) |
+| **Quality & Type Gates** | **Real**: Locked `uv.lock`, full Ruff lint (`E,W,F,I,B,C4,UP,S,BLE,ANN,RUF`), `mypy` type checking across `bank/`, `specialists/`, `model_gateway/`, `scripts/`, `tests/`, TypeScript `vitest` + `tsc --noEmit` on `vendor/card_services/` and `ui/`, and offline `pytest` regression + unit + contract + scenario suites | Complete (Pass A–C) |
+| **Contracts, Signed Ledger, Control Plane & Core Banking (`bank/{common,records,control_plane,core}`)** | **Real**: Random `0600` Ed25519 & static keys + per-service bundles (`scripts/gen_keys.py`, fail-closed loaders), identity/approval JWS, `StorageBackend` (`InMemoryBackend` + `SqlBackend` on SQLAlchemy 2.0 Core), signed hash-chained ledger (`:8400`), policy/catalog/OTP/approvals (`:8000`) + seeded Dana/COO approval records (`scripts/register_agents.py`), and core banking (`:8500`) with `(jti, step)` idempotency | Complete (Pass B Steps 1–4) |
+| **Channel, Orchestrator, Specialists & Model Gateway (`P1–P10`, `C1–C2`, `UC1–UC3`, `Trust B`)** | **Real**: Conversation store (`:8300`), ADK `LlmAgent` orchestrator (`:8100`) with `ServicingToolset`, ADK `LlmAgent` `address_change` (`:8201`), plain Python `mail_hold` (`:8202`), LangGraph `StateGraph` `open_account` (`:8203`) with `InMemorySaver` checkpoint recovery (`graph.invoke(None, config)`), ADK `Workflow` `close_account` (`:8204`) with transfer compensation, LiteLLM `model_gateway` (`:4000`), and in-process `test_uc1_card_freeze.py`, `test_uc2_open_savings.py`, `test_uc3_moving.py`, and `test_scene_b_vendor_v2.py` | Complete (Pass B & C) |
+| **Egress Guard & TypeScript Card Vendor (`bank/egress`, `vendor/card_services`)** | **Real**: Egress guard (`:8030`) enforcing `config/egress.yaml` allowlists, catalog status & revoked-key checks, per-skill `approved_scopes`, `fs.*` metadata stripping, `vcall_<ulid>` correlation, and field-names-only outside-call logging; TypeScript card vendor (`:8401`, `@a2a-js/sdk` + `jose` + `vitest`) serving signed v1 (`freeze_card`) & v2 (`replace_card`) Agent Cards and `/reconciliation` | Complete (Pass C) |
+| **Web UI BFF & Staff Console (`ui/`)** | **Real**: Next.js BFF signing Ed25519 identity tokens (`jose` + `bcryptjs`, `httpOnly` cookie), approval card with consent + 6-digit OTP entry (tries left + 10-min reuse window), simulated phone & mail panels, Priya's queue (`/staff/queue`) with call-back gate, and Catalog Governance UI (`/staff/catalog`: card diff, per-skill data scopes, `broad_personal_data` warning, COO second approval/send-back, and suspension kill switch) | Complete (Pass B & C) |
+| **Compose Networks & Per-Service Secret Mounts (`docker-compose.yaml`)** | **Written, not yet run**: Least-privilege per-service secret mounts and `docker-compose.yaml` network isolation (written and hygiene-tested, not yet run — Cloud Build E2E in Pass D or locally where Docker exists) | Pass D (Cloud Build E2E) |
+| **Tamper-Evident Audit Verifier & Scripted Screenshots** | **Next**: `scripts/auditor_check.py` completeness/tamper check, Trust Scene A, consolidated docs, and scripted Playwright screenshot capture | Pass D |
 
 ### Active Regression Suite (`tests/regression/test_review_defects.py`)
 
@@ -40,20 +41,22 @@ Every row exercises `bank/` and `specialists/` directly (zero legacy `agents.*` 
 | `C1` | Wrong default USPS host and missing `(city & state) \| zip_code` check (`specialists.address_change`) | **Passing** (Pass B) |
 | `C2` | Catalog survives control plane restart (`SqlBackend` + deploy-time `scripts.register_agents`) | **Passing** (Pass B) |
 
-## Services & Specialist Agents (Pass B Topology)
+## Services & Specialist Agents (Pass C Topology)
 
 | Service | Port | Framework | Risk | What It Does |
 | :--- | :--- | :--- | :--- | :--- |
 | **Records Service** | `8400` | FastAPI + Ed25519 hash chain | — | Append-only tamper-evident audit ledger, model/outside call logs, and customer SMS/mail notices |
 | **Control Plane** | `8000` | FastAPI + SQLAlchemy Core | — | Declarative policy engine, persistent agent catalog, 6-digit OTP verification, approval JWS tokens, and Priya's queue |
 | **Core Banking** | `8500` | FastAPI + SQLAlchemy Core | — | Seeded customer accounts/cards, opaque handles, dual-header JWS verification, and `(jti, step)` idempotent mutations |
-| **Orchestrator** | `8100` | Google ADK (`LlmAgent`) | — | Per-customer `ServicingToolset`, `plan_order` step queue (`address_change → mail_hold → close_account`), and deterministic templates |
+| **Egress Guard** | `8030` | FastAPI + `httpx` | — | Per-source allowlists (`config/egress.yaml`), catalog & scope filtering, `vcall_<ulid>` correlation, and USPS v3 proxy |
+| **Orchestrator** | `8100` | Google ADK (`LlmAgent`) | — | Per-customer `ServicingToolset`, `plan_order` step queue (`address_change → mail_hold → freeze_card → open_account → close_account`), and deterministic templates |
 | **Channel Service** | `8300` | FastAPI + A2A client | — | Verified `x-fs-identity` ingress, 30-min conversation store, consent/OTP forwarding, and BFF proxy routes |
 | **Address Change** | `8201` | Google ADK (`LlmAgent`) + USPS v3 | `medium` | Validates addresses via `FixtureVerifier`/`UspsVerifier` and runs unit/PO-Box clarification + OTP step-up |
 | **Mail Hold** | `8202` | Plain Python (`ServicingAgentExecutor`) | `low` | Pauses mail delivery for a validated `1–90` day date window |
+| **Open Account** | `8203` | LangGraph (`StateGraph` + `InMemorySaver`) | `high` | Multi-turn savings/checking opening with `$7500` typo detection, sanctions check, `savings-v1` disclosure, and `(jti, step)` idempotency |
 | **Close Account** | `8204` | Google ADK (`Workflow` + `FunctionNode`) | `high` | Transfers remaining balance, closes the account, and cancels linked debit card with compensation on failure |
-| **Open New Account** | `8203` | LangGraph (`StateGraph`) | `high` | *Returns in Pass C*: multi-turn savings account opening with sanctions check, disclosure consent, and `InMemorySaver` checkpoint recovery |
-| **Web UI + BFF** | `3000` | Next.js 16 + React 19 + `jose` | — | Ed25519 identity BFF, customer chat with approval card & OTP entry, simulated phone/mail panels, and Priya's queue (`/staff/queue`) |
+| **Card Vendor** | `8401` | TypeScript (`@a2a-js/sdk` + `jose`) | `low`/`medium` | External card processor serving Ed25519-signed Agent Cards (`v1` `freeze_card`, `v2` `replace_card`) and `/reconciliation` |
+| **Web UI + BFF** | `3000` | Next.js 16 + React 19 + `jose` | — | Ed25519 identity BFF, customer chat with approval card & OTP entry, phone/mail panels, Priya's queue (`/staff/queue`), and Catalog Governance (`/staff/catalog`) |
 
 > **Showcase Disclaimer:** This repository is a reference architecture using synthetic customer records (`config/customers.yaml`). It is not connected to real financial institutions.
 

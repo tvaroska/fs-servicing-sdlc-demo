@@ -214,3 +214,19 @@ export interface ChatMessage {
   approval_card?: ApprovalCard | null;
   receipts?: Array<Record<string, unknown>>;
 }
+
+export interface CatalogEntryItem {
+  name: string;
+  kind: "internal" | "vendor";
+  status: "pending" | "reviewed" | "approved" | "suspended";
+  card: Record<string, unknown>;
+  card_sha: string;
+  image_digest: string;
+  approved_scopes: Record<string, string[]>;
+  broad_personal_data: boolean;
+  reviewed_by?: string | null;
+  second_approved_by?: string | null;
+  send_back_reason?: string | null;
+  updated_at?: string;
+}
+

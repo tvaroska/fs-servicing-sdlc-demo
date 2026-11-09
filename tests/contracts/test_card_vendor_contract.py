@@ -1,0 +1,242 @@
+"""Cross-language contract test between the TypeScript `vendor/card_services` and Python `bank`."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Header, Request
+from fastapi.responses import JSONResponse
+
+from bank.common.keys import load_egress_keys, load_public_key_pem
+from bank.common.servicing import (
+    extract_servicing_extension,
+    verify_agent_card_signature,
+)
+from bank.common.store import InMemoryBackend
+from bank.control_plane.catalog import upload_vendor_card
+from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.records.store import RECORDS_METADATA, RecordsStore
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+VENDOR_DIR = REPO_ROOT / "vendor" / "card_services"
+TSX_CLI = VENDOR_DIR / "node_modules" / "tsx" / "dist" / "cli.mjs"
+
+
+def _resolve_node_bin() -> str:
+    which_node = shutil.which("node")
+    if which_node:
+        return which_node
+    return str(Path.home() / ".local" / "bin" / "node")
+
+
+def create_recorded_card_vendor_app(
+    *,
+    expected_credential: str | None = None,
+    version: str = "1.0.0",
+) -> tuple[FastAPI, dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Create an in-process ASGI mirror of `vendor/card_services` for scenario tests."""
+    app = FastAPI(title="Recorded Card Services Vendor Mirror")
+    cards: dict[str, dict[str, Any]] = {
+        "tok_cc_4821": {
+            "card_token": "tok_cc_4821",
+            "last4": "4821",
+            "card_type": "credit",
+            "status": "active",
+            "updated_at": "2026-03-01T00:00:00Z",
+        },
+        "tok_deb_1001": {
+            "card_token": "tok_deb_1001",
+            "last4": "1001",
+            "card_type": "debit",
+            "status": "active",
+            "updated_at": "2026-03-01T00:00:00Z",
+        },
+    }
+    calls: list[dict[str, Any]] = []
+
+    def _check_auth(authorization: str | None) -> bool:
+        expected = expected_credential or load_egress_keys().get("card_vendor_credential", "")
+        return authorization == f"Bearer {expected}"
+
+    @app.get("/reconciliation")
+    async def get_reconciliation(
+        authorization: str | None = Header(default=None),
+    ) -> Any:
+        if not _check_auth(authorization):
+            return JSONResponse(status_code=403, content={"error": "invalid_vendor_credential"})
+        return {
+            "vendor": "card_services",
+            "cards": list(cards.values()),
+            "calls": list(calls),
+        }
+
+    @app.post("/")
+    async def post_a2a(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> Any:
+        if not _check_auth(authorization):
+            return JSONResponse(status_code=403, content={"error": "invalid_vendor_credential"})
+        body = await request.json()
+        rpc_id = body.get("id", "1")
+        params = body.get("params") or {}
+        meta = params.get("metadata") or {}
+        message = params.get("message") or {}
+        msg_meta = message.get("metadata") or {}
+        vendor_call_id = str(
+            meta.get("vendor.call_id") or msg_meta.get("vendor.call_id") or "vcall_unknown"
+        )
+        parts = message.get("parts") or []
+        data_part = (parts[0].get("data") or {}) if parts else {}
+        mode = str(data_part.get("mode") or "prepare")
+        skill = str(data_part.get("skill") or "freeze_card")
+        values = dict(data_part.get("values") or {})
+        card_token = str(values.get("card_token") or "")
+
+        allowed = ["freeze_card", "replace_card"] if version.startswith("2") else ["freeze_card"]
+        if skill not in allowed or card_token not in cards:
+            service_result: dict[str, Any] = {
+                "status": "refused",
+                "code": "card_not_found" if skill in allowed else "unsupported_skill",
+                "errors": ["Vendor refused card operation"],
+            }
+        elif mode == "prepare":
+            card_rec = cards[card_token]
+            calls.append(
+                {
+                    "vendor_call_id": vendor_call_id,
+                    "skill": skill,
+                    "mode": "prepare",
+                    "card_token": card_token,
+                    "status": card_rec["status"],
+                    "at": "2026-03-15T12:00:00Z",
+                }
+            )
+            service_result = {
+                "status": "ready",
+                "values": values,
+                "facts": {
+                    "card_type": card_rec["card_type"],
+                    "last4": card_rec["last4"],
+                    "current_status": card_rec["status"],
+                },
+                "display": {"summary": f"{skill} for card ending {card_rec['last4']}"},
+            }
+        else:
+            card_rec = cards[card_token]
+            prev_status = card_rec["status"]
+            new_status = "replaced" if skill == "replace_card" else "frozen"
+            card_rec["status"] = new_status
+            card_rec["updated_at"] = "2026-03-15T12:00:01Z"
+            rcpt_id = f"rcpt_v_{vendor_call_id.removeprefix('vcall_')}"
+            calls.append(
+                {
+                    "vendor_call_id": vendor_call_id,
+                    "skill": skill,
+                    "mode": "execute",
+                    "card_token": card_token,
+                    "status": new_status,
+                    "receipt_id": rcpt_id,
+                    "at": "2026-03-15T12:00:01Z",
+                }
+            )
+            after_state: dict[str, Any] = {"card_token": card_token, "status": new_status}
+            if skill == "replace_card" and "mailing_address" in values:
+                after_state["mailing_address"] = values["mailing_address"]
+            service_result = {
+                "status": "completed",
+                "values": values,
+                "receipt": {
+                    "receipt_id": rcpt_id,
+                    "action": skill,
+                    "customer_id": "vendor_tokenized",
+                    "before": {"card_token": card_token, "status": prev_status},
+                    "after": after_state,
+                    "at": "2026-03-15T12:00:01Z",
+                    "vendor_call_id": vendor_call_id,
+                },
+            }
+
+        return {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "result": {
+                "id": f"task_{vendor_call_id}",
+                "contextId": f"ctx_{vendor_call_id}",
+                "status": {
+                    "state": (
+                        "TASK_STATE_FAILED"
+                        if service_result["status"] == "refused"
+                        else "TASK_STATE_COMPLETED"
+                    )
+                },
+                "artifacts": [
+                    {
+                        "artifactId": f"art_{vendor_call_id}",
+                        "name": "service_result",
+                        "parts": [{"data": service_result}],
+                    }
+                ],
+            },
+        }
+
+    return app, cards, calls
+
+
+def generate_ts_signed_vendor_card(version: str = "1") -> dict[str, Any]:
+    """Invoke the TypeScript `src/card.ts` generator and parse the signed JSON card."""
+    node_bin = _resolve_node_bin()
+    env = dict(os.environ)
+    res = subprocess.run(
+        [node_bin, str(TSX_CLI), str(VENDOR_DIR / "src" / "card.ts"), version],
+        cwd=str(VENDOR_DIR),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data: dict[str, Any] = json.loads(res.stdout)
+    return data
+
+
+async def test_typescript_signed_v1_and_v2_cards_verify_in_python() -> None:
+    pub_pem = load_public_key_pem("card_vendor")
+
+    v1_card = generate_ts_signed_vendor_card("1")
+    assert v1_card["version"] == "1.0.0"
+    assert verify_agent_card_signature(v1_card, pub_pem) is True
+    v1_ext = extract_servicing_extension(v1_card)
+    assert list(v1_ext.skills.keys()) == ["freeze_card"]
+    assert v1_ext.skills["freeze_card"].data_scope == ["card_token"]
+
+    v2_card = generate_ts_signed_vendor_card("2")
+    assert v2_card["version"] == "2.0.0"
+    assert verify_agent_card_signature(v2_card, pub_pem) is True
+    v2_ext = extract_servicing_extension(v2_card)
+    assert sorted(v2_ext.skills.keys()) == ["freeze_card", "replace_card"]
+    assert v2_ext.skills["replace_card"].data_scope == ["card_token", "mailing_address"]
+
+    # Also verify control-plane upload accepts both TypeScript-signed cards
+    rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA))
+    await rec_store.initialize()
+    cp_store = ControlPlaneStore(
+        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+        records_store=rec_store,
+    )
+    await cp_store.initialize()
+    entry_v1 = await upload_vendor_card(
+        cp_store, card=v1_card, staff_id="dana", request_id="req_ts_v1"
+    )
+    assert entry_v1["status"] == "pending"
+    assert entry_v1["card"]["version"] == "1.0.0"
+
+    entry_v2 = await upload_vendor_card(
+        cp_store, card=v2_card, staff_id="dana", request_id="req_ts_v2"
+    )
+    assert entry_v2["status"] == "pending"
+    assert entry_v2["card"]["version"] == "2.0.0"

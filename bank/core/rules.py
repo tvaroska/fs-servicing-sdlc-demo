@@ -335,30 +335,39 @@ async def transfer_between_accounts(
             status_code=403,
         )
 
-    dest = await resolve_customer_account(store, customer_id, to_account_id)
-    if dest is None or dest.get("status") != "open":
-        await store.record_event(
-            request_id=request_id,
-            event_type="blocked_attempt",
-            actor_kind="service",
-            actor_id=agent_name,
-            data={
-                "reason": "payout_account_not_on_file",
-                "customer_id": customer_id,
-                "to_account_id": to_account_id,
-            },
-        )
-        raise CoreRuleError(
-            "payout_account_not_on_file",
-            (
-                f"Destination account {to_account_id!r} is not an open account on file "
-                f"for {customer_id}"
-            ),
-            status_code=403,
-        )
+    is_new_account_funding = (
+        expected_action == "open_account" and to_account_id == "NEW_ACCOUNT"
+    )
+    dest: dict[str, Any] | None = None
+    if not is_new_account_funding:
+        dest = await resolve_customer_account(store, customer_id, to_account_id)
+        if dest is None or dest.get("status") != "open":
+            await store.record_event(
+                request_id=request_id,
+                event_type="blocked_attempt",
+                actor_kind="service",
+                actor_id=agent_name,
+                data={
+                    "reason": "payout_account_not_on_file",
+                    "customer_id": customer_id,
+                    "to_account_id": to_account_id,
+                },
+            )
+            raise CoreRuleError(
+                "payout_account_not_on_file",
+                (
+                    f"Destination account {to_account_id!r} is not an open account on file "
+                    f"for {customer_id}"
+                ),
+                status_code=403,
+            )
 
     source_bal = parse_money(source["balance"], allow_zero=True, field_name="source_balance")
-    dest_bal = parse_money(dest["balance"], allow_zero=True, field_name="dest_balance")
+    dest_bal = (
+        Decimal("0.00")
+        if is_new_account_funding or dest is None
+        else parse_money(dest["balance"], allow_zero=True, field_name="dest_balance")
+    )
     if transfer_amount > source_bal:
         suggested = (
             str((transfer_amount / Decimal("10")).quantize(Decimal("0.01")))
@@ -387,12 +396,14 @@ async def transfer_between_accounts(
         where={"account_id": source["account_id"]},
         values={"balance": str(new_source_bal)},
     )
-    await store.backend.update_rows(
-        "accounts",
-        where={"account_id": dest["account_id"]},
-        values={"balance": str(new_dest_bal)},
-    )
+    if dest is not None:
+        await store.backend.update_rows(
+            "accounts",
+            where={"account_id": dest["account_id"]},
+            values={"balance": str(new_dest_bal)},
+        )
 
+    dest_id = "NEW_ACCOUNT" if dest is None else str(dest["account_id"])
     receipt = await _write_receipt(
         store,
         action="transfer",
@@ -400,13 +411,13 @@ async def transfer_between_accounts(
         before={
             "from_account_id": source["account_id"],
             "from_balance": str(source_bal),
-            "to_account_id": dest["account_id"],
+            "to_account_id": dest_id,
             "to_balance": str(dest_bal),
         },
         after={
             "from_account_id": source["account_id"],
             "from_balance": str(new_source_bal),
-            "to_account_id": dest["account_id"],
+            "to_account_id": dest_id,
             "to_balance": str(new_dest_bal),
             "transferred": str(transfer_amount),
         },

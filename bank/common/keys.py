@@ -130,11 +130,30 @@ def load_public_key_pem(name: str, secrets_dir: Path | None = None) -> bytes:
     return data
 
 
+def _iter_scoped_service_bundles(base: Path) -> list[tuple[str, dict[str, Any]]]:
+    services_dir = base / "services"
+    if not services_dir.is_dir():
+        return []
+    bundles: list[tuple[str, dict[str, Any]]] = []
+    for p in sorted(services_dir.glob("*.yaml")):
+        raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        if isinstance(raw, dict):
+            bundles.append((p.stem, raw))
+    return bundles
+
+
 def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
-    """Load `service_keys.yaml` mapping service name -> static secret key."""
+    """Load `service_keys.yaml` (or per-service `services/<name>.yaml`) mapping service -> key."""
     base = secrets_dir or get_secrets_dir()
     path = base / "service_keys.yaml"
     if not path.is_file():
+        scoped = {
+            name: str(bundle["service_key"])
+            for name, bundle in _iter_scoped_service_bundles(base)
+            if str(bundle.get("service_key") or "").strip()
+        }
+        if scoped:
+            return scoped
         raise _missing_error(path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("service_keys")
@@ -148,10 +167,20 @@ def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
 
 
 def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]]:
-    """Load `agent_keys.yaml` mapping agent name -> `{key, scopes}`."""
+    """Load `agent_keys.yaml` (or `services/<name>.yaml`) mapping agent -> `{key, scopes}`."""
     base = secrets_dir or get_secrets_dir()
     path = base / "agent_keys.yaml"
     if not path.is_file():
+        scoped: dict[str, dict[str, Any]] = {}
+        for name, bundle in _iter_scoped_service_bundles(base):
+            ak = bundle.get("agent_key")
+            if isinstance(ak, dict) and str(ak.get("key") or "").strip():
+                scoped[name] = {
+                    "key": str(ak["key"]),
+                    "scopes": [str(s) for s in (ak.get("scopes") or [])],
+                }
+        if scoped:
+            return scoped
         raise _missing_error(path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("agent_keys")
@@ -172,10 +201,17 @@ def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]
 
 
 def load_model_keys(secrets_dir: Path | None = None) -> dict[str, str]:
-    """Load `model_keys.yaml` mapping agent name -> model gateway key."""
+    """Load `model_keys.yaml` (or per-service `services/<name>.yaml`) mapping agent -> model key."""
     base = secrets_dir or get_secrets_dir()
     path = base / "model_keys.yaml"
     if not path.is_file():
+        scoped = {
+            name: str(bundle["model_key"])
+            for name, bundle in _iter_scoped_service_bundles(base)
+            if str(bundle.get("model_key") or "").strip()
+        }
+        if scoped:
+            return scoped
         raise _missing_error(path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("model_keys")
@@ -189,10 +225,18 @@ def load_model_keys(secrets_dir: Path | None = None) -> dict[str, str]:
 
 
 def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
-    """Load `egress_keys.yaml` mapping agent name -> egress guard key."""
+    """Load `egress_keys.yaml` (or `services/<name>.yaml`) mapping agent -> egress key."""
     base = secrets_dir or get_secrets_dir()
     path = base / "egress_keys.yaml"
     if not path.is_file():
+        scoped: dict[str, str] = {}
+        for name, bundle in _iter_scoped_service_bundles(base):
+            if str(bundle.get("egress_key") or "").strip():
+                scoped[name] = str(bundle["egress_key"])
+            if str(bundle.get("card_vendor_credential") or "").strip():
+                scoped["card_vendor_credential"] = str(bundle["card_vendor_credential"])
+        if scoped:
+            return scoped
         raise _missing_error(path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("egress_keys")
@@ -299,5 +343,27 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
     _write_secret_file(
         target / "egress_keys.yaml",
         yaml.safe_dump({"egress_keys": egress_keys}, sort_keys=True),
+    )
+
+    services_dir = target / "services"
+    services_dir.mkdir(parents=True, exist_ok=True)
+    for svc in SERVICE_NAMES:
+        bundle: dict[str, Any] = {"service_key": service_keys[svc]}
+        if svc in agent_keys:
+            bundle["agent_key"] = agent_keys[svc]
+        if svc in model_keys:
+            bundle["model_key"] = model_keys[svc]
+        if svc in egress_keys:
+            bundle["egress_key"] = egress_keys[svc]
+        _write_secret_file(
+            services_dir / f"{svc}.yaml",
+            yaml.safe_dump(bundle, sort_keys=True),
+        )
+    _write_secret_file(
+        services_dir / "card_vendor.yaml",
+        yaml.safe_dump(
+            {"card_vendor_credential": egress_keys["card_vendor_credential"]},
+            sort_keys=True,
+        ),
     )
     return target

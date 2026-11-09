@@ -164,7 +164,7 @@ async def running_servicing_stack(
     conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
     await conv_store.initialize()
 
-    await register_all_internal_agents(cp_store, auto_approve=True)
+    await register_all_internal_agents(cp_store, seed_approvals=True)
 
     rec_app = create_records_app(store=rec_store)
     cp_app = create_control_plane_app(store=cp_store)

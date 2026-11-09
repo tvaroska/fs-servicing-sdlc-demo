@@ -273,7 +273,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     dana_token = issue_identity_token("dana", "risk")
     coo_token = issue_identity_token("coo", "coo")
 
-    # 1. Internal deploy-time registration (fixes C2 persistent catalog)
+    # 1. Internal deploy-time registration (fixes C2 persistent catalog & Fix 3 no auto-approve)
     addr_card = build_servicing_agent_card(
         name="address_change",
         description="Address specialist",
@@ -297,17 +297,58 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
             )
         },
     )
-    reg1 = (
+    # Unreviewed registration always starts in 'pending' (no auto-approval)
+    reg_pending = (
         await client.post(
             "/catalog/register",
             json={
                 "card": agent_card_to_dict(addr_card),
                 "image_digest": "sha256:addr_v1",
-                "auto_approve": True,
             },
         )
     ).json()
+    assert reg_pending["status"] == "pending"
+    assert reg_pending["reviewed_by"] is None
+    assert reg_pending["second_approved_by"] is None
+
+    # Seeded / explicit review by Dana (risk) + second approval by COO writes card_sha & digest
+    rev_addr = (
+        await client.post(
+            "/catalog/address_change/review",
+            headers={HEADER_IDENTITY: dana_token},
+            json={
+                "decision": "approve",
+                "data_scopes": {
+                    "address_change": ["street", "city", "state", "zip_code"],
+                },
+                "request_id": "req_seed_addr",
+            },
+        )
+    ).json()
+    assert rev_addr["status"] == "reviewed"
+    assert rev_addr["reviewed_by"] == "dana"
+
+    reg1 = (
+        await client.post(
+            "/catalog/address_change/second-approval",
+            headers={HEADER_IDENTITY: coo_token},
+            json={"decision": "approve", "request_id": "req_seed_addr"},
+        )
+    ).json()
     assert reg1["status"] == "approved"
+    assert reg1["reviewed_by"] == "dana"
+    assert reg1["second_approved_by"] == "coo"
+
+    rec_store: RecordsStore = cp_env["rec_store"]
+    seed_events = await rec_store.backend.select_rows(
+        "events", where={"request_id": "req_seed_addr"}
+    )
+    sec_ev = next(e for e in seed_events if e["type"] == "catalog_second_approval")
+    assert sec_ev["actor"]["id"] == "coo"
+    assert sec_ev["data"]["reviewer"] == "dana"
+    assert sec_ev["data"]["second_approver"] == "coo"
+    assert sec_ev["data"]["card_sha"] == reg1["card_sha"]
+    assert sec_ev["data"]["image_digest"] == "sha256:addr_v1"
 
     # Re-registering with unchanged card & image digest keeps it approved
     reg_same = (
@@ -320,8 +361,10 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
         )
     ).json()
     assert reg_same["status"] == "approved"
+    assert reg_same["reviewed_by"] == "dana"
+    assert reg_same["second_approved_by"] == "coo"
 
-    # Changing image digest resets status to pending
+    # Changing image digest resets status to pending and clears prior approvals
     reg_changed = (
         await client.post(
             "/catalog/register",
@@ -332,6 +375,8 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
         )
     ).json()
     assert reg_changed["status"] == "pending"
+    assert reg_changed["reviewed_by"] is None
+    assert reg_changed["second_approved_by"] is None
 
     # 2. Vendor v2 card upload + broad review + COO send-back + narrow + approve + suspend
     vendor_v2 = build_servicing_agent_card(

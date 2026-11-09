@@ -1,0 +1,8 @@
+scenario: uc1_card_freeze
+description: "Use Case 1 (Card Freeze) scripted model turns for offline CI and deterministic tests."
+turns:
+  - match_substring: "freeze"
+    tool_calls:
+      - name: freeze_card
+        args:
+          card_token: "credit card ending 4821"

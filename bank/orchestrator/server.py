@@ -65,6 +65,8 @@ def create_orchestrator_app(
     records_store: RecordsStore | None = None,
     records_client: httpx.AsyncClient | None = None,
     records_url: str | None = None,
+    egress_client: httpx.AsyncClient | None = None,
+    egress_url: str | None = None,
     specialist_clients: Mapping[str, httpx.AsyncClient] | None = None,
     llm: BaseLlm | None = None,
     agent_url: str | None = None,
@@ -83,9 +85,14 @@ def create_orchestrator_app(
         control_plane_store=control_plane_store,
         control_plane_client=control_plane_client,
         control_plane_url=control_plane_url,
+        core_store=core_store,
+        core_client=core_client,
+        core_url=core_url,
         records_store=records_store,
         records_client=records_client,
         records_url=records_url,
+        egress_client=egress_client,
+        egress_url=egress_url,
         specialist_clients=specialist_clients,
     )
     adk_agent = build_orchestrator_agent(toolset=toolset, llm=llm)

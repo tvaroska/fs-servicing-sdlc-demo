@@ -66,7 +66,6 @@ StaffClaims = Annotated[
 class CatalogRegisterRequest(BaseModel):
     card: dict[str, Any]
     image_digest: str
-    auto_approve: bool = False
     request_id: str = "req_deploy"
 
 
@@ -179,7 +178,6 @@ def create_control_plane_app(
                 cp_store,
                 card=req.card,
                 image_digest=req.image_digest,
-                auto_approve=req.auto_approve,
                 request_id=req.request_id,
             )
         except ValueError as exc:

@@ -117,15 +117,71 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
     assert "[MASKED_CUSTOMER]" in logged_prompt
     assert "[MASKED_ACCOUNT]" in logged_prompt
 
-    # Also verify ScriptedGatewayLlm masks messages
+    # Also verify ScriptedGatewayLlm masks messages and actually uses agent_name & api_key
+    from google.adk.models.llm_request import LlmRequest
+    from google.genai import types as genai_types
+
     msgs = mask_messages([{"role": "user", "content": "Close ACC-1001 for CUST001"}])
     assert "[MASKED_ACCOUNT]" in msgs[0]["content"]
-    llm = ScriptedGatewayLlm(
+
+    llm_default = ScriptedGatewayLlm(
         agent_name="orchestrator",
         records_store=rec_store,
         control_plane_store=cp_store,
     )
-    assert llm.model == "fs-default"
+    assert llm_default.model == "fs-default"
+    assert llm_default.agent_name == "orchestrator"
+    assert llm_default.api_key is None
+    llm_default.set_context(request_id="req_scripted_1", conversation_id="conv_scripted_1")
+    req_obj = LlmRequest(
+        contents=[
+            genai_types.Content(
+                role="user",
+                parts=[genai_types.Part.from_text(text="Hello CUST001")],
+            )
+        ]
+    )
+    async for _ in llm_default.generate_content_async(req_obj):
+        pass
+    tl_s1 = await rec_store.get_request_timeline("req_scripted_1", viewer_role="auditor")
+    assert len(tl_s1["model_calls"]) == 1
+    assert tl_s1["model_calls"][0]["agent"] == "orchestrator"
+
+    # Explicit api_key and agent_name are retained on the Pydantic model and enforced
+    llm_explicit = ScriptedGatewayLlm(
+        agent_name="address_change",
+        api_key=orch_key,
+        records_store=rec_store,
+        control_plane_store=cp_store,
+    )
+    assert llm_explicit.agent_name == "address_change"
+    assert llm_explicit.api_key == orch_key
+    llm_explicit.set_context(request_id="req_scripted_2", conversation_id="conv_scripted_2")
+    async for _ in llm_explicit.generate_content_async(req_obj):
+        pass
+    tl_s2 = await rec_store.get_request_timeline("req_scripted_2", viewer_role="auditor")
+    assert len(tl_s2["model_calls"]) == 1
+    assert tl_s2["model_calls"][0]["agent"] == "orchestrator"
+
+    # Revoked agent_name or invalid api_key fails closed
+    llm_revoked = ScriptedGatewayLlm(
+        agent_name="address_change",
+        records_store=rec_store,
+        control_plane_store=cp_store,
+    )
+    with pytest.raises(ModelAuthError, match="revoked"):
+        async for _ in llm_revoked.generate_content_async(req_obj):
+            pass
+
+    llm_bad_key = ScriptedGatewayLlm(
+        agent_name="orchestrator",
+        api_key="invalid_static_key",
+        records_store=rec_store,
+        control_plane_store=cp_store,
+    )
+    with pytest.raises(ModelAuthError, match="Unrecognized"):
+        async for _ in llm_bad_key.generate_content_async(req_obj):
+            pass
 
     await cp_store.close()
     await rec_store.close()

@@ -7,7 +7,10 @@ services:
     env_file:
       - docker/common.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/records_signing.ed25519:/app/secrets/records_signing.ed25519:ro
+      - ./secrets/records_signing.ed25519.pub:/app/secrets/records_signing.ed25519.pub:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
     networks:
       - core
       - sp_address
@@ -27,7 +30,14 @@ services:
     env_file:
       - docker/common.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/control_plane_approval.ed25519:/app/secrets/control_plane_approval.ed25519:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
+      - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
+      - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
+      - ./secrets/model_keys.yaml:/app/secrets/model_keys.yaml:ro
+      - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro
     networks:
       - core
     depends_on:
@@ -46,7 +56,10 @@ services:
     env_file:
       - docker/common.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
+      - ./secrets/services/core.yaml:/app/secrets/services/core.yaml:ro
     networks:
       - core
       - sp_address
@@ -70,7 +83,8 @@ services:
     env_file:
       - docker/common.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/model_keys.yaml:/app/secrets/model_keys.yaml:ro
+      - ./secrets/services/model_gateway.yaml:/app/secrets/services/model_gateway.yaml:ro
       - ./config:/app/config:ro
     networks:
       - internet
@@ -82,6 +96,41 @@ services:
       control-plane:
         condition: service_healthy
 
+  egress:
+    build: .
+    command: uv run --no-sync python -m bank.egress.server
+    ports:
+      - "8030:8030"
+    env_file:
+      - docker/common.env
+    volumes:
+      - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro
+      - ./secrets/services/egress.yaml:/app/secrets/services/egress.yaml:ro
+    networks:
+      - internet
+      - core
+      - sp_address
+    depends_on:
+      records:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+
+  card-vendor:
+    build: ./vendor/card_services
+    ports:
+      - "8401:8401"
+    environment:
+      - PORT=8401
+      - CARD_AGENT_VERSION=1
+      - FS_SECRETS_DIR=/app/secrets
+    volumes:
+      - ./secrets/card_vendor.ed25519:/app/secrets/card_vendor.ed25519:ro
+      - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
+      - ./secrets/services/card_vendor.yaml:/app/secrets/services/card_vendor.yaml:ro
+    networks:
+      - internet
+
   address-change:
     build: .
     command: uv run --no-sync python -m specialists.address_change.server
@@ -91,7 +140,9 @@ services:
       - docker/common.env
       - docker/address-change.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/services/address_change.yaml:/app/secrets/services/address_change.yaml:ro
     networks:
       - sp_address
     depends_on:
@@ -109,9 +160,31 @@ services:
       - docker/common.env
       - docker/mail-hold.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/services/mail_hold.yaml:/app/secrets/services/mail_hold.yaml:ro
     networks:
       - sp_mailhold
+    depends_on:
+      records:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+
+  open-account:
+    build: .
+    command: uv run --no-sync python -m specialists.open_account.server
+    ports:
+      - "8203:8203"
+    env_file:
+      - docker/common.env
+      - docker/open-account.env
+    volumes:
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/services/open_account.yaml:/app/secrets/services/open_account.yaml:ro
+    networks:
+      - sp_open
     depends_on:
       records:
         condition: service_healthy
@@ -127,7 +200,9 @@ services:
       - docker/common.env
       - docker/close-account.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/services/close_account.yaml:/app/secrets/services/close_account.yaml:ro
     networks:
       - sp_close
     depends_on:
@@ -144,7 +219,10 @@ services:
     env_file:
       - docker/common.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
+      - ./secrets/services/orchestrator.yaml:/app/secrets/services/orchestrator.yaml:ro
     networks:
       - core
       - sp_address
@@ -160,7 +238,11 @@ services:
         condition: service_started
       mail-hold:
         condition: service_started
+      open-account:
+        condition: service_started
       close-account:
+        condition: service_started
+      egress:
         condition: service_started
 
   channel:
@@ -171,7 +253,8 @@ services:
     env_file:
       - docker/common.env
     volumes:
-      - ./secrets:/app/secrets:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/services/channel.yaml:/app/secrets/services/channel.yaml:ro
     networks:
       - front
       - core
@@ -187,7 +270,8 @@ services:
       - docker/ui.env
     volumes:
       - ./config:/config:ro
-      - ./secrets:/secrets:ro
+      - ./secrets/web_identity.ed25519:/secrets/web_identity.ed25519:ro
+      - ./secrets/web_identity.ed25519.pub:/secrets/web_identity.ed25519.pub:ro
     networks:
       - internet
       - front

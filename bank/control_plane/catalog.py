@@ -83,10 +83,13 @@ async def register_internal_agent(
     *,
     card: AgentCard | Mapping[str, Any],
     image_digest: str,
-    auto_approve: bool = False,
     request_id: str = "req_deploy",
 ) -> dict[str, Any]:
-    """Register or update an internal specialist card and digest (`POST /catalog/register`)."""
+    """Register or update an internal specialist card and digest (`POST /catalog/register`).
+
+    Never auto-approves: a new agent starts in `pending`, and an existing approved
+    agent stays `approved` only if both `card_sha` and `image_digest` are unchanged.
+    """
     card_model = dict_to_agent_card(card)
     ext = extract_servicing_extension(card_model)
     card_dict = agent_card_to_dict(card_model)
@@ -98,9 +101,7 @@ async def register_internal_agent(
         unchanged = (
             existing.get("card_sha") == card_sha and existing.get("image_digest") == image_digest
         )
-        new_status = (
-            str(existing["status"]) if unchanged else ("approved" if auto_approve else "pending")
-        )
+        new_status = str(existing["status"]) if unchanged else "pending"
         await store.backend.update_rows(
             "catalog",
             where={"name": card_model.name},
@@ -110,25 +111,30 @@ async def register_internal_agent(
                 "image_digest": image_digest,
                 "status": new_status,
                 "approved_scopes": existing["approved_scopes"] if unchanged else default_scopes,
+                "broad_personal_data": (
+                    bool(existing.get("broad_personal_data", False)) if unchanged else False
+                ),
+                "reviewed_by": existing.get("reviewed_by") if unchanged else None,
+                "second_approved_by": existing.get("second_approved_by") if unchanged else None,
+                "send_back_reason": existing.get("send_back_reason") if unchanged else None,
                 "updated_at": utc_now_iso(),
             },
         )
         row = await store.backend.select_one("catalog", where={"name": card_model.name})
     else:
-        status = "approved" if auto_approve else "pending"
         row = await store.backend.insert_row(
             "catalog",
             {
                 "name": card_model.name,
                 "kind": "internal",
-                "status": status,
+                "status": "pending",
                 "card": card_dict,
                 "card_sha": card_sha,
                 "image_digest": image_digest,
                 "approved_scopes": default_scopes,
                 "broad_personal_data": False,
-                "reviewed_by": "deploy" if auto_approve else None,
-                "second_approved_by": "deploy" if auto_approve else None,
+                "reviewed_by": None,
+                "second_approved_by": None,
                 "send_back_reason": None,
                 "updated_at": utc_now_iso(),
             },
@@ -146,8 +152,58 @@ async def register_internal_agent(
             "image_digest": image_digest,
             "status": row["status"] if row else "pending",
         },
+        versions={
+            "card_sha": card_sha,
+            "image_digest": image_digest,
+        },
     )
     return dict(row or {})
+
+
+async def seed_catalog_approval(
+    store: ControlPlaneStore,
+    *,
+    card: AgentCard | Mapping[str, Any],
+    image_digest: str,
+    reviewer_id: str = "dana",
+    second_approver_id: str = "coo",
+    request_id: str = "req_seed_catalog",
+) -> dict[str, Any]:
+    """Seed an explicit approval record (reviewer Dana, second approver COO, card SHA, digest)."""
+    if reviewer_id == second_approver_id:
+        msg = "Second approver must be a different person from the reviewer"
+        raise ValueError(msg)
+
+    reg = await register_internal_agent(
+        store,
+        card=card,
+        image_digest=image_digest,
+        request_id=request_id,
+    )
+    if (
+        reg.get("status") == "approved"
+        and reg.get("reviewed_by") == reviewer_id
+        and reg.get("second_approved_by") == second_approver_id
+    ):
+        return reg
+
+    ext = extract_servicing_extension(reg["card"])
+    default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
+    await review_catalog_agent(
+        store,
+        name=str(reg["name"]),
+        reviewer_id=reviewer_id,
+        decision="approve",
+        data_scopes=default_scopes,
+        request_id=request_id,
+    )
+    return await second_approve_catalog_agent(
+        store,
+        name=str(reg["name"]),
+        approver_id=second_approver_id,
+        decision="approve",
+        request_id=request_id,
+    )
 
 
 async def upload_vendor_card(
@@ -248,6 +304,8 @@ async def review_catalog_agent(
         },
     )
     updated = await store.backend.select_one("catalog", where={"name": name})
+    card_sha = str(existing.get("card_sha") or "")
+    image_digest = str(existing.get("image_digest") or "")
     await store.record_event(
         request_id=request_id,
         event_type="catalog_reviewed",
@@ -256,8 +314,15 @@ async def review_catalog_agent(
         data={
             "agent": name,
             "decision": decision,
+            "reviewer": reviewer_id,
+            "card_sha": card_sha,
+            "image_digest": image_digest,
             "broad_personal_data": broad_flag,
             "approved_scopes": normalized_scopes,
+        },
+        versions={
+            "card_sha": card_sha,
+            "image_digest": image_digest,
         },
     )
     return dict(updated or {})
@@ -310,6 +375,9 @@ async def second_approve_catalog_agent(
             },
         )
     elif decision == "approve":
+        card_sha = str(existing.get("card_sha") or "")
+        image_digest = str(existing.get("image_digest") or "")
+        reviewer_id = str(existing.get("reviewed_by") or "")
         await store.backend.update_rows(
             "catalog",
             where={"name": name},
@@ -325,7 +393,18 @@ async def second_approve_catalog_agent(
             event_type="catalog_second_approval",
             actor_kind="staff",
             actor_id=approver_id,
-            data={"agent": name, "status": "approved"},
+            data={
+                "agent": name,
+                "status": "approved",
+                "reviewer": reviewer_id,
+                "second_approver": approver_id,
+                "card_sha": card_sha,
+                "image_digest": image_digest,
+            },
+            versions={
+                "card_sha": card_sha,
+                "image_digest": image_digest,
+            },
         )
     else:
         msg = f"Unsupported second-approval decision: {decision!r}"

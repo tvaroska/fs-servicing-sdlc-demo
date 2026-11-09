@@ -75,9 +75,18 @@ export default function StaffQueuePage() {
             and fraud cases
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadQueue()}>
-          Refresh Queue
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push("/staff/catalog")}
+          >
+            Agent Catalog
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void loadQueue()}>
+            Refresh Queue
+          </Button>
+        </div>
       </div>
 
       <Separator />

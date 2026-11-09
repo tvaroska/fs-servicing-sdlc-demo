@@ -154,15 +154,19 @@ class ControlPlaneStore:
         actor_id: str,
         data: Mapping[str, Any],
         conversation_id: str = "conv_system",
+        versions: Mapping[str, Any] | None = None,
     ) -> None:
         """Emit an audit event to `RecordsStore` (in-process) or `records_url` (HTTP)."""
+        merged_versions: dict[str, Any] = {"policy_hash": self.policy.policy_hash}
+        if versions:
+            merged_versions.update(versions)
         payload = AuditEventCreate(
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
             actor=EventActor(kind=actor_kind, id=actor_id),  # type: ignore[arg-type]
             data=dict(data),
-            versions={"policy_hash": self.policy.policy_hash},
+            versions=merged_versions,
         )
         if self.records_store is not None:
             await self.records_store.append_event(payload)

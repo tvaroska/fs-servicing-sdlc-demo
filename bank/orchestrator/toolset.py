@@ -138,6 +138,8 @@ def make_servicing_skill_tool(
             tool_context.state["planned_calls"] = planned
         if dispatch_fn is not None:
             return await dispatch_fn(agent_name, agent_url, skill_id, clean_args, tool_context)
+        if tool_context is not None and hasattr(tool_context, "actions"):
+            tool_context.actions.skip_summarization = True
         return {
             "status": "queued",
             "skill": skill_id,
@@ -233,6 +235,41 @@ class ServicingToolset(BaseToolset):
         self._cached_catalog = rows
         self._cache_expires_at = now + self.cache_ttl_seconds
         return rows
+
+    async def fetch_all_catalog(self) -> list[dict[str, Any]]:
+        """Return all catalog rows (including `suspended`) from Control Plane."""
+        if self.control_plane_store is not None:
+            return await self.control_plane_store.backend.select_rows(
+                "catalog",
+                order_by="name",
+            )
+        if self.control_plane_client is not None:
+            resp = await self.control_plane_client.get("/catalog")
+            if resp.status_code == 200:
+                payload = resp.json()
+                return list(
+                    payload.get("agents") or []
+                    if isinstance(payload, dict)
+                    else payload
+                )
+        base: str = (
+            self.control_plane_url
+            or os.getenv("FS_CONTROL_PLANE_URL")
+            or DEFAULT_CONTROL_PLANE_URL
+        )
+        try:
+            async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
+                resp = await client.get("/catalog")
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    return list(
+                        payload.get("agents") or []
+                        if isinstance(payload, dict)
+                        else payload
+                    )
+        except httpx.HTTPError:
+            pass
+        return []
 
     async def _fetch_customer_handles(
         self,
@@ -358,6 +395,26 @@ class ServicingToolset(BaseToolset):
 
         return FunctionTool(find_account)
 
+    @staticmethod
+    def _build_request_handoff_tool() -> FunctionTool:
+        async def request_human_handoff(
+            reason: str,
+            tool_context: ToolContext | None = None,
+        ) -> dict[str, Any]:
+            """Route the customer to a human operations specialist in Priya's queue.
+
+            Args:
+                reason: Summary of what the customer is asking a specialist about.
+            """
+            if tool_context is not None:
+                tool_context.state["requested_handoff"] = reason.strip()
+            return {
+                "status": "handoff_requested",
+                "reason": reason.strip(),
+            }
+
+        return FunctionTool(request_human_handoff)
+
     async def get_tools(
         self,
         readonly_context: ReadonlyContext | None = None,
@@ -372,7 +429,10 @@ class ServicingToolset(BaseToolset):
             customer_id, identity_token, request_id=request_id
         )
 
-        tools: list[BaseTool] = [self._build_find_account_tool(acc_entries)]
+        tools: list[BaseTool] = [
+            self._build_find_account_tool(acc_entries),
+            self._build_request_handoff_tool(),
+        ]
         for row in catalog_rows:
             card_dict = row.get("card") or {}
             card_model = dict_to_agent_card(card_dict)

@@ -13,7 +13,7 @@ from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY
 from bank.common.keys import load_agent_keys
 from bank.common.store import InMemoryBackend, SqlBackend
-from bank.control_plane.catalog import register_internal_agent
+from bank.control_plane.catalog import seed_catalog_approval
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
@@ -77,15 +77,15 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
     chan_store = ConversationStore(backend=chan_backend)
     await chan_store.initialize()
 
-    # Register and auto-approve the 3 internal UC3 specialists in the catalog
-    await register_internal_agent(
-        cp_store, card=ADDR_CARD, image_digest="sha256:addr_v2", auto_approve=True
+    # Seed explicit Dana + COO catalog approvals for the 3 internal UC3 specialists
+    await seed_catalog_approval(
+        cp_store, card=ADDR_CARD, image_digest="sha256:addr_v2"
     )
-    await register_internal_agent(
-        cp_store, card=HOLD_CARD, image_digest="sha256:hold_v2", auto_approve=True
+    await seed_catalog_approval(
+        cp_store, card=HOLD_CARD, image_digest="sha256:hold_v2"
     )
-    await register_internal_agent(
-        cp_store, card=CLOSE_CARD, image_digest="sha256:close_v2", auto_approve=True
+    await seed_catalog_approval(
+        cp_store, card=CLOSE_CARD, image_digest="sha256:close_v2"
     )
 
     rec_app = create_records_app(store=rec_store)

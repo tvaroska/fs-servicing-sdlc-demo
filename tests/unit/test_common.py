@@ -308,6 +308,32 @@ def test_two_key_generation_runs_produce_different_keys(tmp_path: Path) -> None:
     assert load_egress_keys(dir1) != load_egress_keys(dir2)
     for fname in ("service_keys.yaml", "agent_keys.yaml", "model_keys.yaml", "egress_keys.yaml"):
         assert ((dir1 / fname).stat().st_mode & 0o777) == 0o600
+    assert (dir1 / "services" / "address_change.yaml").is_file()
+    assert (dir1 / "services" / "card_vendor.yaml").is_file()
+
+
+def test_per_service_secret_bundle_loading(tmp_path: Path) -> None:
+    """Verify key loaders work when only a single service bundle is mounted (Fix 2)."""
+    full_dir = write_all_keys(tmp_path / "full")
+    isolated = tmp_path / "isolated_address_change"
+    (isolated / "services").mkdir(parents=True)
+    bundle_text = (full_dir / "services" / "address_change.yaml").read_text(encoding="utf-8")
+    (isolated / "services" / "address_change.yaml").write_text(bundle_text, encoding="utf-8")
+
+    # Top-level YAML manifests are NOT present in `isolated`, only `services/address_change.yaml`
+    svc_keys = load_service_keys(isolated)
+    agent_keys = load_agent_keys(isolated)
+    model_keys = load_model_keys(isolated)
+    egress_keys = load_egress_keys(isolated)
+
+    assert set(svc_keys.keys()) == {"address_change"}
+    assert svc_keys["address_change"] == load_service_keys(full_dir)["address_change"]
+    assert set(agent_keys.keys()) == {"address_change"}
+    assert agent_keys["address_change"] == load_agent_keys(full_dir)["address_change"]
+    assert set(model_keys.keys()) == {"address_change"}
+    assert model_keys["address_change"] == load_model_keys(full_dir)["address_change"]
+    assert set(egress_keys.keys()) == {"address_change"}
+    assert egress_keys["address_change"] == load_egress_keys(full_dir)["address_change"]
 
 
 @pytest.mark.asyncio

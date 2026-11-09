@@ -14,7 +14,7 @@ from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types as genai_types
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 
 from bank.common.keys import REPO_ROOT, load_model_keys
 from bank.control_plane.store import ControlPlaneStore
@@ -66,8 +66,8 @@ class ScriptedGatewayLlm(BaseLlm):
     """ADK `BaseLlm` enforcing Model Gateway auth, PII masking, and `records` logging."""
 
     model: str = "fs-default"
-    agent_name: str = "orchestrator"
-    api_key: str | None = None
+    agent_name: str = Field(default="orchestrator")
+    api_key: str | None = Field(default=None)
 
     _handler: Callable[[LlmRequest], LlmResponse] | None = PrivateAttr(default=None)
     _turns: list[dict[str, Any]] = PrivateAttr(default_factory=list)
@@ -92,7 +92,9 @@ class ScriptedGatewayLlm(BaseLlm):
         control_plane_store: ControlPlaneStore | None = None,
         revoked_cache: RevokedKeyCache | None = None,
     ) -> None:
-        super().__init__(model="fs-default", agent_name=agent_name, api_key=api_key)
+        super().__init__(model="fs-default")
+        self.agent_name = agent_name
+        self.api_key = api_key
         self._handler = handler
         self._turns = load_scripted_turns(script_path)
         self._records_store = records_store
@@ -118,11 +120,13 @@ class ScriptedGatewayLlm(BaseLlm):
         last_fn_resp: dict[str, Any] | None = None
         user_texts: list[str] = []
         for content in llm_request.contents or []:
+            role = str(content.role or "user")
             for part in content.parts or []:
                 if part.function_response is not None:
                     last_fn_resp = dict(part.function_response.response or {})
-                elif part.text:
+                elif part.text and role == "user":
                     user_texts.append(part.text)
+                    last_fn_resp = None
 
         if last_fn_resp is not None:
             reply_msg = str(
@@ -138,27 +142,31 @@ class ScriptedGatewayLlm(BaseLlm):
                 )
             )
 
+        last_user = user_texts[-1] if user_texts else ""
         combined = "\n".join(user_texts)
-        for turn in self._turns:
-            needle = str(turn.get("match_substring") or "")
-            if needle and needle.lower() in combined.lower():
-                tcalls = list(turn.get("tool_calls") or [])
-                if tcalls:
-                    parts = [
-                        genai_types.Part.from_function_call(
-                            name=str(tc["name"]),
-                            args=dict(tc.get("args") or {}),
+        for candidate_text in (last_user, combined):
+            if not candidate_text:
+                continue
+            for turn in self._turns:
+                needle = str(turn.get("match_substring") or "")
+                if needle and needle.lower() in candidate_text.lower():
+                    tcalls = list(turn.get("tool_calls") or [])
+                    if tcalls:
+                        parts = [
+                            genai_types.Part.from_function_call(
+                                name=str(tc["name"]),
+                                args=dict(tc.get("args") or {}),
+                            )
+                            for tc in tcalls
+                        ]
+                        return LlmResponse(content=genai_types.Content(role="model", parts=parts))
+                    resp_text = str(turn.get("response_text") or "Done.")
+                    return LlmResponse(
+                        content=genai_types.Content(
+                            role="model",
+                            parts=[genai_types.Part.from_text(text=resp_text)],
                         )
-                        for tc in tcalls
-                    ]
-                    return LlmResponse(content=genai_types.Content(role="model", parts=parts))
-                resp_text = str(turn.get("response_text") or "Done.")
-                return LlmResponse(
-                    content=genai_types.Content(
-                        role="model",
-                        parts=[genai_types.Part.from_text(text=resp_text)],
                     )
-                )
 
         return LlmResponse(
             content=genai_types.Content(

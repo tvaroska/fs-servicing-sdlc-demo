@@ -88,3 +88,25 @@ async def resolve_customer_account(
         if normalized in {handle, digits, str(acc["type"]).lower()}:
             return acc
     return None
+
+
+async def resolve_customer_card(
+    store: CoreStore,
+    customer_id: str,
+    identifier: str,
+) -> dict[str, Any] | None:
+    """Resolve a `card_id` (`tok_cc_4821`) or card handle for `customer_id`."""
+    direct = await store.backend.select_one("cards", where={"card_id": identifier})
+    if direct is not None and direct.get("customer_id") == customer_id:
+        return direct
+
+    normalized = identifier.strip().lower()
+    cards = await store.backend.select_rows("cards", where={"customer_id": customer_id})
+    for card in cards:
+        handle = format_card_handle(str(card["type"]), str(card["last4"])).lower()
+        last4 = str(card["last4"]).lower()
+        short_handle = f"card ending {last4}"
+        if normalized in {handle, short_handle, last4, str(card["type"]).lower()}:
+            return card
+    return None
+

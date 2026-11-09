@@ -1,6 +1,7 @@
 import type {
   AgentCard,
   CatalogApprovedEntry,
+  CatalogEntryItem,
   ConversationTurnResponse,
   NoticeItem,
   OtpVerifyResponse,
@@ -203,3 +204,76 @@ export async function submitStaffDecision(
   const data = (await res.json()) as { approval: StaffApprovalItem };
   return data.approval;
 }
+
+export async function fetchCatalogEntries(): Promise<CatalogEntryItem[]> {
+  const res = await fetch("/api/staff/catalog", { cache: "no-store" });
+  if (!res.ok) throw new Error("Failed to load catalog entries");
+  const data = (await res.json()) as { agents?: CatalogEntryItem[] };
+  return data.agents ?? [];
+}
+
+export async function uploadVendorCard(
+  card: Record<string, unknown>
+): Promise<CatalogEntryItem> {
+  const res = await fetch("/api/staff/catalog/vendor-cards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ card }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail || "Vendor card upload failed");
+  }
+  return res.json();
+}
+
+export async function reviewCatalogAgent(
+  name: string,
+  decision: "approve" | "reject",
+  dataScopes: Record<string, string[]>
+): Promise<CatalogEntryItem> {
+  const res = await fetch(`/api/staff/catalog/${name}/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, data_scopes: dataScopes }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail || "Catalog review failed");
+  }
+  return res.json();
+}
+
+export async function secondApproveCatalogAgent(
+  name: string,
+  decision: "approve" | "send_back",
+  reason = ""
+): Promise<CatalogEntryItem> {
+  const res = await fetch(`/api/staff/catalog/${name}/second-approval`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, reason }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail || "Second approval failed");
+  }
+  return res.json();
+}
+
+export async function suspendCatalogAgent(
+  name: string,
+  reason = "Emergency risk suspension"
+): Promise<CatalogEntryItem> {
+  const res = await fetch(`/api/staff/catalog/${name}/suspend`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail || "Catalog suspension failed");
+  }
+  return res.json();
+}
+

@@ -15,7 +15,7 @@ from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY
 from bank.common.store import InMemoryBackend, SqlBackend
-from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
+from bank.control_plane.catalog import seed_catalog_approval, suspend_catalog_agent
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.store import CORE_METADATA, CoreStore
 from bank.orchestrator.templates import (
@@ -84,14 +84,14 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
     )
     await core_store.initialize(seed=True)
 
-    await register_internal_agent(
-        cp_store, card=ADDR_CARD, image_digest="sha256:addr", auto_approve=True
+    await seed_catalog_approval(
+        cp_store, card=ADDR_CARD, image_digest="sha256:addr"
     )
-    await register_internal_agent(
-        cp_store, card=HOLD_CARD, image_digest="sha256:hold", auto_approve=True
+    await seed_catalog_approval(
+        cp_store, card=HOLD_CARD, image_digest="sha256:hold"
     )
-    await register_internal_agent(
-        cp_store, card=CLOSE_CARD, image_digest="sha256:close", auto_approve=True
+    await seed_catalog_approval(
+        cp_store, card=CLOSE_CARD, image_digest="sha256:close"
     )
 
     toolset = ServicingToolset(

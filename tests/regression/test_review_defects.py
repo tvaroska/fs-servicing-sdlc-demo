@@ -674,11 +674,21 @@ async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: P
     """C2: Specialists registered via `register_agents.py` persist across Control Plane restarts."""
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'control_plane.db'}"
 
-    # Instance 1: initialize SQLite backend, run deploy-time registration, then shut down
+    # Instance 1: unseeded registration defaults to pending (no auto-approve)
     store1 = ControlPlaneStore(backend=SqlBackend(CONTROL_PLANE_METADATA, db_url))
     await store1.initialize()
-    registered = await register_all_internal_agents(store1, auto_approve=True)
-    assert len(registered) == 3
+    unreviewed = await register_all_internal_agents(store1)
+    assert all(r["status"] == "pending" for r in unreviewed)
+
+    # Seeded approval record (Dana + COO + card SHA + image digest) approves baseline
+    registered = await register_all_internal_agents(store1, seed_approvals=True)
+    assert len(registered) == 4
+    assert all(
+        r["status"] == "approved"
+        and r["reviewed_by"] == "dana"
+        and r["second_approved_by"] == "coo"
+        for r in registered
+    )
     await store1.close()
 
     # Instance 2: brand-new ControlPlaneStore + FastAPI app over the same SQLite file
@@ -693,7 +703,12 @@ async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: P
             assert resp.status_code == 200
             agents = resp.json()["agents"]
             names = {a["name"] for a in agents}
-            assert names == {"address_change", "mail_hold", "close_account"}
+            assert names == {
+                "address_change",
+                "mail_hold",
+                "open_account",
+                "close_account",
+            }
             assert all(a["status"] == "approved" for a in agents)
     finally:
         await store2.close()

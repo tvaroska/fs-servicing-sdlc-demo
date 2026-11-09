@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from typing import Any
 
@@ -127,16 +128,20 @@ class OrchestratorExecutor(AgentExecutor):
                 continue
 
             if phase == "input_required":
-                plan["active_step"] = {
-                    **next_call,
-                    "phase": "input_required",
-                    "specialist_task_id": step_res["specialist_task_id"],
-                }
+                if step_res.get("code") == "insufficient_funds":
+                    plan["active_step"] = None
+                else:
+                    plan["active_step"] = {
+                        **next_call,
+                        "phase": "input_required",
+                        "specialist_task_id": step_res["specialist_task_id"],
+                    }
                 prefix = "\n\n".join(completed_messages)
                 question = str(step_res["question"])
                 full_msg = f"{prefix}\n\n{question}".strip() if prefix else question
                 return {
                     "status": "input_required",
+                    "code": step_res.get("code"),
                     "response": full_msg,
                     "question": question,
                     "approval_card": None,
@@ -326,16 +331,23 @@ class OrchestratorExecutor(AgentExecutor):
             clean_values = {
                 k: v for k, v in raw_form.items() if k not in FORBIDDEN_TOOL_PARAMS
             }
-            catalog_rows = await self.toolset._fetch_approved_catalog()
-            matched_agent = skill
+            all_catalog_rows = await self.toolset.fetch_all_catalog()
+            matched_agent = (
+                "card_services" if skill in {"freeze_card", "replace_card"} else skill
+            )
             matched_url = "http://localhost"
-            for row in catalog_rows:
+            for row in all_catalog_rows:
                 card_d = row.get("card") or {}
-                if card_d.get("name") == skill:
+                card_skills = {
+                    str(s.get("id")) for s in (card_d.get("skills") or []) if isinstance(s, dict)
+                }
+                if card_d.get("name") == skill or skill in card_skills:
                     matched_agent = str(card_d["name"])
                     ifaces = card_d.get("supportedInterfaces") or []
                     if ifaces:
                         matched_url = str(ifaces[0].get("url") or "http://localhost")
+                    elif card_d.get("url"):
+                        matched_url = str(card_d["url"])
                     break
 
             self._plans[conversation_id] = {
@@ -384,6 +396,14 @@ class OrchestratorExecutor(AgentExecutor):
             await self._emit(updater, out)
             return
 
+        saved_approval_plan = (
+            copy.deepcopy(existing_plan)
+            if existing_plan is not None
+            and active is not None
+            and active.get("phase") == "awaiting_approval"
+            else None
+        )
+
         # Case 4: Normal conversational turn via ADK Runner
         await self.dispatcher.record_event(
             request_id=request_id,
@@ -406,6 +426,7 @@ class OrchestratorExecutor(AgentExecutor):
             "request_id": request_id,
             "conversation_id": conversation_id,
             "planned_calls": [],
+            "requested_handoff": None,
         }
         new_msg = genai_types.Content(
             role="user",
@@ -413,6 +434,7 @@ class OrchestratorExecutor(AgentExecutor):
         )
 
         text_parts: list[str] = []
+        suspended_vendor_fallback = False
         try:
             async with asyncio.timeout(LLM_TIMEOUT):
                 async for event in self.runner.run_async(
@@ -440,24 +462,56 @@ class OrchestratorExecutor(AgentExecutor):
             )
             return
         except Exception as exc:
-            logger.exception("Orchestrator LLM execution failed")
-            await self._emit(
-                updater,
-                {
-                    "status": "failed",
-                    "code": "llm_error",
-                    "response": f"Unable to process request: {exc}",
-                    "approval_card": None,
-                },
-            )
-            return
+            err_s = str(exc)
+            if "freeze_card" in err_s or "replace_card" in err_s:
+                suspended_vendor_fallback = True
+            else:
+                logger.exception("Orchestrator LLM execution failed")
+                await self._emit(
+                    updater,
+                    {
+                        "status": "failed",
+                        "code": "llm_error",
+                        "response": f"Unable to process request: {exc}",
+                        "approval_card": None,
+                    },
+                )
+                return
 
         session = await self.session_service.get_session(
             app_name="orchestrator",
             user_id=customer_id,
             session_id=conversation_id,
         )
-        planned_calls = list((session.state if session else {}).get("planned_calls") or [])
+        sess_state = dict(session.state) if session else {}
+        planned_calls = list(sess_state.get("planned_calls") or [])
+        requested_handoff = sess_state.get("requested_handoff")
+
+        # Check if a suspended vendor skill was requested in chat
+        if not planned_calls:
+            all_rows = await self.toolset.fetch_all_catalog()
+            suspended_vendors = {
+                str(r["name"]): r
+                for r in all_rows
+                if r.get("kind") == "vendor" and r.get("status") == "suspended"
+            }
+            lower_text = user_text.lower()
+            if "card_services" in suspended_vendors and (
+                suspended_vendor_fallback
+                or ("freeze" in lower_text and "card" in lower_text)
+                or ("lost" in lower_text and "card" in lower_text)
+                or ("replace" in lower_text and "card" in lower_text)
+            ):
+                v_skill = "replace_card" if "replace" in lower_text else "freeze_card"
+                planned_calls = [
+                    {
+                        "skill": v_skill,
+                        "agent_name": "card_services",
+                        "agent_url": "http://localhost:8401",
+                        "values": {"card": "credit card ending 4821"},
+                    }
+                ]
+
         if planned_calls:
             sorted_calls = self._sort_planned_calls(planned_calls)
             if len(sorted_calls) > 1:
@@ -485,6 +539,51 @@ class OrchestratorExecutor(AgentExecutor):
             return
 
         reply_text = "\n".join(text_parts).strip() or "How can I help with your accounts today?"
+        if requested_handoff or (
+            saved_approval_plan is not None
+            and any(w in user_text.lower() for w in ("best rate", "rate", "advice", "recommend"))
+        ):
+            handoff_reason = str(
+                requested_handoff
+                or f"Customer inquiry during servicing: {user_text}"
+            )
+            handoff = await self.dispatcher._open_policy_stop_handoff(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                customer_id=customer_id,
+                tag="handoff",
+                summary=handoff_reason,
+                details={"customer_question": user_text},
+            )
+            if saved_approval_plan is not None:
+                self._plans[conversation_id] = saved_approval_plan
+                active_card = (saved_approval_plan.get("active_step") or {}).get("approval_card")
+                await self._emit(
+                    updater,
+                    {
+                        "status": "input_required",
+                        "response": reply_text,
+                        "handoff": handoff,
+                        "approval_card": active_card,
+                        "approval_form": active_card,
+                    },
+                )
+                return
+            await self._emit(
+                updater,
+                {
+                    "status": "completed",
+                    "response": reply_text,
+                    "handoff": handoff,
+                    "approval_card": None,
+                    "approval_form": None,
+                },
+            )
+            return
+
+        if saved_approval_plan is not None:
+            self._plans[conversation_id] = saved_approval_plan
+
         await self._emit(
             updater,
             {

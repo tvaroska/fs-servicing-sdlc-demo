@@ -11,8 +11,8 @@ Execution tracker for the Springfield Savings governed servicing rebuild. See [S
 | **Pass B (Steps 1–4)** | Contracts & random `0600` keys (`bank/common`, `scripts/gen_keys.py`, `config/`), signed hash-chained ledger (`bank/records`), policy/catalog/OTP/approvals (`bank/control_plane`), and core banking (`bank/core`) with parameterized `InMemoryBackend` + `SqlBackend` parity tests | **Complete** |
 | **Pass B (Steps 5–8)** | Channel service (`bank/channel`), orchestrator (`bank/orchestrator`), UC3 specialists (`specialists/{address_change,mail_hold,close_account}`), model gateway (`model_gateway`), in-process `tests/scenarios/test_uc3_moving.py`, and all 12 `P1–P10`/`C1–C2` regression tests retargeted at `bank/` + `specialists/` | **Complete** |
 | **Pass B (Steps 9–10)** | Next.js BFF signing Ed25519 identity tokens (`jose` + `bcryptjs`), approval card, OTP code entry, phone/mail panels, Priya's call-back gate (`ui/`), `docker-compose.yaml` networks v1, `scripts/run_all.sh` switched to the new stack, and legacy `agents/` removed | **Complete** |
-| **Pass C** | Outbound guard (`bank/egress`), Use Case 1 (TypeScript vendor Card Freeze over egress guard), Use Case 2 (multi-turn Open Savings Account with sanctions & disclosure), and catalog governance UI | **Next (`PASS: C`)** |
-| **Pass D** | Trust & human-error scenes, auditor's `auditor_check.py` completeness & tamper check, consolidated documentation, and scripted Playwright screenshot regeneration | **Planned** |
+| **Pass C** | Outbound guard (`bank/egress`), Use Case 1 (TypeScript vendor Card Freeze over egress guard), Use Case 2 (multi-turn Open Savings Account with sanctions & disclosure), and catalog governance UI (`/staff/catalog` + Trust Scene B) | **Complete** |
+| **Pass D** | Trust & human-error scenes (`Trust A`, `Trust D`), auditor's `auditor_check.py` completeness & tamper check, consolidated documentation, and scripted Playwright screenshot regeneration | **Next (`PASS: D`)** |
 
 ---
 
@@ -52,15 +52,20 @@ Execution tracker for the Springfield Savings governed servicing rebuild. See [S
 - [x] **Step 9 — `ui/` BFF & Surfaces**: Added `jose` and `bcryptjs` (`@types/bcryptjs`) with regenerated `ui/package-lock.json`; Next.js BFF (`/api/session`, `/api/channel/[...path]`, `/api/staff/[...path]`) verifying bcrypt hashes in `config/{customers,staff}.yaml` and signing Ed25519 identity tokens (`httpOnly` cookie `fs_identity`); customer chat approval card with consent, 6-digit OTP code entry (tries left + 10-min reuse window), simulated phone & mail panels, and Priya's queue (`/staff/queue`) with the call-back gate (`Approve` disabled with `"Log the call-back first."` until `reached` call-back is logged).
 - [x] **Step 10 — Compose Networks v1 & Legacy Removal**: Updated `docker-compose.yaml` to the Build Plan §4 network matrix (`internet` plus `internal: true` networks `front`, `core`, `sp_address`, `sp_mailhold`, `sp_open`, `sp_close`), switched `scripts/run_all.sh` and `Dockerfile` to `bank/` + `specialists/`, and removed legacy `agents/`, `config/identity.yaml`, and legacy `agents.*` root tests.
 
-### Pass C — Use Case 1, Use Case 2 & Catalog Governance (`Next`)
+### Pass C — Use Case 1, Use Case 2 & Catalog Governance (`Complete`)
 
-- [ ] Build `bank/egress` (`:8030`, outbound allowlist guard, PII field-scope enforcement, `vendor.call_id` correlation, and USPS proxy).
-- [ ] Build `vendor/card_services` (`:8401`, TypeScript + `@a2a-js/sdk`, signed Agent Cards v1.0 `freeze_card` and v2.0 `replace_card`, and `/reconciliation`).
-- [ ] Rebuild `specialists/open_account` (`:8203`, LangGraph `StateGraph`: eligibility → sanctions check → disclosure → verify token → fund → open → receipt, `InMemorySaver` checkpoint recovery with `graph.invoke(None, config)` and `(jti, step)` idempotency, `$25,000` staff-review threshold).
-- [ ] Wire catalog governance end-to-end with `bank/egress`, `bank/orchestrator`, and the staff catalog UI (`/staff/catalog`: pending card diff, per-skill data scope, `broad_personal_data` warning, COO second approval/send-back, and suspension kill switch).
-- [ ] `tests/scenarios/test_uc1_card_freeze.py`, `tests/scenarios/test_uc2_open_savings.py`, and `tests/scenarios/test_scene_b_vendor_v2.py` pass offline.
+- [x] **Pre-Pass C Review Fixes (on `0ce4777`)**:
+  - Fix 1: Declare `agent_name` and `api_key` as Pydantic fields on `ScriptedGatewayLlm` (`model_gateway/scripted.py`) and narrow `base_url` in `model_gateway/records_logger.py` so `mypy` is clean and custom `agent_name`/`api_key` values are tested.
+  - Fix 2: Generate per-service key bundles (`secrets/services/<name>.yaml`) and public keys (`*.ed25519.pub`) in `scripts/gen_keys.py`, mount only least-privilege keys per container in `docker-compose.yaml`, and enforce via `test_compose_secret_mounts_least_privilege`.
+  - Fix 3: Remove `auto_approve=True` and `--auto-approve`; replace with explicit seeded approval records (`reviewer="dana"`, `second_approver="coo"`, `card_sha`, `image_digest`) in `catalog_approvals` and the audit trail (`scripts/register_agents.py`); changed card or digest returns to `pending`.
+  - Fixes 4 & 5: Reword compose network status in `README.md` to `"Written, not yet run"` and `P6` ownership check to core banking (`bank.core`).
+- [x] Build `bank/egress` (`:8030`, outbound allowlist guard, PII field-scope enforcement, `vendor.call_id` correlation, and USPS proxy).
+- [x] Build `vendor/card_services` (`:8401`, TypeScript + `@a2a-js/sdk`, signed Agent Cards v1.0 `freeze_card` and v2.0 `replace_card`, `/reconciliation`, `vitest` suite, and Python↔TS contract test `tests/contracts/test_card_vendor_contract.py`).
+- [x] Rebuild `specialists/open_account` (`:8203`, LangGraph `StateGraph`: eligibility → sanctions check → disclosure → verify token → fund → open → receipt, `InMemorySaver` checkpoint recovery with `graph.invoke(None, config)` and `(jti, step)` idempotency, `$25,000` staff-review threshold).
+- [x] Wire catalog governance end-to-end with `bank/egress`, `bank/orchestrator`, and the staff catalog UI (`/staff/catalog`: pending card diff, per-skill data scope, `broad_personal_data` warning, COO second approval/send-back, and suspension kill switch).
+- [x] `tests/scenarios/test_uc1_card_freeze.py`, `tests/scenarios/test_uc2_open_savings.py`, and `tests/scenarios/test_scene_b_vendor_v2.py` pass offline.
 
-### Pass D — Trust Scenes, Auditor Check, Docs & Screenshots (`Planned`)
+### Pass D — Trust Scenes, Auditor Check, Docs & Screenshots (`Next`)
 
 - [ ] Implement `scripts/auditor_check.py` (chain & signature verification, anchor check, model call reconciliation, approval token cross-check, egress check) plus `/staff/audit/[requestId]` and `/staff/auditor`, and `tests/scenarios/test_scene_a_attack.py` + `tests/scenarios/test_scene_d_audit.py`.
 - [ ] Consolidate `docs/` into four focused documents (`docs/architecture.md`, `docs/demo-guide.md`, `docs/adding-agents.md`, `docs/roadmap.md`) and update `cloudbuild.yaml` (`ruff`, `mypy`, `pytest`, `vendor/card_services` build/test, `ui` lint/build).
