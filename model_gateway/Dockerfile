@@ -4,10 +4,11 @@ WORKDIR /app
 
 COPY pyproject.toml uv.lock LICENSE README.md ./
 COPY bank ./bank
+COPY specialists ./specialists
 COPY model_gateway ./model_gateway
 COPY config ./config
 
-RUN uv sync --locked --no-dev --extra gateway && mkdir -p /app/secrets/services
+RUN uv sync --locked --no-dev --extra gateway && mkdir -p /app/secrets/services /app/logs
 
 ENV PYTHONPATH=/app
 EXPOSE 4000

@@ -8,7 +8,6 @@ COPY specialists ./specialists
 COPY model_gateway ./model_gateway
 COPY scripts ./scripts
 COPY config ./config
-COPY data ./data
 
 RUN uv sync --locked --no-dev && mkdir -p /app/secrets/services /app/data/anchors /app/logs
 
