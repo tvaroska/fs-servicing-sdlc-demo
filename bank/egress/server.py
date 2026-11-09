@@ -1,10 +1,10 @@
-"""FastAPI server for the Egress Guard (`:8030`, Build Plan §3.7)."""
+"""FastAPI server for the Egress Guard (`:8030`, Build Plan §3.7, Pass E1)."""
 
 from __future__ import annotations
 
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -13,43 +13,74 @@ import httpx
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
+from bank.common.approval import ApprovalTokenError, verify_approval_token
+from bank.common.clients import (
+    A2AClient,
+    ControlPlaneClient,
+    CoreClient,
+    RecordsClient,
+    ServiceClientError,
+)
+from bank.common.events import AuditEventCreate, OutsideCallWrite
+from bank.common.identity import IdentityTokenError, verify_identity_token
 from bank.common.ids import (
     HEADER_CONVERSATION_ID,
     HEADER_EGRESS_KEY,
+    HEADER_IDENTITY,
     HEADER_REQUEST_ID,
-    HEADER_SERVICE_KEY,
 )
-from bank.common.keys import load_service_keys, require_service_keys_present
-from bank.control_plane.store import ControlPlaneStore
+from bank.common.keys import load_public_key_pem, require_service_keys_present
+from bank.control_plane.policy import PolicyEngine
 from bank.egress.rules import EgressRuleEngine, EgressViolationError
 from bank.egress.usps import forward_usps_address_lookup, validate_usps_query_params
 from bank.egress.vendor_auth import sanitize_vendor_a2a_request
-from bank.records.store import AuditEventCreate, EventActor, RecordsStore
 
 REVOKED_CACHE_TTL_SECONDS = 2.0
 
 
 def create_egress_app(
     *,
-    control_plane_store: ControlPlaneStore | None = None,
     control_plane_url: str | None = None,
-    control_plane_client: httpx.AsyncClient | None = None,
-    records_store: RecordsStore | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
-    records_client: httpx.AsyncClient | None = None,
-    vendor_clients: dict[str, httpx.AsyncClient] | None = None,
-    vendor_urls: dict[str, str] | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
+    core_url: str | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
+    vendor_clients: Mapping[str, httpx.AsyncClient] | None = None,
+    vendor_urls: Mapping[str, str] | None = None,
     usps_client: httpx.AsyncClient | None = None,
     config_path: Path | None = None,
     secrets_dir: Path | None = None,
 ) -> FastAPI:
     """Create the Egress Guard FastAPI application (`:8030`)."""
     engine = EgressRuleEngine(config_path=config_path, secrets_dir=secrets_dir)
-    cp_url: str = (
-        control_plane_url or os.getenv("FS_CONTROL_PLANE_URL") or "http://localhost:8000"
+    policy_engine = PolicyEngine()
+    cp_typed = ControlPlaneClient.coerce(
+        control_plane_client,
+        base_url=control_plane_url,
+        caller_service="egress",
+        secrets_dir=secrets_dir,
     )
-    rec_url: str = records_url or os.getenv("FS_RECORDS_URL") or "http://localhost:8010"
-    v_clients = dict(vendor_clients or {})
+    rec_typed = RecordsClient.coerce(
+        records_client,
+        base_url=records_url,
+        caller_service="egress",
+        secrets_dir=secrets_dir,
+    )
+    has_core = bool(
+        core_client is not None or core_url or os.getenv("FS_CORE_URL")
+    )
+    core_typed: CoreClient | None = (
+        CoreClient.coerce(
+            core_client,
+            base_url=core_url,
+            caller_agent="egress",
+            secrets_dir=secrets_dir,
+        )
+        if has_core
+        else None
+    )
+    vendor_a2a = A2AClient(named_clients=vendor_clients, timeout=15.0)
     v_urls = dict(
         vendor_urls
         or {
@@ -57,7 +88,7 @@ def create_egress_app(
         }
     )
 
-    revoked_cache: dict[str, Any] = {"expires_at": 0.0, "keys": set()}
+    revoked_cache: dict[str, Any] = {"expires_at": 0.0, "hashes": set()}
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -67,6 +98,11 @@ def create_egress_app(
             need_egress_keys=True,
         )
         yield
+        await vendor_a2a.aclose()
+        await cp_typed.aclose()
+        await rec_typed.aclose()
+        if core_typed is not None:
+            await core_typed.aclose()
 
     app = FastAPI(
         title="Springfield Savings — Egress Guard",
@@ -74,47 +110,95 @@ def create_egress_app(
         lifespan=lifespan,
     )
 
-    async def _get_revoked_keys() -> set[str]:
+    async def _get_revoked_key_hashes() -> set[str]:
         now = time.monotonic()
         if now < float(revoked_cache["expires_at"]):
-            return set(revoked_cache["keys"])
-        if control_plane_store is not None:
-            rows = await control_plane_store.backend.select_rows("revoked_keys")
-            keys = {str(r["key_value"]) for r in rows}
-        elif control_plane_client is not None:
-            resp = await control_plane_client.get("/catalog/revoked-keys")
-            keys = set(resp.json().get("revoked_keys") or []) if resp.status_code == 200 else set()
-        else:
-            async with httpx.AsyncClient(base_url=cp_url, timeout=5.0) as client:
-                resp = await client.get("/catalog/revoked-keys")
-                keys = (
-                    set(resp.json().get("revoked_keys") or [])
-                    if resp.status_code == 200
-                    else set()
-                )
-        revoked_cache["keys"] = keys
+            return set(revoked_cache["hashes"])
+        try:
+            hashes = await cp_typed.get_revoked_key_hashes(caller_service="egress")
+        except ServiceClientError as exc:
+            raise EgressViolationError(
+                "revocation_check_failed",
+                f"Unable to verify key revocation status: {exc}",
+                status_code=503,
+            ) from exc
+        revoked_cache["hashes"] = hashes
         revoked_cache["expires_at"] = now + REVOKED_CACHE_TTL_SECONDS
-        return keys
+        return hashes
 
     async def _get_catalog_entry(agent_name: str) -> dict[str, Any] | None:
-        if control_plane_store is not None:
-            return await control_plane_store.backend.select_one(
-                "catalog", where={"name": agent_name}
-            )
-        if control_plane_client is not None:
-            resp = await control_plane_client.get("/catalog")
-            if resp.status_code == 200:
-                for row in resp.json().get("agents") or []:
-                    if row.get("name") == agent_name:
-                        return dict(row)
-            return None
-        async with httpx.AsyncClient(base_url=cp_url, timeout=5.0) as client:
-            resp = await client.get("/catalog")
-            if resp.status_code == 200:
-                for row in resp.json().get("agents") or []:
-                    if row.get("name") == agent_name:
-                        return dict(row)
+        try:
+            entries = await cp_typed.list_catalog(caller_service="egress")
+        except ServiceClientError as exc:
+            raise EgressViolationError(
+                "catalog_check_failed",
+                f"Unable to verify catalog status for {agent_name!r}: {exc}",
+                status_code=503,
+            ) from exc
+        for entry in entries:
+            if entry.name == agent_name:
+                return entry.model_dump(mode="json")
         return None
+
+    async def _verify_customer_card_ownership(
+        *,
+        card_token: str,
+        identity_token: str | None,
+        source_agent: str,
+        destination: str,
+        request_id: str,
+    ) -> None:
+        if not identity_token or not identity_token.strip():
+            raise EgressViolationError(
+                "missing_customer_identity",
+                "Customer identity token required to verify card ownership at egress",
+                source_agent=source_agent,
+                destination=destination,
+            )
+        try:
+            claims = verify_identity_token(identity_token, expected_role="customer")
+        except IdentityTokenError as exc:
+            raise EgressViolationError(
+                "invalid_customer_identity",
+                f"Invalid customer identity token on vendor call: {exc}",
+                source_agent=source_agent,
+                destination=destination,
+            ) from exc
+
+        if core_typed is None:
+            raise EgressViolationError(
+                "card_ownership_check_failed",
+                "Core client not configured on egress; refusing card_token call fail-closed",
+                source_agent=source_agent,
+                destination=destination,
+            )
+        try:
+            handles = await core_typed.get_customer_handles(
+                claims.sub,
+                identity_token=identity_token,
+                request_id=request_id,
+                agent_name="egress",
+            )
+        except ServiceClientError as exc:
+            raise EgressViolationError(
+                "card_ownership_check_failed",
+                f"Unable to verify card ownership against Core: {exc}",
+                source_agent=source_agent,
+                destination=destination,
+            ) from exc
+
+        owned_tokens = {
+            str(card_info.get("card_id") or "")
+            for card_info in handles.cards_by_handle.values()
+            if card_info.get("card_id")
+        }
+        if not card_token or card_token not in owned_tokens:
+            raise EgressViolationError(
+                "unowned_card_token",
+                f"Card token is not one of authenticated customer {claims.sub!r}'s own cards",
+                source_agent=source_agent,
+                destination=destination,
+            )
 
     async def _record_blocked_attempt(
         *,
@@ -122,30 +206,24 @@ def create_egress_app(
         conversation_id: str,
         exc: EgressViolationError,
     ) -> None:
-        payload = AuditEventCreate(
-            request_id=request_id,
-            conversation_id=conversation_id,
-            type="blocked_attempt",
-            actor=EventActor(kind="service", id="egress"),
-            data={
-                "code": exc.code,
-                "message": exc.message,
-                "source_agent": exc.source_agent,
-                "destination": exc.destination,
-                "over_shared_fields": exc.over_shared_fields,
-            },
-        )
-        if records_store is not None:
-            await records_store.append_event(payload)
-            return
-        svc_key = load_service_keys(secrets_dir)["egress"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        body = payload.model_dump(mode="json")
-        if records_client is not None:
-            await records_client.post("/events", json=body, headers=headers)
-        else:
-            async with httpx.AsyncClient(base_url=rec_url, timeout=5.0) as client:
-                await client.post("/events", json=body, headers=headers)
+        try:
+            await rec_typed.append_event(
+                AuditEventCreate(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    type="blocked_attempt",
+                    data={
+                        "code": exc.code,
+                        "message": exc.message,
+                        "source_agent": exc.source_agent,
+                        "destination": exc.destination,
+                        "over_shared_fields": exc.over_shared_fields,
+                    },
+                ),
+                caller_service="egress",
+            )
+        except ServiceClientError:
+            pass
 
     async def _record_outside_call(
         *,
@@ -157,25 +235,18 @@ def create_egress_app(
         field_names: list[str],
         status_code: int,
     ) -> None:
-        payload = {
-            "request_id": request_id,
-            "conversation_id": conversation_id,
-            "source_agent": source_agent,
-            "destination": destination,
-            "vendor_call_id": vendor_call_id,
-            "field_names": field_names,
-            "status_code": status_code,
-        }
-        if records_store is not None:
-            await records_store.log_outside_call(payload)
-            return
-        svc_key = load_service_keys(secrets_dir)["egress"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        if records_client is not None:
-            await records_client.post("/outside-calls", json=payload, headers=headers)
-        else:
-            async with httpx.AsyncClient(base_url=rec_url, timeout=5.0) as client:
-                await client.post("/outside-calls", json=payload, headers=headers)
+        await rec_typed.log_outside_call(
+            OutsideCallWrite(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                source_agent=source_agent,
+                destination=destination,
+                vendor_call_id=vendor_call_id,
+                field_names=field_names,
+                status_code=status_code,
+            ),
+            caller_service="egress",
+        )
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -186,6 +257,7 @@ def create_egress_app(
         agent: str,
         request: Request,
         egress_key: str | None = Header(default=None, alias=HEADER_EGRESS_KEY),
+        identity_hdr: str | None = Header(default=None, alias=HEADER_IDENTITY),
         req_id_hdr: str | None = Header(default=None, alias=HEADER_REQUEST_ID),
         conv_id_hdr: str | None = Header(default=None, alias=HEADER_CONVERSATION_ID),
     ) -> JSONResponse:
@@ -194,8 +266,10 @@ def create_egress_app(
         fallback_req_id = req_id_hdr or "req_egress"
         fallback_conv_id = conv_id_hdr or "conv_egress"
         try:
-            revoked = await _get_revoked_keys()
-            source_agent = engine.resolve_source_agent(egress_key, revoked_keys=revoked)
+            revoked_hashes = await _get_revoked_key_hashes()
+            source_agent = engine.resolve_source_agent(
+                egress_key, revoked_key_hashes=revoked_hashes
+            )
             engine.check_destination_allowed(source_agent, destination)
             catalog_entry = await _get_catalog_entry(agent)
             (
@@ -205,16 +279,86 @@ def create_egress_app(
                 field_names,
                 req_id,
                 conv_id,
+                filtered_values,
+                meta_identity_token,
+                mode,
+                skill,
+                meta_approval_token,
             ) = sanitize_vendor_a2a_request(
                 rpc_body,
                 source_agent=source_agent,
                 vendor_name=agent,
                 catalog_entry=catalog_entry,
-                revoked_keys=revoked,
+                revoked_key_hashes=revoked_hashes,
                 secrets_dir=secrets_dir,
             )
             effective_req_id = req_id_hdr or req_id
             effective_conv_id = conv_id_hdr or conv_id
+            effective_identity = identity_hdr or meta_identity_token
+
+            if mode == "execute":
+                policy_spec = policy_engine.actions.get(skill)
+                if policy_spec is None:
+                    raise EgressViolationError(
+                        "missing_policy_entry",
+                        f"Vendor skill {skill!r} has no policy entry in policy.yaml",
+                        source_agent=source_agent,
+                        destination=destination,
+                    )
+                if policy_spec.get("steps"):
+                    if not effective_identity or not effective_identity.strip():
+                        raise EgressViolationError(
+                            "missing_customer_identity",
+                            f"Customer identity token required to execute {skill!r}",
+                            source_agent=source_agent,
+                            destination=destination,
+                        )
+                    try:
+                        exec_id_claims = verify_identity_token(
+                            effective_identity, expected_role="customer"
+                        )
+                    except IdentityTokenError as exc:
+                        raise EgressViolationError(
+                            "invalid_customer_identity",
+                            f"Invalid customer identity token on {skill!r}: {exc}",
+                            source_agent=source_agent,
+                            destination=destination,
+                        ) from exc
+                    if not meta_approval_token:
+                        raise EgressViolationError(
+                            "missing_approval_token",
+                            f"Signed approval token required to execute vendor skill {skill!r}",
+                            source_agent=source_agent,
+                            destination=destination,
+                        )
+                    try:
+                        verify_approval_token(
+                            meta_approval_token,
+                            expected_aud=agent,
+                            expected_sub=exec_id_claims.sub,
+                            expected_act=skill,
+                            expected_values=filtered_values,
+                            public_key_pem=load_public_key_pem(
+                                "control_plane_approval", secrets_dir
+                            ),
+                        )
+                    except ApprovalTokenError as exc:
+                        raise EgressViolationError(
+                            "invalid_approval_token",
+                            f"Invalid approval token for vendor skill {skill!r}: {exc}",
+                            source_agent=source_agent,
+                            destination=destination,
+                        ) from exc
+
+            if "card_token" in filtered_values:
+                raw_card_tok = str(filtered_values.get("card_token") or "").strip()
+                await _verify_customer_card_ownership(
+                    card_token=raw_card_tok,
+                    identity_token=effective_identity,
+                    source_agent=source_agent,
+                    destination=destination,
+                    request_id=effective_req_id,
+                )
         except EgressViolationError as exc:
             await _record_blocked_attempt(
                 request_id=fallback_req_id,
@@ -222,7 +366,7 @@ def create_egress_app(
                 exc=exc,
             )
             return JSONResponse(
-                status_code=403,
+                status_code=exc.status_code,
                 content={
                     "code": exc.code,
                     "message": exc.message,
@@ -231,23 +375,26 @@ def create_egress_app(
                 },
             )
 
-        target_client = v_clients.get(agent)
-        target_url = v_urls.get(agent) or str(
-            (catalog_entry or {}).get("card", {}).get("url") or "http://localhost:8401"
-        )
-        if target_client is not None:
-            resp = await target_client.post(
-                "/",
-                json=sanitized_body,
+        # Vendor URL comes exclusively from trusted config (`v_urls`), never untrusted card URL
+        target_url = v_urls.get(agent)
+        if not target_url:
+            return JSONResponse(
+                status_code=403,
+                content={"code": "unconfigured_vendor_url", "message": "Vendor URL not configured"},
+            )
+
+        try:
+            env = await vendor_a2a.send_rpc(
+                target_name=agent,
+                target_url=target_url,
+                rpc_body=sanitized_body,
                 headers=outbound_headers,
             )
-        else:
-            async with httpx.AsyncClient(base_url=target_url, timeout=15.0) as client:
-                resp = await client.post(
-                    "/",
-                    json=sanitized_body,
-                    headers=outbound_headers,
-                )
+            resp_code = 200
+            resp_json = env.model_dump(mode="json", exclude_none=True)
+        except ServiceClientError as exc:
+            resp_code = exc.status_code or 502
+            resp_json = exc.body or {"error": {"code": exc.code, "message": exc.message}}
 
         await _record_outside_call(
             request_id=effective_req_id,
@@ -256,11 +403,11 @@ def create_egress_app(
             destination=destination,
             vendor_call_id=vendor_call_id,
             field_names=field_names,
-            status_code=resp.status_code,
+            status_code=resp_code,
         )
         return JSONResponse(
-            status_code=resp.status_code,
-            content=resp.json(),
+            status_code=resp_code,
+            content=resp_json,
             headers={"x-vendor-call-id": vendor_call_id},
         )
 
@@ -274,8 +421,10 @@ def create_egress_app(
         effective_req_id = req_id_hdr or "req_usps"
         effective_conv_id = conv_id_hdr or "conv_usps"
         try:
-            revoked = await _get_revoked_keys()
-            source_agent = engine.resolve_source_agent(egress_key, revoked_keys=revoked)
+            revoked_hashes = await _get_revoked_key_hashes()
+            source_agent = engine.resolve_source_agent(
+                egress_key, revoked_key_hashes=revoked_hashes
+            )
             engine.check_destination_allowed(source_agent, "usps:address")
             clean_query, field_names = validate_usps_query_params(
                 dict(request.query_params),
@@ -288,7 +437,7 @@ def create_egress_app(
                 exc=exc,
             )
             return JSONResponse(
-                status_code=403,
+                status_code=exc.status_code,
                 content={
                     "code": exc.code,
                     "message": exc.message,

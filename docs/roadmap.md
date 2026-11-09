@@ -1,6 +1,6 @@
 # Build Plan & Pass Tracker
 
-Execution tracker for the Springfield Savings governed servicing rebuild. See [Story](../design/story.md) for the narrative specification, [Build Plan](../design/build-plan.md) for contracts and architecture, and [DECISIONS.md](../DECISIONS.md) for architectural decision records (`ADR-001` through `ADR-011`).
+Execution tracker for the Springfield Savings governed servicing rebuild. See [Story](../design/story.md) for the narrative specification, [Build Plan](../design/build-plan.md) for contracts and architecture, and [DECISIONS.md](../DECISIONS.md) for architectural decision records (`ADR-001` through `ADR-012`).
 
 ## Pass Overview
 
@@ -13,6 +13,9 @@ Execution tracker for the Springfield Savings governed servicing rebuild. See [S
 | **Pass B (Steps 9–10)** | Next.js BFF signing Ed25519 identity tokens (`jose` + `bcryptjs`), approval card, OTP code entry, phone/mail panels, Priya's call-back gate (`ui/`), `docker-compose.yaml` networks v1, `scripts/run_all.sh` switched to the new stack, and legacy `agents/` removed | **Complete** |
 | **Pass C** | Outbound guard (`bank/egress`), Use Case 1 (TypeScript vendor Card Freeze over egress guard), Use Case 2 (multi-turn Open Savings Account with sanctions & disclosure), and catalog governance UI (`/staff/catalog` + Trust Scene B) | **Complete** |
 | **Pass D** | Trust scenes (`Trust A`, `Trust D`, fraud/sanctions stops), `scripts/auditor_check.py` + daily anchors + `/staff/auditor` scorecard, Cloud Build compose E2E job, consolidated five-doc suite + `test_doc_contract.py`, `CRITICAL.md` & `DECISIONS.md` (`ADR-007`, `ADR-011`), and scripted Playwright screenshots + `demo.gif` | **Complete** |
+| **Pass E1** | Make the controls real on the deployed HTTP path: one typed HTTP transport (`bank/common/clients/`), ASGI HTTP test wiring, fail-closed policy/catalog/auth/OTP/core/egress/revocation/sanctions controls, an auditor that verifies all tables and fails on missing sources or unapproved receipts, customer ID pseudonymization, and demo/dead-code removal (`ADR-012`) | **Complete** |
+| **Pass E2** | Make the model gateway path and Docker/Cloud Build real: real LiteLLM proxy locally and in Compose, live vs. scripted model switching on Orchestrator and Address Change, stamped actual runtime model/versions, in-network `tools` container, and green Cloud Build E2E | **Planned** |
+| **Pass F** | Polish story, customer language, docs, and visuals: story-first `README.md`, plain customer wording without internal IDs or raw field names, expanded `test_doc_contract.py` verified against code, recaptured Playwright screenshots, and a `60–90 s` `demo.gif` | **Planned** |
 
 ---
 
@@ -46,7 +49,7 @@ Execution tracker for the Springfield Savings governed servicing rebuild. See [S
 
 - [x] Build `bank/egress` (`:8030`, outbound allowlist guard, PII field-scope enforcement, `vcall_<ulid>` correlation, and USPS proxy).
 - [x] Build `vendor/card_services` (`:8401`, TypeScript + `@a2a-js/sdk`, signed Agent Cards v1.0 `freeze_card` and v2.0 `replace_card`, `/reconciliation`, `vitest` suite, and Python↔TS contract test `tests/contracts/test_card_vendor_contract.py`).
-- [x] Rebuild `specialists/open_account` (`:8203`, LangGraph `StateGraph`: eligibility → sanctions check → disclosure → verify token → fund → open → receipt, `InMemorySaver` checkpoint recovery with `graph.invoke(None, config)` and `(jti, step)` idempotency, `$25,000` staff-review threshold).
+- [x] Rebuild `specialists/open_account` (`:8203`, LangGraph `StateGraph`: eligibility → sanctions check → disclosure → verify token → fund → open → receipt, `InMemorySaver` checkpoint recovery with `await graph.ainvoke(None, config)` and `(jti, step)` idempotency, `$25,000` staff-review threshold).
 - [x] Wire `/staff/catalog` governance UI and verify `test_uc1_card_freeze.py`, `test_uc2_open_savings.py`, and `test_scene_b_vendor_v2.py` across `memory` and `sqlite`.
 
 ### Pass D — Trust Scenes, Auditor Check, Docs & Screenshots (`Complete`)
@@ -59,3 +62,23 @@ Execution tracker for the Springfield Savings governed servicing rebuild. See [S
 - [x] **Step 3 — Offline Demo & Cloud Build Compose E2E (`scripts/demo.sh`, `scripts/compose_e2e_check.py`, `cloudbuild.yaml`)**: Real LiteLLM proxy (`CustomLLM` scripted provider + `RecordsLoggerCallback`), real TypeScript `card-vendor`, real `internal: true` Docker networks, container-level network-bypass refusal test, daily anchor, and `auditor_check.py`.
 - [x] **Steps 4–5 — Consolidated Five-Doc Suite, Governance Spine & Doc Contract (`tests/docs/test_doc_contract.py`)**: Rewrote `README.md`, `docs/governance.md` (documenting the demo shared-secret trade-off vs. workload identity / mTLS), `docs/architecture.md`, `docs/demo-guide.md`, `docs/adding-agents.md`, `CRITICAL.md` (`<= 5 KB`), and `DECISIONS.md` (`ADR-001`–`ADR-011`); deleted superseded `docs/spec.md`, `docs/enrichment.md`, and `docs/concepts.md`.
 - [x] **Steps 6–7 — Scripted Screenshots, GIF & Final README (`scripts/capture_screenshots.py`)**: Regenerated `docs/images/01-sign-in.png`..`09-request-audit-timeline.png` (`1280x800`) and `docs/images/demo.gif` from the live offline stack via Playwright and updated `tests/test_repo_hygiene.py`.
+
+### Pass E1 — Make the Controls Real on the Deployed Path (`Complete`)
+
+- [x] **Step 1 — One Transport (`bank/common/clients/`, `ADR-012`)**: Route all cross-service traffic exclusively through shared pooled `httpx.AsyncClient` wrappers (`ControlPlaneClient`, `RecordsClient`, `CoreClient`, `EgressClient`, `A2AClient`) raising on non-2xx with Pydantic boundary models; delete all direct `*_store` and ad-hoc URL branches across callers; run scenarios over `httpx.ASGITransport` on `memory` and `sqlite`.
+- [x] **Step 2 — Fail Closed**:
+  - Policy stops on non-2xx or unmapped actions; catalog refuses skills absent from `config/policy.yaml`; add `replace_card` (`consent` + `otp`).
+  - Authenticate every Control Plane route; enforce caller ownership on OTP verify; remove `fixed_code` / `demo_code` (inject test code generator); store OTP as HMAC with atomic `transaction()` attempt counter; hide OTP codes and approval tokens from staff; enforce per-role allowlists on the Channel proxy.
+  - Core hashes executed route parameters (no caller `approved_values` / `expected_action` / `already_funded`), enforces `allowed_steps` from the approval token, and adds `StorageBackend.transaction()` + unique `(jti, step)` preserving `close_account` compensation.
+  - Form path dispatches only to `approved`, unsuspended catalog entries and re-checks status before `execute`; policy facts (`balance`, `address_changed_days`) come from Core and stop when missing; revocation fails closed and publishes key hashes only; Egress verifies customer card-token ownership and builds outbound bodies from scratch; sanctions screens Core's name on file, stops on missing files, and shows a neutral customer message; CLI tools (`register_agents`, `auditor_check`) use dedicated service/agent credentials rather than `web_identity.ed25519`.
+- [x] **Step 3 — An Auditor That Can Fail**: Share one typed event model across writers and `auditor.py`; match every Core receipt's `approval_jti` to a `token_issued` event; fail when Core, catalog, or vendor sources are missing; bind `actor` and server `at` in Records and sign all six tables; verify signatures and anchors directly in `scripts/auditor_check.py` (failing on zero anchors once events exceed 24 hours, with server-time-only retention purge); pseudonymize customer IDs using `secrets/customer_hmac.key` (`0600`, no default key) and restrict raw prompts on `/audit-export` to `risk` and `auditor`.
+- [x] **Step 4 — Remove Demo Hacks & Dead Code**: Remove `freeze_card` exception swallowing, hardcoded fallback plans, `"rate"` keyword routing, and customer-supplied `simulate_close_failure`; delete dead helpers and duplicate staff-decision routes across Python and `vendor/card_services`.
+
+### Pass E2 — Make the Model Door and Docker Real (`Planned`)
+
+- [ ] Run both Orchestrator and Address Change through `model-gateway` (`LiteLlm` -> real LiteLLM proxy locally and in Docker Compose) with accurate runtime version stamping.
+- [ ] Add an in-network `tools` container for Compose scripts/checks, align `Dockerfile` / `uv.lock` / `cloudbuild.yaml` (`$$` escaping, locked dependencies), and pass Cloud Build E2E end-to-end.
+
+### Pass F — Story-First Docs, Customer Language & Visual Polish (`Planned`)
+
+- [ ] Rewrite `README.md` to lead with the Springfield Savings story, replace leaked internal IDs/tokens/field names in customer templates and UI screens with plain banking wording, expand `tests/docs/test_doc_contract.py` against live code/config, and recapture `docs/images/*.png` and `docs/images/demo.gif`.

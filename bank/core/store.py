@@ -1,22 +1,39 @@
-"""SQLAlchemy 2.0 Core schema and `CoreStore` over `StorageBackend` (Build Plan §3.3)."""
+"""SQLAlchemy 2.0 Core schema and `CoreStore` over `StorageBackend` (Build Plan §3.3, Pass E1)."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    UniqueConstraint,
+)
 
-from bank.common.ids import HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys, require_service_keys_present
+from bank.common.clients import (
+    ControlPlaneClient,
+    RecordsClient,
+    ServiceClientError,
+)
+from bank.common.events import AuditEventCreate, NoticeWrite
+from bank.common.keys import (
+    hash_key_material,
+    require_service_keys_present,
+)
 from bank.common.store import InMemoryBackend, StorageBackend
-from bank.control_plane.store import ControlPlaneStore
-from bank.records.store import AuditEventCreate, EventActor, RecordsStore
 
 CORE_METADATA = MetaData()
+REVOKED_CACHE_TTL_SECONDS = 2.0
 
 CUSTOMERS_TABLE = Table(
     "customers",
@@ -99,6 +116,7 @@ IDEMPOTENCY_STEPS_TABLE = Table(
     Column("values_hash", String(64), nullable=False),
     Column("receipt", JSON, nullable=False),
     Column("created_at", String(64), nullable=False),
+    UniqueConstraint("jti", "step", name="uq_idempotency_jti_step"),
 )
 
 
@@ -106,30 +124,79 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+class RevocationLookupError(RuntimeError):
+    """Raised when the Control Plane revocation endpoint is missing or returns non-2xx."""
+
+
 class CoreStore:
-    """Persistence and audit/revocation bridge for simulated Core Banking (`:8020`)."""
+    """Persistence and typed HTTP client bridge for simulated Core Banking (`:8020`)."""
 
     def __init__(
         self,
         backend: StorageBackend | None = None,
         *,
         customers_path: Path | None = None,
-        records_store: RecordsStore | None = None,
         records_url: str | None = None,
-        records_client: httpx.AsyncClient | None = None,
-        control_plane_store: ControlPlaneStore | None = None,
+        records_client: RecordsClient | httpx.AsyncClient | None = None,
         control_plane_url: str | None = None,
-        control_plane_client: httpx.AsyncClient | None = None,
+        control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
+        revoked_cache_ttl: float = REVOKED_CACHE_TTL_SECONDS,
     ) -> None:
         self.backend: StorageBackend = backend or InMemoryBackend(CORE_METADATA)
         self.customers_path = customers_path
-        self.records_store = records_store
-        self.records_url = records_url
-        self.records_client = records_client
-        self.control_plane_store = control_plane_store
-        self.control_plane_url = control_plane_url
-        self.control_plane_client = control_plane_client
+        self._revoked_cache_ttl = revoked_cache_ttl
+        self._revoked_hashes: set[str] = set()
+        self._revoked_expires_at: float = 0.0
+
+        has_records = bool(records_client is not None or records_url)
+        self._records_client: RecordsClient | None = (
+            RecordsClient.coerce(
+                records_client,
+                base_url=records_url,
+                caller_service="core",
+            )
+            if has_records
+            else None
+        )
+
+        has_cp = bool(control_plane_client is not None or control_plane_url)
+        self._control_plane_client: ControlPlaneClient | None = (
+            ControlPlaneClient.coerce(
+                control_plane_client,
+                base_url=control_plane_url,
+                caller_service="core",
+            )
+            if has_cp
+            else None
+        )
         self._seeded = False
+
+    @property
+    def records_client(self) -> RecordsClient | None:
+        return self._records_client
+
+    @records_client.setter
+    def records_client(self, value: RecordsClient | httpx.AsyncClient | None) -> None:
+        self._records_client = (
+            RecordsClient.coerce(value, caller_service="core")
+            if value is not None
+            else None
+        )
+
+    @property
+    def control_plane_client(self) -> ControlPlaneClient | None:
+        return self._control_plane_client
+
+    @control_plane_client.setter
+    def control_plane_client(
+        self, value: ControlPlaneClient | httpx.AsyncClient | None
+    ) -> None:
+        self._revoked_expires_at = 0.0
+        self._control_plane_client = (
+            ControlPlaneClient.coerce(value, caller_service="core")
+            if value is not None
+            else None
+        )
 
     async def initialize(self, *, seed: bool = True) -> None:
         require_service_keys_present(
@@ -145,67 +212,62 @@ class CoreStore:
             self._seeded = True
 
     async def close(self) -> None:
+        if self._records_client is not None:
+            await self._records_client.aclose()
+        if self._control_plane_client is not None:
+            await self._control_plane_client.aclose()
         await self.backend.close()
 
-    async def is_key_revoked(self, key_value: str) -> bool:
-        """Check whether `key_value` has been revoked by the Control Plane."""
-        if self.control_plane_store is not None:
-            row = await self.control_plane_store.backend.select_one(
-                "revoked_keys",
-                where={"key_value": key_value},
-            )
-            return row is not None
-        if self.control_plane_client is not None:
-            resp = await self.control_plane_client.get("/catalog/revoked-keys")
-            if resp.status_code == 200:
-                return key_value in set(resp.json().get("revoked_keys") or [])
-        if self.control_plane_url:
-            async with httpx.AsyncClient(base_url=self.control_plane_url, timeout=5.0) as client:
-                resp = await client.get("/catalog/revoked-keys")
-                if resp.status_code == 200:
-                    return key_value in set(resp.json().get("revoked_keys") or [])
-        return False
+    async def is_key_revoked(self, raw_key: str) -> bool:
+        """Check whether `raw_key` (matched by SHA-256 hash) is revoked; fail closed on errors."""
+        if self._control_plane_client is None:
+            msg = "Control plane client not configured for revocation check"
+            raise RevocationLookupError(msg)
+
+        now = time.monotonic()
+        if now >= self._revoked_expires_at:
+            try:
+                self._revoked_hashes = await self._control_plane_client.get_revoked_key_hashes(
+                    caller_service="core"
+                )
+            except ServiceClientError as exc:
+                raise RevocationLookupError(str(exc)) from exc
+            self._revoked_expires_at = now + self._revoked_cache_ttl
+
+        return hash_key_material(raw_key) in self._revoked_hashes
 
     async def record_event(
         self,
         *,
         request_id: str,
         event_type: str,
-        actor_kind: str,
-        actor_id: str,
+        actor_kind: str = "service",
+        actor_id: str = "core",
         data: Mapping[str, Any],
         conversation_id: str = "conv_system",
+        identity_token: str | None = None,
     ) -> None:
-        """Write a `receipt` or `blocked_attempt` event to `RecordsStore` or `records_url`."""
+        """Write a `receipt` or `blocked_attempt` event via `RecordsClient`."""
+        del actor_kind, actor_id
+        if self._records_client is None:
+            return
         payload = AuditEventCreate(
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
-            actor=EventActor(kind=actor_kind, id=actor_id),  # type: ignore[arg-type]
             data=dict(data),
         )
-        if self.records_store is not None:
-            await self.records_store.append_event(payload)
-            return
-        svc_key = load_service_keys()["core"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        body = payload.model_dump(mode="json")
-        if self.records_client is not None:
-            await self.records_client.post("/events", json=body, headers=headers)
-        elif self.records_url:
-            async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
-                await client.post("/events", json=body, headers=headers)
+        await self._records_client.append_event(
+            payload,
+            caller_service="core",
+            identity_token=identity_token,
+        )
 
     async def send_notice(self, notice_payload: Mapping[str, Any]) -> None:
-        """Emit a customer notice to `RecordsStore`, `records_client`, or `records_url`."""
-        body = dict(notice_payload)
-        if self.records_store is not None:
-            await self.records_store.add_notice(body)
+        """Emit a customer notice via `RecordsClient`."""
+        if self._records_client is None:
             return
-        svc_key = load_service_keys()["core"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        if self.records_client is not None:
-            await self.records_client.post("/notices", json=body, headers=headers)
-        elif self.records_url:
-            async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
-                await client.post("/notices", json=body, headers=headers)
+        await self._records_client.add_notice(
+            NoticeWrite.model_validate(dict(notice_payload)),
+            caller_service="core",
+        )

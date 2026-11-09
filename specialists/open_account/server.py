@@ -1,4 +1,4 @@
-"""A2A v1.0 Starlette server for the LangGraph Open Account specialist (`:8203`, §3.8)."""
+"""A2A v1.0 Starlette server for the LangGraph Open Account specialist (`:8203`, Pass E1)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.clients import CoreClient, RecordsClient
 from bank.common.servicing import (
     ServiceResult,
     ServicingPayload,
@@ -85,9 +86,9 @@ AGENT_CARD: AgentCard = build_open_account_card()
 
 def create_open_account_app(
     *,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
-    records_client: httpx.AsyncClient | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
     agent_url: str | None = None,
     sanctions_path: Path | None = None,

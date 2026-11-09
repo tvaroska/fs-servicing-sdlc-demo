@@ -5,24 +5,38 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
-from bank.common.canonical import sha256_canonical
+from bank.common.canonical import (
+    hmac_customer_id,
+    pseudonymize_audit_data,
+    sha256_canonical,
+)
+from bank.common.events import (
+    VALID_EVENT_TYPES,
+    AuditEventCreate,
+    EventActor,
+)
 from bank.common.keys import REPO_ROOT, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.records.anchor import append_anchor, verify_anchors_against_events
 from bank.records.chain import (
     GENESIS_HASH,
+    TABLE_SIGNED_FIELDS,
     compute_event_hash,
+    compute_notice_body_hash,
+    compute_prompt_hash,
+    compute_table_row_hash,
     sign_event_hash,
     verify_event_chain,
+    verify_signed_table_rows,
 )
 
 RECORDS_METADATA = MetaData()
@@ -60,6 +74,9 @@ MODEL_CALLS_TABLE = Table(
     Column("tool_calls", JSON, nullable=False),
     Column("status", String(32), nullable=False),
     Column("purged", Boolean, nullable=False, default=False),
+    Column("prompt_hash", String(64), nullable=False),
+    Column("row_hash", String(64), nullable=False),
+    Column("sig", Text, nullable=False),
 )
 
 OUTSIDE_CALLS_TABLE = Table(
@@ -75,6 +92,8 @@ OUTSIDE_CALLS_TABLE = Table(
     Column("vendor_call_id", String(64), nullable=False),
     Column("field_names", JSON, nullable=False),
     Column("status_code", Integer, nullable=False),
+    Column("row_hash", String(64), nullable=False),
+    Column("sig", Text, nullable=False),
 )
 
 AGENT_OUTBOUND_TABLE = Table(
@@ -90,6 +109,8 @@ AGENT_OUTBOUND_TABLE = Table(
     Column("mode", String(32), nullable=False),
     Column("skill", String(64), nullable=False),
     Column("status", String(32), nullable=False),
+    Column("row_hash", String(64), nullable=False),
+    Column("sig", Text, nullable=False),
 )
 
 AGENT_INBOUND_TABLE = Table(
@@ -104,6 +125,8 @@ AGENT_INBOUND_TABLE = Table(
     Column("mode", String(32), nullable=False),
     Column("skill", String(64), nullable=False),
     Column("status", String(32), nullable=False),
+    Column("row_hash", String(64), nullable=False),
+    Column("sig", Text, nullable=False),
 )
 
 NOTICES_TABLE = Table(
@@ -118,35 +141,9 @@ NOTICES_TABLE = Table(
     Column("destination", String(256), nullable=False),
     Column("subject", String(256), nullable=False),
     Column("body", Text, nullable=False),
-)
-
-VALID_EVENT_TYPES: frozenset[str] = frozenset(
-    {
-        "request_started",
-        "plan_made",
-        "policy_decided",
-        "approval_requested",
-        "consent_given",
-        "otp_sent",
-        "otp_failed",
-        "otp_locked",
-        "staff_callback_logged",
-        "staff_decision",
-        "token_issued",
-        "agent_called",
-        "agent_result",
-        "receipt",
-        "notice_sent",
-        "handoff_opened",
-        "fraud_case_opened",
-        "blocked_attempt",
-        "catalog_registered",
-        "catalog_reviewed",
-        "catalog_sent_back",
-        "catalog_second_approval",
-        "catalog_suspended",
-        "anchor_written",
-    }
+    Column("body_hash", String(64), nullable=False),
+    Column("row_hash", String(64), nullable=False),
+    Column("sig", Text, nullable=False),
 )
 
 OPS_VISIBLE_EVENT_TYPES: frozenset[str] = frozenset(
@@ -165,29 +162,7 @@ FORBIDDEN_FREE_TEXT_KEYS: frozenset[str] = frozenset(
     {"free_text", "customer_text", "user_message", "raw_prompt", "chat_message"}
 )
 
-
-class EventActor(BaseModel):
-    """Actor descriptor on an audit trail event."""
-
-    kind: Literal["service", "customer", "staff"]
-    id: str
-
-
-class AuditEventCreate(BaseModel):
-    """Inbound payload for `POST /events`."""
-
-    request_id: str
-    conversation_id: str = "conv_system"
-    trace_id: str = "00-00000000000000000000000000000000-0000000000000000-00"
-    type: str
-    actor: EventActor
-    data: dict[str, Any] = Field(default_factory=dict)
-    versions: dict[str, Any] = Field(default_factory=dict)
-    at: str | None = None
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+_OTP_DIGITS_RE = re.compile(r"\b\d{6}\b")
 
 
 @functools.lru_cache(maxsize=1)
@@ -203,13 +178,19 @@ def _build_default_versions() -> dict[str, Any]:
     return {
         "policy_hash": _default_policy_hash(),
         "model_alias": os.getenv("FS_MODEL", "fs-default"),
-        "model_upstream": os.getenv("FS_MODEL_UPSTREAM", "vertex_ai/gemini-3.8-flash"),
+        "model_upstream": os.getenv("FS_MODEL_UPSTREAM", "scripted"),
         "agent_cards": {},
         "image_digests": {},
     }
 
 
-DEFAULT_VERSIONS: dict[str, Any] = _build_default_versions()
+def _redact_staff_notice(row: Mapping[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    body = str(item.get("body") or "")
+    subject = str(item.get("subject") or "")
+    if "code" in subject.lower() or "code" in body.lower():
+        item["body"] = _OTP_DIGITS_RE.sub("[REDACTED]", body)
+    return item
 
 
 class RecordsStore:
@@ -222,14 +203,31 @@ class RecordsStore:
         anchor_path: Path | None = None,
         private_key_pem: bytes | None = None,
         public_key_pem: bytes | None = None,
+        customer_hmac_secret: str | None = None,
         version_provider: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.backend: StorageBackend = backend or InMemoryBackend(RECORDS_METADATA)
         self._anchor_path = anchor_path
         self._private_key_pem = private_key_pem
         self._public_key_pem = public_key_pem
+        self._customer_hmac_secret = customer_hmac_secret
         self._version_provider = version_provider
+        self._clock = clock
         self._append_lock = asyncio.Lock()
+
+    def now_utc(self) -> datetime:
+        if self._clock is not None:
+            return self._clock()
+        return datetime.now(UTC)
+
+    def _now_iso(self) -> str:
+        return self.now_utc().astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+    def _pseudonymize_customer(self, customer_id: str) -> str:
+        if not customer_id:
+            return ""
+        return hmac_customer_id(customer_id, secret=self._customer_hmac_secret)
 
     def set_version_provider(
         self, provider: Callable[[], Awaitable[dict[str, Any]]]
@@ -243,14 +241,45 @@ class RecordsStore:
                 private_keys=("records_signing",),
                 public_keys=("records_signing",),
                 need_service_keys=True,
+                need_customer_hmac_key=self._customer_hmac_secret is None,
             )
         await self.backend.initialize()
 
     async def close(self) -> None:
         await self.backend.close()
 
-    async def append_event(self, payload: AuditEventCreate | Mapping[str, Any]) -> dict[str, Any]:
-        """Validate, hash-chain, sign with Ed25519, and insert a new audit event."""
+    async def _insert_signed_row(
+        self,
+        table_name: str,
+        unsigned_values: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        async with self.backend.transaction() as tx:
+            inserted = await tx.insert_row(
+                table_name,
+                {
+                    **unsigned_values,
+                    "row_hash": GENESIS_HASH,
+                    "sig": "pending",
+                },
+            )
+            row_hash = compute_table_row_hash(table_name, inserted)
+            sig = sign_event_hash(row_hash, private_key_pem=self._private_key_pem)
+            await tx.update_rows(
+                table_name,
+                where={"id": inserted["id"]},
+                values={"row_hash": row_hash, "sig": sig},
+            )
+            inserted["row_hash"] = row_hash
+            inserted["sig"] = sig
+            return inserted
+
+    async def append_event(
+        self,
+        payload: AuditEventCreate | Mapping[str, Any],
+        *,
+        bound_actor: EventActor | None = None,
+    ) -> dict[str, Any]:
+        """Validate, pseudonymize customer IDs, bind server `actor`/`at`, hash-chain, and sign."""
         model = (
             payload
             if isinstance(payload, AuditEventCreate)
@@ -264,6 +293,17 @@ class RecordsStore:
             msg = f"Event data must not hold customer free text (found keys {sorted(forbidden)})"
             raise ValueError(msg)
 
+        effective_actor = bound_actor or model.actor or EventActor(kind="service", id="records")
+        if effective_actor.kind == "customer":
+            effective_actor = EventActor(
+                kind="customer",
+                id=self._pseudonymize_customer(effective_actor.id),
+            )
+        safe_data = pseudonymize_audit_data(
+            dict(model.data),
+            secret=self._customer_hmac_secret,
+        )
+
         provider_versions: dict[str, Any] = {}
         if self._version_provider is not None:
             provider_versions = await self._version_provider()
@@ -272,8 +312,8 @@ class RecordsStore:
             **provider_versions,
             **model.versions,
         }
-        async with self._append_lock:
-            existing = await self.backend.select_rows(
+        async with self._append_lock, self.backend.transaction() as tx:
+            existing = await tx.select_rows(
                 "events",
                 order_by="seq",
                 descending=True,
@@ -286,7 +326,7 @@ class RecordsStore:
                 next_seq = 1
                 prev_hash = GENESIS_HASH
 
-            at_str = model.at or _utc_now_iso()
+            at_str = self._now_iso()
             unsigned_row: dict[str, Any] = {
                 "seq": next_seq,
                 "at": at_str,
@@ -294,8 +334,8 @@ class RecordsStore:
                 "conversation_id": model.conversation_id,
                 "trace_id": model.trace_id,
                 "type": model.type,
-                "actor": model.actor.model_dump(mode="json"),
-                "data": dict(model.data),
+                "actor": effective_actor.model_dump(mode="json"),
+                "data": safe_data,
                 "versions": merged_versions,
                 "prev_hash": prev_hash,
             }
@@ -306,46 +346,55 @@ class RecordsStore:
                 "hash": event_hash,
                 "sig": sig,
             }
-            return await self.backend.insert_row("events", full_row)
+            return await tx.insert_row("events", full_row)
 
     async def log_model_call(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        prompts = payload.get("prompt_messages")
+        resp_text = (
+            str(payload["response_text"])
+            if payload.get("response_text") is not None
+            else None
+        )
+        prompt_hash = compute_prompt_hash(prompts, resp_text)
         row = {
-            "at": str(payload.get("at") or _utc_now_iso()),
+            "at": self._now_iso(),
             "request_id": str(payload.get("request_id") or "req_unknown"),
             "conversation_id": str(payload.get("conversation_id") or "conv_unknown"),
             "trace_id": str(payload.get("trace_id") or ""),
             "agent": str(payload.get("agent") or "unknown"),
             "model_alias": str(payload.get("model_alias") or "fs-default"),
             "model_upstream": str(payload.get("model_upstream") or "scripted"),
-            "prompt_messages": payload.get("prompt_messages"),
-            "response_text": payload.get("response_text"),
-            "tool_calls": list(payload.get("tool_calls") or []),
+            "prompt_messages": prompts,
+            "response_text": resp_text,
+            "tool_calls": [str(t) for t in (payload.get("tool_calls") or [])],
             "status": str(payload.get("status") or "success"),
-            "purged": bool(payload.get("purged", False)),
+            "purged": False,
+            "prompt_hash": prompt_hash,
         }
-        return await self.backend.insert_row("model_calls", row)
+        return await self._insert_signed_row("model_calls", row)
 
     async def log_outside_call(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         raw_fields = payload.get("field_names") or []
         if not isinstance(raw_fields, list) or not all(isinstance(f, str) for f in raw_fields):
             msg = "outside_calls.field_names must be a list of field name strings"
             raise ValueError(msg)
+        vcid = str(payload.get("vendor_call_id") or payload.get("vcall_id") or "")
         row = {
-            "at": str(payload.get("at") or _utc_now_iso()),
+            "at": self._now_iso(),
             "request_id": str(payload.get("request_id") or "req_unknown"),
             "conversation_id": str(payload.get("conversation_id") or "conv_unknown"),
             "trace_id": str(payload.get("trace_id") or ""),
-            "source_agent": str(payload.get("source_agent") or "unknown"),
+            "source_agent": str(payload.get("source_agent") or "egress"),
             "destination": str(payload.get("destination") or "unknown"),
-            "vendor_call_id": str(payload.get("vendor_call_id") or ""),
+            "vendor_call_id": vcid,
             "field_names": sorted(set(raw_fields)),
             "status_code": int(payload.get("status_code") or 200),
         }
-        return await self.backend.insert_row("outside_calls", row)
+        return await self._insert_signed_row("outside_calls", row)
 
     async def log_agent_outbound(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         row = {
-            "at": str(payload.get("at") or _utc_now_iso()),
+            "at": self._now_iso(),
             "request_id": str(payload.get("request_id") or "req_unknown"),
             "conversation_id": str(payload.get("conversation_id") or "conv_unknown"),
             "trace_id": str(payload.get("trace_id") or ""),
@@ -355,65 +404,83 @@ class RecordsStore:
             "skill": str(payload.get("skill") or ""),
             "status": str(payload.get("status") or "ok"),
         }
-        return await self.backend.insert_row("agent_outbound", row)
+        return await self._insert_signed_row("agent_outbound", row)
 
-    async def log_agent_inbound(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    async def log_agent_inbound(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        bound_agent: str | None = None,
+    ) -> dict[str, Any]:
         row = {
-            "at": str(payload.get("at") or _utc_now_iso()),
+            "at": self._now_iso(),
             "request_id": str(payload.get("request_id") or "req_unknown"),
             "conversation_id": str(payload.get("conversation_id") or "conv_unknown"),
-            "agent": str(payload.get("agent") or "unknown"),
+            "agent": bound_agent or str(payload.get("agent") or "unknown"),
             "task_id": str(payload.get("task_id") or ""),
             "mode": str(payload.get("mode") or "prepare"),
             "skill": str(payload.get("skill") or ""),
             "status": str(payload.get("status") or "ok"),
         }
-        return await self.backend.insert_row("agent_inbound", row)
+        return await self._insert_signed_row("agent_inbound", row)
 
     async def add_notice(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         from bank.common.ids import new_notice_id
 
         notice_id = str(payload.get("notice_id") or new_notice_id())
         request_id = str(payload.get("request_id") or "req_system")
-        customer_id = str(payload.get("customer_id") or "")
+        raw_customer_id = str(payload.get("customer_id") or "")
+        pseudo_customer = self._pseudonymize_customer(raw_customer_id)
         channel = str(payload.get("channel") or "mail")
         destination = str(payload.get("destination") or "")
         subject = str(payload.get("subject") or "Springfield Savings Notice")
         body = str(payload.get("body") or "")
-        at_str = str(payload.get("at") or _utc_now_iso())
+        at_str = self._now_iso()
 
-        row = await self.backend.insert_row(
+        row = await self._insert_signed_row(
             "notices",
             {
                 "notice_id": notice_id,
                 "at": at_str,
                 "request_id": request_id,
-                "customer_id": customer_id,
+                "customer_id": pseudo_customer,
                 "channel": channel,
                 "destination": destination,
                 "subject": subject,
                 "body": body,
+                "body_hash": compute_notice_body_hash(body),
             },
         )
         await self.append_event(
             AuditEventCreate(
                 request_id=request_id,
                 type="notice_sent",
-                actor=EventActor(kind="service", id="records"),
                 data={
                     "notice_id": notice_id,
-                    "customer_id": customer_id,
+                    "customer_id": pseudo_customer,
                     "channel": channel,
                     "subject": subject,
                 },
-                at=at_str,
-            )
+            ),
+            bound_actor=EventActor(kind="service", id="records"),
         )
         return row
 
-    async def list_notices(self, customer_id: str | None = None) -> list[dict[str, Any]]:
-        where = {"customer_id": customer_id} if customer_id else None
-        return await self.backend.select_rows("notices", where=where, order_by="id")
+    async def list_notices(
+        self,
+        customer_id: str | None = None,
+        *,
+        for_staff: bool = False,
+    ) -> list[dict[str, Any]]:
+        where = (
+            {"customer_id": self._pseudonymize_customer(customer_id)}
+            if customer_id
+            else None
+        )
+        rows = await self.backend.select_rows("notices", where=where, order_by="id")
+        if for_staff:
+            return [_redact_staff_notice(r) for r in rows]
+        return rows
 
     async def write_anchor(self) -> dict[str, Any]:
         """Write the current chain head to `anchors.log` and record `anchor_written`."""
@@ -432,27 +499,58 @@ class RecordsStore:
             seq=seq,
             head_hash=head_hash,
             sig=sig,
+            at=self._now_iso(),
             anchor_path=self._anchor_path,
         )
         await self.append_event(
             AuditEventCreate(
                 request_id="req_anchor",
                 type="anchor_written",
-                actor=EventActor(kind="service", id="records"),
                 data={"anchored_seq": seq, "anchored_hash": head_hash},
-            )
+            ),
+            bound_actor=EventActor(kind="service", id="records"),
         )
-        return anchor_entry
+        return {
+            "date": str(anchor_entry["anchored_at"])[:10],
+            "seq": seq,
+            "hash": head_hash,
+            "sig": sig,
+            "at": str(anchor_entry["anchored_at"]),
+        }
 
     async def verify_all(self) -> dict[str, Any]:
-        """Recompute the full hash chain, verify Ed25519 signatures, and check anchors."""
+        """Recompute event chain, verify Ed25519 signatures on all 6 tables, and check anchors."""
         events = await self.backend.select_rows("events", order_by="seq")
         chain_res = verify_event_chain(events, public_key_pem=self._public_key_pem)
-        anchor_res = verify_anchors_against_events(events, anchor_path=self._anchor_path)
-        valid = bool(chain_res["valid"] and anchor_res["anchors_valid"])
+
+        table_errors: dict[str, list[str]] = {}
+        all_errors: list[str] = list(chain_res.get("errors") or [])
+        checked_rows = len(events)
+        for table_name in TABLE_SIGNED_FIELDS:
+            rows = await self.backend.select_rows(table_name, order_by="id")
+            checked_rows += len(rows)
+            errs = verify_signed_table_rows(
+                table_name,
+                rows,
+                public_key_pem=self._public_key_pem,
+            )
+            if errs:
+                table_errors[table_name] = errs
+                all_errors.extend(errs)
+
+        anchor_res = verify_anchors_against_events(
+            events,
+            anchor_path=self._anchor_path,
+            public_key_pem=self._public_key_pem,
+            now=self.now_utc(),
+        )
+        valid = bool(len(all_errors) == 0 and anchor_res["anchors_valid"])
         return {
             **chain_res,
             **anchor_res,
+            "checked": checked_rows,
+            "errors": all_errors,
+            "table_errors": table_errors,
             "valid": valid,
         }
 
@@ -500,11 +598,14 @@ class RecordsStore:
             where={"request_id": request_id},
             order_by="id",
         )
-        notices = await self.backend.select_rows(
-            "notices",
-            where={"request_id": request_id},
-            order_by="id",
-        )
+        notices = [
+            _redact_staff_notice(n)
+            for n in await self.backend.select_rows(
+                "notices",
+                where={"request_id": request_id},
+                order_by="id",
+            )
+        ]
         return {
             "request_id": request_id,
             "viewer_role": viewer_role,
@@ -516,14 +617,26 @@ class RecordsStore:
             "notices": notices,
         }
 
-    async def export_all(self) -> dict[str, Any]:
-        """Export all ledger tables and verification status for `auditor_check`."""
+    async def export_all(self, *, viewer_role: str = "auditor") -> dict[str, Any]:
+        """Export all ledger tables (with role-scoped prompt redaction) for `auditor_check`."""
         events = await self.backend.select_rows("events", order_by="seq")
-        model_calls = await self.backend.select_rows("model_calls", order_by="id")
+        raw_model_calls = await self.backend.select_rows("model_calls", order_by="id")
+        can_read_prompts = viewer_role in {"risk", "auditor", "service_auditor"}
+        model_calls: list[dict[str, Any]] = []
+        for mc in raw_model_calls:
+            item = dict(mc)
+            if not can_read_prompts or item.get("purged"):
+                item["prompt_messages"] = None
+                item["response_text"] = None
+            model_calls.append(item)
+
         outside_calls = await self.backend.select_rows("outside_calls", order_by="id")
         agent_outbound = await self.backend.select_rows("agent_outbound", order_by="id")
         agent_inbound = await self.backend.select_rows("agent_inbound", order_by="id")
-        notices = await self.backend.select_rows("notices", order_by="id")
+        notices = [
+            _redact_staff_notice(n)
+            for n in await self.backend.select_rows("notices", order_by="id")
+        ]
         verify = await self.verify_all()
         return {
             "events": events,

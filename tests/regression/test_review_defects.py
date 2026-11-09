@@ -15,7 +15,8 @@ from fastapi.responses import JSONResponse
 
 import bank.orchestrator.executor as orch_executor_mod
 from bank.common.approval import issue_approval_token
-from bank.common.keys import REPO_ROOT
+from bank.common.ids import HEADER_SERVICE_KEY
+from bank.common.keys import REPO_ROOT, load_service_keys
 from bank.common.money import MoneyError, parse_money
 from bank.common.store import SqlBackend
 from bank.control_plane.server import create_control_plane_app
@@ -390,7 +391,6 @@ async def test_p7_money_parser_and_open_account_refuse_nan_inf_negatives_and_zer
                 customer_id="CUST001",
                 account_type="savings",
                 initial_deposit=bad_amount,
-                already_funded=True,
                 approval_token=None,
                 agent_name="open_account",
                 request_id="req_p7",
@@ -542,7 +542,7 @@ async def test_p10_servicing_tools_are_async_and_overlap_concurrently(
                     "task": {
                         "id": "task_slow",
                         "contextId": "ctx_slow",
-                        "status": {"state": "TASK_STATE_COMPLETED"},
+                        "status": {"state": "TASK_STATE_INPUT_REQUIRED"},
                         "artifacts": [
                             {
                                 "artifactId": "art_slow",
@@ -550,13 +550,8 @@ async def test_p10_servicing_tools_are_async_and_overlap_concurrently(
                                 "parts": [
                                     {
                                         "data": {
-                                            "status": "prepared",
-                                            "values": {
-                                                "start_date": "2026-05-01",
-                                                "end_date": "2026-05-10",
-                                                "reason": "Trip",
-                                            },
-                                            "facts": {"duration_days": 9},
+                                            "status": "input_required",
+                                            "question": "Confirm hold dates?",
                                         }
                                     }
                                 ],
@@ -699,7 +694,10 @@ async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: P
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app2), base_url="http://control-plane"
         ) as client2:
-            resp = await client2.get("/catalog/approved")
+            resp = await client2.get(
+                "/catalog/approved",
+                headers={HEADER_SERVICE_KEY: load_service_keys()["orchestrator"]},
+            )
             assert resp.status_code == 200
             agents = resp.json()["agents"]
             names = {a["name"] for a in agents}

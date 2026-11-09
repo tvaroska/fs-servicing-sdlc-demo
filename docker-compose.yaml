@@ -12,6 +12,7 @@ services:
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
       - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
+      - ./secrets/customer_hmac.key:/app/secrets/customer_hmac.key:ro
     networks:
       - core
       - sp_address
@@ -39,6 +40,7 @@ services:
       - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
       - ./secrets/model_keys.yaml:/app/secrets/model_keys.yaml:ro
       - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro
+      - ./secrets/otp_hmac.key:/app/secrets/otp_hmac.key:ro
     networks:
       - core
     depends_on:
@@ -116,6 +118,8 @@ services:
     volumes:
       - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro
       - ./secrets/services/egress.yaml:/app/secrets/services/egress.yaml:ro
+      - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
+      - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
     networks:
       - internet
       - core

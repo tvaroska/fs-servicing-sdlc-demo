@@ -82,8 +82,21 @@ class ScriptedCustomLLM(CustomLLM):
                     last_tool_payload = None
 
         if last_tool_payload is not None:
+            last_user_for_tool = user_texts[-1] if user_texts else ""
+            scripted_after_tool: str | None = None
+            if last_user_for_tool:
+                for turn in turns:
+                    needle = str(turn.get("match_substring") or "")
+                    if (
+                        needle
+                        and needle.lower() in last_user_for_tool.lower()
+                        and turn.get("response_text")
+                    ):
+                        scripted_after_tool = str(turn["response_text"])
+                        break
             summary = str(
-                last_tool_payload.get("message")
+                scripted_after_tool
+                or last_tool_payload.get("message")
                 or last_tool_payload.get("question")
                 or last_tool_payload.get("summary")
                 or "Request processed."

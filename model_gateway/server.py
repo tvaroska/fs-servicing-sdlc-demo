@@ -57,9 +57,8 @@ def create_model_gateway_app(
                 revoked_cache=revoked_cache,
             )
         except ModelAuthError as exc:
-            code = 403 if exc.code == "revoked_model_key" else 401
             return JSONResponse(
-                status_code=code,
+                status_code=exc.status_code,
                 content={"error": {"message": exc.message, "code": exc.code}},
             )
 

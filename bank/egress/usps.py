@@ -99,10 +99,5 @@ async def forward_usps_address_lookup(
             vendor_call_id,
         )
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{USPS_BASE_URL}/addresses/v3/address",
-            params=dict(clean_query),
-        )
-        body = resp.json() if resp.status_code == 200 else {"error": resp.text}
-        return body, resp.status_code, vendor_call_id
+    msg = "External USPS HTTP client not configured"
+    raise EgressViolationError("usps_client_missing", msg, status_code=503)

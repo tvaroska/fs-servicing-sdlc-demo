@@ -1,8 +1,9 @@
-"""SQLAlchemy 2.0 Core schema and `ControlPlaneStore` over `StorageBackend` (Build Plan §3.2)."""
+"""SQLAlchemy 2.0 Core schema and `ControlPlaneStore` over `StorageBackend` (Pass E1)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import secrets
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -10,11 +11,15 @@ from typing import Any
 import httpx
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
-from bank.common.ids import HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys, require_service_keys_present
+from bank.common.clients import (
+    CoreClient,
+    RecordsClient,
+    ServiceClientError,
+)
+from bank.common.events import AuditEventCreate, NoticeWrite
+from bank.common.keys import require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.control_plane.policy import PolicyEngine
-from bank.records.store import AuditEventCreate, EventActor, RecordsStore
 
 CONTROL_PLANE_METADATA = MetaData()
 
@@ -40,7 +45,7 @@ CATALOG_TABLE = Table(
 REVOKED_KEYS_TABLE = Table(
     "revoked_keys",
     CONTROL_PLANE_METADATA,
-    Column("key_value", String(128), primary_key=True),
+    Column("key_hash", String(64), primary_key=True),
     Column("agent_name", String(64), nullable=False),
     Column("revoked_at", String(64), nullable=False),
 )
@@ -62,7 +67,7 @@ APPROVALS_TABLE = Table(
     Column("disclosure", String(64), nullable=True),
     Column("callback_required", Boolean, nullable=False, default=False),
     Column("status", String(32), nullable=False),  # "pending" | "approved" | "rejected" | "locked"
-    Column("otp_code", String(16), nullable=True),
+    Column("otp_hmac", String(128), nullable=True),
     Column("otp_attempts", Integer, nullable=False, default=0),
     Column("otp_expires_at", Integer, nullable=True),
     Column("token", Text, nullable=True),
@@ -113,7 +118,7 @@ def utc_now_iso() -> str:
 
 
 class ControlPlaneStore:
-    """Shared state and audit/notice sink for the Control Plane (`:8000`)."""
+    """Shared state and HTTP client bridge for the Control Plane (`:8000`)."""
 
     def __init__(
         self,
@@ -122,19 +127,69 @@ class ControlPlaneStore:
         policy_path: Path | None = None,
         vendors_path: Path | None = None,
         customers_path: Path | None = None,
-        records_store: RecordsStore | None = None,
         records_url: str | None = None,
-        records_client: httpx.AsyncClient | None = None,
+        records_client: RecordsClient | httpx.AsyncClient | None = None,
+        core_url: str | None = None,
+        core_client: CoreClient | httpx.AsyncClient | None = None,
+        otp_generator: Callable[[], str] | None = None,
     ) -> None:
         self.backend: StorageBackend = backend or InMemoryBackend(CONTROL_PLANE_METADATA)
         self.policy = PolicyEngine(policy_path)
         self.vendors_path = vendors_path
         self.customers_path = customers_path
-        self.records_store = records_store
-        self.records_url = records_url
-        self.records_client = records_client
-        if self.records_store is not None:
-            self.records_store.set_version_provider(self.get_catalog_version_stamps)
+        self.otp_generator = otp_generator
+
+        has_records = bool(records_client is not None or records_url)
+        self._records_client: RecordsClient | None = (
+            RecordsClient.coerce(
+                records_client,
+                base_url=records_url,
+                caller_service="control_plane",
+            )
+            if has_records
+            else None
+        )
+
+        has_core = bool(core_client is not None or core_url)
+        self._core_client: CoreClient | None = (
+            CoreClient.coerce(
+                core_client,
+                base_url=core_url,
+                caller_agent="control_plane",
+            )
+            if has_core
+            else None
+        )
+
+    @property
+    def records_client(self) -> RecordsClient | None:
+        return self._records_client
+
+    @records_client.setter
+    def records_client(self, value: RecordsClient | httpx.AsyncClient | None) -> None:
+        self._records_client = (
+            RecordsClient.coerce(value, caller_service="control_plane")
+            if value is not None
+            else None
+        )
+
+    @property
+    def core_client(self) -> CoreClient | None:
+        return self._core_client
+
+    @core_client.setter
+    def core_client(self, value: CoreClient | httpx.AsyncClient | None) -> None:
+        self._core_client = (
+            CoreClient.coerce(value, caller_agent="control_plane")
+            if value is not None
+            else None
+        )
+
+    def generate_otp(self, digits: int = 6) -> str:
+        if self.otp_generator is not None:
+            return self.otp_generator()
+        upper = 10**digits
+        return f"{secrets.randbelow(upper):0{digits}d}"
 
     async def get_catalog_version_stamps(self) -> dict[str, Any]:
         """Return current policy hash and catalog `card_sha` / `image_digest` maps."""
@@ -157,24 +212,78 @@ class ControlPlaneStore:
             private_keys=("control_plane_approval",),
             public_keys=("web_identity", "control_plane_approval"),
             need_service_keys=True,
+            need_otp_hmac_key=True,
         )
         await self.backend.initialize()
 
     async def close(self) -> None:
+        if self._records_client is not None:
+            await self._records_client.aclose()
+        if self._core_client is not None:
+            await self._core_client.aclose()
         await self.backend.close()
+
+    async def resolve_policy_facts(
+        self,
+        *,
+        action: str,
+        customer_id: str | None,
+        values: Mapping[str, Any] | None = None,
+        caller_facts: Mapping[str, Any] | None = None,
+        identity_token: str | None = None,
+        request_id: str = "req_policy",
+    ) -> dict[str, Any]:
+        """Populate authoritative policy facts (`balance`, `address_changed_days`) from Core."""
+        merged: dict[str, Any] = dict(caller_facts or {})
+        vals = dict(values or {})
+
+        # Never trust caller-supplied `balance` or `address_changed_days`; fetch from Core.
+        merged.pop("balance", None)
+        merged.pop("address_changed_days", None)
+
+        if vals.get("reason") is not None:
+            merged["reason"] = vals["reason"]
+        if vals.get("initial_deposit") is not None:
+            merged["deposit"] = vals["initial_deposit"]
+            merged["initial_deposit"] = vals["initial_deposit"]
+
+        needs_core = action == "close_account"
+        if needs_core and customer_id and self._core_client is not None:
+            try:
+                core_facts = await self._core_client.get_customer_facts(
+                    customer_id,
+                    identity_token=identity_token,
+                    request_id=request_id,
+                    agent_name="control_plane",
+                )
+                merged["address_changed_days"] = core_facts.address_changed_days
+                target_acct = str(vals.get("account_id") or merged.get("account_id") or "")
+                if target_acct and target_acct in core_facts.balances:
+                    merged["balance"] = core_facts.balances[target_acct]
+                elif len(core_facts.balances) == 1 and not target_acct:
+                    merged["balance"] = next(iter(core_facts.balances.values()))
+            except ServiceClientError:
+                # Leave `balance` and `address_changed_days` absent so `PolicyEngine.decide` stops
+                pass
+
+        return merged
 
     async def record_event(
         self,
         *,
         request_id: str,
         event_type: str,
-        actor_kind: str,
-        actor_id: str,
+        actor_kind: str = "service",
+        actor_id: str = "control_plane",
         data: Mapping[str, Any],
         conversation_id: str = "conv_system",
         versions: Mapping[str, Any] | None = None,
+        identity_token: str | None = None,
     ) -> None:
-        """Emit an audit event to `RecordsStore` (in-process) or `records_url` (HTTP)."""
+        """Emit an audit event to `RecordsClient`."""
+        del actor_kind, actor_id
+        if self._records_client is None:
+            return
         merged_versions: dict[str, Any] = await self.get_catalog_version_stamps()
         if versions:
             merged_versions.update(versions)
@@ -182,21 +291,14 @@ class ControlPlaneStore:
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
-            actor=EventActor(kind=actor_kind, id=actor_id),  # type: ignore[arg-type]
             data=dict(data),
             versions=merged_versions,
         )
-        if self.records_store is not None:
-            await self.records_store.append_event(payload)
-            return
-        svc_key = load_service_keys()["control_plane"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        body = payload.model_dump(mode="json")
-        if self.records_client is not None:
-            await self.records_client.post("/events", json=body, headers=headers)
-        elif self.records_url:
-            async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
-                await client.post("/events", json=body, headers=headers)
+        await self._records_client.append_event(
+            payload,
+            caller_service="control_plane",
+            identity_token=identity_token,
+        )
 
     async def send_notice(
         self,
@@ -208,22 +310,17 @@ class ControlPlaneStore:
         subject: str,
         body: str,
     ) -> None:
-        """Emit a customer notice to `RecordsStore` or `records_url`."""
-        notice_payload = {
-            "request_id": request_id,
-            "customer_id": customer_id,
-            "channel": channel,
-            "destination": destination,
-            "subject": subject,
-            "body": body,
-        }
-        if self.records_store is not None:
-            await self.records_store.add_notice(notice_payload)
+        """Emit a customer notice to `RecordsClient`."""
+        if self._records_client is None:
             return
-        svc_key = load_service_keys()["control_plane"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        if self.records_client is not None:
-            await self.records_client.post("/notices", json=notice_payload, headers=headers)
-        elif self.records_url:
-            async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
-                await client.post("/notices", json=notice_payload, headers=headers)
+        await self._records_client.add_notice(
+            NoticeWrite(
+                request_id=request_id,
+                customer_id=customer_id,
+                channel=channel,
+                destination=destination,
+                subject=subject,
+                body=body,
+            ),
+            caller_service="control_plane",
+        )

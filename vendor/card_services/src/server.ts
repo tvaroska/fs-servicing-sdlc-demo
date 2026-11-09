@@ -1,10 +1,5 @@
 import http from "node:http";
-import { AGENT_CARD_PATH, type Message, type Task } from "@a2a-js/sdk";
-import {
-  type AgentExecutor,
-  type ExecutionEventBus,
-  type RequestContext,
-} from "@a2a-js/sdk/server";
+import { AGENT_CARD_PATH } from "@a2a-js/sdk";
 import { loadExpectedCredential, verifyBankCredential } from "./auth.js";
 import {
   buildUnsignedVendorCard,
@@ -162,47 +157,6 @@ export function executeVendorServicing(
       vendor_call_id: vendorCallId,
     },
   };
-}
-
-export class CardServicesExecutor implements AgentExecutor {
-  constructor(
-    private readonly store: CardStore,
-    private readonly version: CardAgentVersion = "1",
-  ) {}
-
-  async execute(requestContext: RequestContext, eventBus: ExecutionEventBus): Promise<void> {
-    const msg = requestContext.userMessage as Message;
-    const rawPart = msg.parts?.[0] as unknown as Record<string, unknown> | undefined;
-    const dataPayload = (rawPart?.data ?? {}) as unknown as ServicingPayload;
-    const result = executeVendorServicing(
-      this.store,
-      dataPayload,
-      `vcall_${requestContext.taskId}`,
-      this.version,
-    );
-    const task: Task = {
-      kind: "task",
-      id: requestContext.taskId,
-      contextId: requestContext.contextId,
-      status: {
-        state: result.status === "refused" ? "failed" : "completed",
-        timestamp: new Date().toISOString(),
-      },
-      artifacts: [
-        {
-          artifactId: `art_${requestContext.taskId}`,
-          name: "service_result",
-          parts: [{ kind: "data", data: result as unknown as Record<string, unknown> }],
-        },
-      ],
-    };
-    eventBus.publish(task);
-    eventBus.finished();
-  }
-
-  async cancelTask(_taskId: string, eventBus: ExecutionEventBus): Promise<void> {
-    eventBus.finished();
-  }
 }
 
 export interface VendorServerOptions {

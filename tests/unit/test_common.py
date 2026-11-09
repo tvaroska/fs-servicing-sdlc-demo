@@ -19,7 +19,7 @@ from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.adk.workflow import START, FunctionNode, Workflow
 from google.genai import types as genai_types
-from sqlalchemy import Column, Integer, MetaData, String, Table
+from sqlalchemy import Column, Integer, MetaData, String, Table, UniqueConstraint
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
 from bank.common.approval import (
@@ -428,8 +428,48 @@ async def test_storage_backend_parity(backend_kind: str, tmp_path: Path) -> None
         deleted = await backend.delete_rows("items", where={"code": "A1"})
         assert deleted == 1
         assert await backend.count_rows("items") == 1
+
+        # Verify atomic transaction rollback and commit parity
+        with pytest.raises(RuntimeError, match="abort_tx"):
+            async with backend.transaction() as tx:
+                await tx.insert_row("items", {"code": "C3", "label": "RolledBack"})
+                await tx.update_rows("items", where={"code": "B2"}, values={"label": "Dirty"})
+                msg = "abort_tx"
+                raise RuntimeError(msg)
+        assert await backend.select_one("items", where={"code": "C3"}) is None
+        clean_b2 = await backend.select_one("items", where={"code": "B2"})
+        assert clean_b2 is not None and clean_b2["label"] == "Updated"
+
+        async with backend.transaction() as tx:
+            await tx.insert_row("items", {"code": "C3", "label": "Committed"})
+        committed_c3 = await backend.select_one("items", where={"code": "C3"})
+        assert committed_c3 is not None and committed_c3["label"] == "Committed"
     finally:
         await backend.close()
+
+    # Verify composite UniqueConstraint((jti, step)) parity across backends
+    comp_meta = MetaData()
+    Table(
+        "idemp",
+        comp_meta,
+        Column("id", Integer, primary_key=True, autoincrement=True),
+        Column("jti", String(64), nullable=False),
+        Column("step", String(32), nullable=False),
+        UniqueConstraint("jti", "step", name="uq_jti_step"),
+    )
+    comp_backend: StorageBackend = (
+        InMemoryBackend(comp_meta)
+        if backend_kind == "memory"
+        else SqlBackend(comp_meta, f"sqlite+aiosqlite:///{tmp_path / 'comp.db'}")
+    )
+    await comp_backend.initialize()
+    try:
+        await comp_backend.insert_row("idemp", {"jti": "j1", "step": "fund"})
+        await comp_backend.insert_row("idemp", {"jti": "j1", "step": "open"})
+        with pytest.raises(ValueError):
+            await comp_backend.insert_row("idemp", {"jti": "j1", "step": "fund"})
+    finally:
+        await comp_backend.close()
 
 
 @pytest.mark.asyncio

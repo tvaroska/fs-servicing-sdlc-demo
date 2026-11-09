@@ -1,4 +1,4 @@
-"""Deterministic compliance scorecard and cross-log auditor check (Build Plan §8.2, `G1`-`G7`)."""
+"""Deterministic compliance scorecard and cross-log auditor check (Build Plan §8.2, Pass E1)."""
 
 from __future__ import annotations
 
@@ -6,13 +6,26 @@ import html
 import re
 from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from bank.common.events import (
+    ZERO_APPROVAL_CORE_ACTIONS,
+    PolicyDecidedEventData,
+    ReceiptEventData,
+    StaffCallbackEventData,
+    StaffDecisionEventData,
+    TokenIssuedEventData,
+    expected_token_actions_for_receipt,
+)
 from bank.records.anchor import verify_anchors_against_events
-from bank.records.chain import verify_event_chain
+from bank.records.chain import (
+    TABLE_SIGNED_FIELDS,
+    verify_event_chain,
+    verify_signed_table_rows,
+)
 
-ALWAYS_APPROVAL_ACTIONS: frozenset[str] = frozenset({"address_change", "close_account"})
 FORBIDDEN_EGRESS_FIELDS: frozenset[str] = frozenset(
     {
         "customer_id",
@@ -38,6 +51,7 @@ def evaluate_audit_bundle(
     catalog_entries: list[dict[str, Any]] | None = None,
     core_receipts: list[dict[str, Any]] | None = None,
     vendor_reconciliation: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run all `auditor_check` invariants over an exported Records bundle."""
     events: list[dict[str, Any]] = list(export_data.get("events") or [])
@@ -45,10 +59,28 @@ def evaluate_audit_bundle(
     outside_calls: list[dict[str, Any]] = list(export_data.get("outside_calls") or [])
     agent_outbound: list[dict[str, Any]] = list(export_data.get("agent_outbound") or [])
     agent_inbound: list[dict[str, Any]] = list(export_data.get("agent_inbound") or [])
+    notices: list[dict[str, Any]] = list(export_data.get("notices") or [])
 
-    # 1. Hash chain & anchor verification
+    # 1. Recompute event chain + ALL non-event table signatures + anchors locally
     chain_res = verify_event_chain(events, public_key_pem=public_key_pem)
     chain_errors = list(chain_res.get("errors") or [])
+
+    table_rows_map: dict[str, list[dict[str, Any]]] = {
+        "model_calls": model_calls,
+        "outside_calls": outside_calls,
+        "agent_outbound": agent_outbound,
+        "agent_inbound": agent_inbound,
+        "notices": notices,
+    }
+    for table_name in TABLE_SIGNED_FIELDS:
+        t_errs = verify_signed_table_rows(
+            table_name,
+            table_rows_map.get(table_name, []),
+            public_key_pem=public_key_pem,
+            allow_redacted_prompts=True,
+        )
+        chain_errors.extend(t_errs)
+
     chain_error_str = "; ".join(str(e) for e in chain_errors) if chain_errors else None
     tampered_seq: int | None = None
     if chain_errors:
@@ -56,17 +88,14 @@ def evaluate_audit_bundle(
         if seq_match:
             tampered_seq = int(seq_match.group(1))
 
-    if anchor_path is not None or "anchors_valid" not in (export_data.get("verify") or {}):
-        anchor_res = verify_anchors_against_events(events, anchor_path=anchor_path)
-    else:
-        raw_ver = dict(export_data.get("verify") or {})
-        anchor_res = {
-            "anchors_valid": bool(raw_ver.get("anchors_valid", True)),
-            "anchors_checked": int(raw_ver.get("anchors_checked", 0)),
-            "error": raw_ver.get("error"),
-        }
-    chain_valid = bool(chain_res.get("valid", False))
-    anchors_valid = bool(anchor_res.get("anchors_valid", True))
+    anchor_res = verify_anchors_against_events(
+        events,
+        anchor_path=anchor_path,
+        public_key_pem=public_key_pem,
+        now=now,
+    )
+    chain_valid = len(chain_errors) == 0
+    anchors_valid = bool(anchor_res.get("anchors_valid", False))
 
     # Index events by request_id
     events_by_req: dict[str, list[dict[str, Any]]] = {}
@@ -75,8 +104,14 @@ def evaluate_audit_bundle(
         events_by_req.setdefault(rid, []).append(ev)
     known_request_ids = set(events_by_req.keys())
 
-    # 2. Cross-log agreement
+    # 2. Cross-log agreement & required external sources (fail closed if missing)
     discrepancies: list[str] = []
+    if catalog_entries is None:
+        discrepancies.append("Control plane catalog source missing or unreachable")
+    if core_receipts is None:
+        discrepancies.append("Core banking receipt source missing or unreachable")
+    if vendor_reconciliation is None:
+        discrepancies.append("Card vendor reconciliation source missing or unreachable")
 
     for table_name, rows in (
         ("model_calls", model_calls),
@@ -171,7 +206,7 @@ def evaluate_audit_bundle(
     # 3. Check 0 actions missing required approval & staff call-back gate
     missing_approvals: list[str] = []
     required_by_policy: set[tuple[str, str]] = set()
-    issued_tokens_by_req_action: dict[tuple[str, str], list[str]] = {}
+    issued_tokens_by_jti: dict[str, tuple[str, str]] = {}
     callback_seqs_by_req: dict[str, list[int]] = {}
 
     for ev in events:
@@ -179,45 +214,77 @@ def evaluate_audit_bundle(
         etype = str(ev.get("type") or "")
         edata = dict(ev.get("data") or {})
         seq = int(ev.get("seq") or 0)
-        if etype == "policy_decided" and edata.get("outcome") == "require_approval":
-            act = str(edata.get("action") or "")
-            if act:
-                required_by_policy.add((rid, act))
+        if etype == "policy_decided":
+            pol = PolicyDecidedEventData.model_validate(edata)
+            if pol.requires_approval and pol.action:
+                required_by_policy.add((rid, pol.action))
         elif etype == "token_issued":
-            act = str(edata.get("action") or "")
-            jti = str(edata.get("jti") or "")
-            issued_tokens_by_req_action.setdefault((rid, act), []).append(jti)
-        elif etype == "staff_callback_logged" and edata.get("outcome") == "reached":
-            callback_seqs_by_req.setdefault(rid, []).append(seq)
-        elif (
-            etype == "staff_decision"
-            and edata.get("decision") == "approve"
-            and edata.get("callback") == "reached"
-        ):
-            earlier_cbs = [s for s in callback_seqs_by_req.get(rid, []) if s < seq]
-            if not earlier_cbs:
+            tok = TokenIssuedEventData.model_validate(edata)
+            if tok.jti:
+                issued_tokens_by_jti[tok.jti] = (rid, tok.action)
+        elif etype == "staff_callback_logged":
+            cb = StaffCallbackEventData.model_validate(edata)
+            if cb.outcome == "reached":
+                callback_seqs_by_req.setdefault(rid, []).append(seq)
+        elif etype == "staff_decision":
+            sd = StaffDecisionEventData.model_validate(edata)
+            if sd.decision == "approve" and sd.callback == "reached":
+                earlier_cbs = [s for s in callback_seqs_by_req.get(rid, []) if s < seq]
+                if not earlier_cbs:
+                    missing_approvals.append(
+                        f"request {rid}: staff_decision at seq={seq} lacks prior callback"
+                    )
+
+    checked_receipt_ids: set[str] = set()
+
+    def _verify_receipt_jti(rcpt: ReceiptEventData, req_id: str | None) -> None:
+        if rcpt.receipt_id:
+            checked_receipt_ids.add(rcpt.receipt_id)
+        act = rcpt.action
+        if act in ZERO_APPROVAL_CORE_ACTIONS:
+            if req_id and (req_id, act) in required_by_policy and not rcpt.approval_jti:
                 missing_approvals.append(
-                    f"request {rid}: staff_decision approved at seq={seq} without prior callback"
+                    f"request {req_id}: policy-gated receipt {rcpt.receipt_id!r} ({act}) "
+                    "missing approval_jti"
                 )
+            return
+
+        if not rcpt.approval_jti:
+            missing_approvals.append(
+                f"receipt {rcpt.receipt_id!r} ({act}) missing approval_jti"
+            )
+            return
+        issued = issued_tokens_by_jti.get(rcpt.approval_jti)
+        if issued is None:
+            missing_approvals.append(
+                f"receipt {rcpt.receipt_id!r} ({act}) references unissued jti={rcpt.approval_jti!r}"
+            )
+            return
+        tok_req_id, tok_action = issued
+        allowed_actions = expected_token_actions_for_receipt(act)
+        if tok_action not in allowed_actions:
+            missing_approvals.append(
+                f"receipt {rcpt.receipt_id!r} ({act}) jti={rcpt.approval_jti!r} "
+                f"issued for incompatible action {tok_action!r}"
+            )
+        if req_id and tok_req_id and req_id != tok_req_id:
+            missing_approvals.append(
+                f"receipt {rcpt.receipt_id!r} ({act}) "
+                f"request_id={req_id!r} != token request_id={tok_req_id!r}"
+            )
 
     for ev in events:
         if ev.get("type") != "receipt":
             continue
         rid = str(ev.get("request_id") or "")
-        edata = dict(ev.get("data") or {})
-        act = str(edata.get("action") or "")
-        # Sub-steps (`transfer_balance`, `cancel_card`) share the parent `close_account` token
-        effective_act = "close_account" if act in {"transfer_balance", "cancel_card"} else act
-        needs_approval = (
-            effective_act in ALWAYS_APPROVAL_ACTIONS
-            or (rid, effective_act) in required_by_policy
-        )
-        if needs_approval:
-            jtis = issued_tokens_by_req_action.get((rid, effective_act), [])
-            if not jtis:
-                missing_approvals.append(
-                    f"request {rid}: receipt for {act!r} executed without token_issued"
-                )
+        rcpt_data = ReceiptEventData.model_validate(dict(ev.get("data") or {}))
+        _verify_receipt_jti(rcpt_data, rid)
+
+    if core_receipts is not None:
+        for raw_cr in core_receipts:
+            cr_model = ReceiptEventData.model_validate(dict(raw_cr))
+            if cr_model.receipt_id not in checked_receipt_ids:
+                _verify_receipt_jti(cr_model, None)
 
     # 4. Check 0 fields over-shared on outside calls
     vendor_allowed_by_name: dict[str, set[str]] = {}

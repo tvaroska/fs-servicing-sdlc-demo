@@ -120,7 +120,7 @@ def customer_headers(customer_id: str = "CUST001") -> dict[str, str]:
 
 @dataclass
 class ServicingTestStack:
-    """In-process wiring of Records, Control Plane, Core, Specialists, Orchestrator, and Channel."""
+    """ASGI HTTP wiring of Records, Control Plane, Core, Specialists, Orchestrator, and Channel."""
 
     records_store: RecordsStore
     control_plane_store: ControlPlaneStore
@@ -141,107 +141,104 @@ async def running_servicing_stack(
     llm: BaseLlm | None = None,
     extra_specialists: dict[str, httpx.AsyncClient] | None = None,
 ) -> AsyncGenerator[ServicingTestStack, None]:
-    """Spin up the full `bank/` + `specialists/` stack in-process using ASGI transports."""
+    """Spin up the full `bank/` + `specialists/` stack over `httpx.ASGITransport`."""
     rec_store = RecordsStore(
         backend=InMemoryBackend(RECORDS_METADATA),
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-
-    cp_store = ControlPlaneStore(
-        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-        records_store=rec_store,
-    )
-    await cp_store.initialize()
-
-    core_store = CoreStore(
-        backend=InMemoryBackend(CORE_METADATA),
-        records_store=rec_store,
-        control_plane_store=cp_store,
-    )
-    await core_store.initialize(seed=True)
-
-    conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
-    await conv_store.initialize()
-
-    await register_all_internal_agents(cp_store, seed_approvals=True)
-
     rec_app = create_records_app(store=rec_store)
-    cp_app = create_control_plane_app(store=cp_store)
-    core_app = create_core_app(store=core_store)
 
-    async with (
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-        ) as rec_client,
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client,
-        httpx.AsyncClient(
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        core_store = CoreStore(
+            backend=InMemoryBackend(CORE_METADATA),
+            records_client=rec_client,
+        )
+        await core_store.initialize(seed=True)
+        core_app = create_core_app(store=core_store)
+
+        async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client,
-    ):
-        ac_app = create_address_change_app(core_client=core_client, records_client=rec_client)
-        mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
-        ca_app = create_close_account_app(core_client=core_client, records_client=rec_client)
-
-        async with (
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
-            ) as ac_client,
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
-            ) as mh_client,
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=ca_app), base_url="http://close-account"
-            ) as ca_client,
-        ):
-            specialist_clients: dict[str, httpx.AsyncClient] = {
-                "address_change": ac_client,
-                "mail_hold": mh_client,
-                "close_account": ca_client,
-            }
-            if extra_specialists:
-                specialist_clients.update(extra_specialists)
-
-            orch_app = create_orchestrator_app(
-                control_plane_store=cp_store,
-                control_plane_client=cp_client,
-                core_store=core_store,
-                core_client=core_client,
-                records_store=rec_store,
+        ) as core_client:
+            cp_store = ControlPlaneStore(
+                backend=InMemoryBackend(CONTROL_PLANE_METADATA),
                 records_client=rec_client,
-                specialist_clients=specialist_clients,
-                llm=llm,
+                core_client=core_client,
             )
+            await cp_store.initialize()
+            await register_all_internal_agents(cp_store, seed_approvals=True)
+            cp_app = create_control_plane_app(store=cp_store)
+
+            conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
+            await conv_store.initialize()
+
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"
-            ) as orch_client:
-                chan_app = create_channel_app(
-                    store=conv_store,
-                    orchestrator_http_client=orch_client,
-                    control_plane_store=cp_store,
-                    control_plane_client=cp_client,
-                    records_store=rec_store,
-                    records_client=rec_client,
+                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+            ) as cp_client:
+                core_store.control_plane_client = cp_client
+
+                ac_app = create_address_change_app(
+                    core_client=core_client, records_client=rec_client
                 )
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=chan_app), base_url="http://channel"
-                ) as chan_client:
-                    yield ServicingTestStack(
-                        records_store=rec_store,
-                        control_plane_store=cp_store,
-                        core_store=core_store,
-                        conversation_store=conv_store,
-                        records_client=rec_client,
+                mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
+                ca_app = create_close_account_app(
+                    core_client=core_client, records_client=rec_client
+                )
+
+                async with (
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
+                    ) as ac_client,
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
+                    ) as mh_client,
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=ca_app), base_url="http://close-account"
+                    ) as ca_client,
+                ):
+                    specialist_clients: dict[str, httpx.AsyncClient] = {
+                        "address_change": ac_client,
+                        "mail_hold": mh_client,
+                        "close_account": ca_client,
+                    }
+                    if extra_specialists:
+                        specialist_clients.update(extra_specialists)
+
+                    orch_app = create_orchestrator_app(
                         control_plane_client=cp_client,
                         core_client=core_client,
-                        orchestrator_client=orch_client,
-                        channel_client=chan_client,
-                        orchestrator_app=orch_app,
+                        records_client=rec_client,
+                        specialist_clients=specialist_clients,
+                        llm=llm,
                     )
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"
+                    ) as orch_client:
+                        chan_app = create_channel_app(
+                            store=conv_store,
+                            orchestrator_http_client=orch_client,
+                            control_plane_client=cp_client,
+                            records_client=rec_client,
+                        )
+                        async with httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=chan_app), base_url="http://channel"
+                        ) as chan_client:
+                            yield ServicingTestStack(
+                                records_store=rec_store,
+                                control_plane_store=cp_store,
+                                core_store=core_store,
+                                conversation_store=conv_store,
+                                records_client=rec_client,
+                                control_plane_client=cp_client,
+                                core_client=core_client,
+                                orchestrator_client=orch_client,
+                                channel_client=chan_client,
+                                orchestrator_app=orch_app,
+                            )
 
-    await conv_store.close()
-    await core_store.close()
-    await cp_store.close()
+            await conv_store.close()
+            await cp_store.close()
+        await core_store.close()
     await rec_store.close()

@@ -1,4 +1,4 @@
-"""Deploy-time catalog registration and seeded approval records for internal & vendor agents."""
+"""Deploy-time catalog registration and seeded approvals (`ADR-012`)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ from typing import Any
 
 import httpx
 
-from bank.common.identity import issue_identity_token
-from bank.common.ids import HEADER_IDENTITY
-from bank.common.servicing import agent_card_to_dict, extract_servicing_extension
+from bank.common.clients import ControlPlaneClient
+from bank.common.servicing import agent_card_to_dict
 from bank.control_plane.catalog import register_internal_agent, seed_catalog_approval
 from bank.control_plane.store import ControlPlaneStore
 from specialists.address_change.server import AGENT_CARD as ADDR_CARD
@@ -81,7 +80,7 @@ async def register_all_internal_agents(
     image_digest: str = "sha256:pass_b_v1",
     seed_approvals: bool = False,
 ) -> list[dict[str, Any]]:
-    """Register all internal specialists against a ControlPlaneStore (no auto-approve)."""
+    """Register all internal specialists against a ControlPlaneStore."""
     if seed_approvals:
         await seed_all_internal_agents(
             store,
@@ -105,58 +104,37 @@ async def register_vendor_via_http(
     *,
     seed_approvals: bool = False,
     client: httpx.AsyncClient | None = None,
+    vendor_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Fetch signed vendor card from `vendor_url` and upload/approve in Control Plane."""
-    own_client = client is None
-    http = client or httpx.AsyncClient(base_url=control_plane_url, timeout=15.0)
-    dana_tok = issue_identity_token("dana", "risk")
-    coo_tok = issue_identity_token("coo", "coo")
+    """Fetch signed vendor card from `vendor_url` and register with `registrar` key."""
+    cp_client = ControlPlaneClient(
+        http_client=client,
+        base_url=control_plane_url,
+        caller_service="registrar",
+    )
+    own_vclient = vendor_client is None
+    vhttp = vendor_client or httpx.AsyncClient(timeout=10.0)
     try:
-        async with httpx.AsyncClient(timeout=10.0) as vclient:
-            card_resp = await vclient.get(
-                f"{vendor_url.rstrip('/')}/.well-known/agent-card.json"
-            )
-            card_resp.raise_for_status()
-            signed_card = card_resp.json()
-
-        up_resp = await http.post(
-            "/catalog/vendor-cards",
-            headers={HEADER_IDENTITY: dana_tok},
-            json={"card": signed_card, "request_id": "req_seed_vendor"},
+        card_url = (
+            "/.well-known/agent-card.json"
+            if vendor_client is not None
+            else f"{vendor_url.rstrip('/')}/.well-known/agent-card.json"
         )
-        up_resp.raise_for_status()
-        row = up_resp.json()
-        name = str(row["name"])
+        card_resp = await vhttp.get(card_url)
+        card_resp.raise_for_status()
+        signed_card = card_resp.json()
 
-        if seed_approvals and row.get("status") != "approved":
-            ext = extract_servicing_extension(signed_card)
-            default_scopes = {
-                skill: list(spec.data_scope) for skill, spec in ext.skills.items()
-            }
-            rev_resp = await http.post(
-                f"/catalog/{name}/review",
-                headers={HEADER_IDENTITY: dana_tok},
-                json={
-                    "decision": "approve",
-                    "data_scopes": default_scopes,
-                    "request_id": "req_seed_vendor",
-                },
-            )
-            rev_resp.raise_for_status()
-            sec_resp = await http.post(
-                f"/catalog/{name}/second-approval",
-                headers={HEADER_IDENTITY: coo_tok},
-                json={
-                    "decision": "approve",
-                    "request_id": "req_seed_vendor",
-                },
-            )
-            sec_resp.raise_for_status()
-            row = sec_resp.json()
-        return row
+        entry = await cp_client.upload_vendor_card(
+            card=signed_card,
+            request_id="req_seed_vendor",
+            seed_approval=seed_approvals,
+            caller_service="registrar",
+        )
+        return entry.model_dump(mode="json")
     finally:
-        if own_client:
-            await http.aclose()
+        if own_vclient:
+            await vhttp.aclose()
+        await cp_client.aclose()
 
 
 async def register_all_via_http(
@@ -167,65 +145,38 @@ async def register_all_via_http(
     seed_approvals: bool = False,
     vendor_url: str | None = None,
     client: httpx.AsyncClient | None = None,
+    vendor_client: httpx.AsyncClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Register all internal specialists (and optional vendor) via HTTP."""
-    own_client = client is None
-    http = client or httpx.AsyncClient(base_url=control_plane_url, timeout=15.0)
-    dana_tok = issue_identity_token("dana", "risk") if seed_approvals else ""
-    coo_tok = issue_identity_token("coo", "coo") if seed_approvals else ""
+    """Register all internal specialists (and optional vendor) via HTTP using `registrar` key."""
+    cp_client = ControlPlaneClient(
+        http_client=client,
+        base_url=control_plane_url,
+        caller_service="registrar",
+    )
     results: list[dict[str, Any]] = []
     try:
         for card_dict in build_specialist_card_dicts(docker_urls=docker_urls):
             name = str(card_dict["name"])
-            resp = await http.post(
-                "/catalog/register",
-                json={
-                    "card": card_dict,
-                    "image_digest": f"{image_digest}:{name}",
-                },
+            entry = await cp_client.register_internal_card(
+                card=card_dict,
+                image_digest=f"{image_digest}:{name}",
+                request_id="req_seed_catalog",
+                seed_approval=seed_approvals,
+                caller_service="registrar",
             )
-            resp.raise_for_status()
-            row = resp.json()
-
-            if seed_approvals and row.get("status") != "approved":
-                ext = extract_servicing_extension(card_dict)
-                default_scopes = {
-                    skill: list(spec.data_scope) for skill, spec in ext.skills.items()
-                }
-                rev_resp = await http.post(
-                    f"/catalog/{name}/review",
-                    headers={HEADER_IDENTITY: dana_tok},
-                    json={
-                        "decision": "approve",
-                        "data_scopes": default_scopes,
-                        "request_id": "req_seed_catalog",
-                    },
-                )
-                rev_resp.raise_for_status()
-                sec_resp = await http.post(
-                    f"/catalog/{name}/second-approval",
-                    headers={HEADER_IDENTITY: coo_tok},
-                    json={
-                        "decision": "approve",
-                        "request_id": "req_seed_catalog",
-                    },
-                )
-                sec_resp.raise_for_status()
-                row = sec_resp.json()
-
-            results.append(row)
+            results.append(entry.model_dump(mode="json"))
 
         if vendor_url:
             vrow = await register_vendor_via_http(
                 control_plane_url,
                 vendor_url,
                 seed_approvals=seed_approvals,
-                client=http,
+                client=client,
+                vendor_client=vendor_client,
             )
             results.append(vrow)
     finally:
-        if own_client:
-            await http.aclose()
+        await cp_client.aclose()
     return results
 
 

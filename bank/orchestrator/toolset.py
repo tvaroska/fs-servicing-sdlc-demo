@@ -1,11 +1,9 @@
-"""Dynamic `ServicingToolset(BaseToolset)` and `find_account` (Build Plan §4.1, `ADR-007`)."""
+"""Dynamic `ServicingToolset(BaseToolset)` and `find_account` (§4.1, `ADR-007`, `ADR-012`)."""
 
 from __future__ import annotations
 
 import inspect
-import os
 import time
-from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 import httpx
@@ -15,26 +13,20 @@ from google.adk.tools.base_toolset import BaseToolset
 from google.adk.tools.function_tool import FunctionTool
 from google.adk.tools.tool_context import ToolContext
 
-from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY, HEADER_REQUEST_ID
-from bank.common.keys import load_agent_keys
+from bank.common.clients import (
+    ControlPlaneClient,
+    CoreClient,
+    RecordsClient,
+    ServiceClientError,
+)
+from bank.common.events import AuditEventCreate, EventActor
 from bank.common.servicing import dict_to_agent_card, extract_servicing_extension
-from bank.control_plane.store import ControlPlaneStore
-from bank.core.handles import get_customer_handles
-from bank.core.store import CoreStore
-from bank.records.store import AuditEventCreate, EventActor, RecordsStore
 
-DEFAULT_CONTROL_PLANE_URL = "http://localhost:8000"
-DEFAULT_CORE_URL = "http://localhost:8020"
 CATALOG_CACHE_TTL_SECONDS = 2.0
 
 FORBIDDEN_TOOL_PARAMS: frozenset[str] = frozenset(
     {"customer_id", "confirmed", "already_funded", "approval_token", "identity_token"}
 )
-
-ToolDispatchFn = Callable[
-    [str, str, str, dict[str, Any], ToolContext | None],
-    Awaitable[dict[str, Any]],
-]
 
 _JSON_TYPE_MAP: dict[str, type] = {
     "string": str,
@@ -60,7 +52,6 @@ def make_servicing_skill_tool(
     input_schema: dict[str, Any],
     account_handles: list[str],
     card_handles: list[str],
-    dispatch_fn: ToolDispatchFn | None = None,
 ) -> FunctionTool:
     """Build an async `FunctionTool` for a catalog skill with zero identity fields in its schema."""
     properties: dict[str, Any] = dict(input_schema.get("properties") or {})
@@ -136,8 +127,6 @@ def make_servicing_skill_tool(
                 }
             )
             tool_context.state["planned_calls"] = planned
-        if dispatch_fn is not None:
-            return await dispatch_fn(agent_name, agent_url, skill_id, clean_args, tool_context)
         if tool_context is not None and hasattr(tool_context, "actions"):
             tool_context.actions.skip_summarization = True
         return {
@@ -164,112 +153,57 @@ class ServicingToolset(BaseToolset):
     def __init__(
         self,
         *,
-        control_plane_store: ControlPlaneStore | None = None,
-        control_plane_client: httpx.AsyncClient | None = None,
+        control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
         control_plane_url: str | None = None,
-        core_store: CoreStore | None = None,
-        core_client: httpx.AsyncClient | None = None,
+        core_client: CoreClient | httpx.AsyncClient | None = None,
         core_url: str | None = None,
-        records_store: RecordsStore | None = None,
-        dispatch_fn: ToolDispatchFn | None = None,
+        records_client: RecordsClient | httpx.AsyncClient | None = None,
+        records_url: str | None = None,
         cache_ttl_seconds: float = CATALOG_CACHE_TTL_SECONDS,
     ) -> None:
         super().__init__()
         self._use_invocation_cache = False
-        self.control_plane_store = control_plane_store
-        self.control_plane_client = control_plane_client
-        self.control_plane_url = control_plane_url
-        self.core_store = core_store
-        self.core_client = core_client
-        self.core_url = core_url
-        self.records_store = records_store
-        self.dispatch_fn = dispatch_fn
+        self.cp_client = ControlPlaneClient.coerce(
+            control_plane_client,
+            base_url=control_plane_url,
+            caller_service="orchestrator",
+        )
+        self.core_client = CoreClient.coerce(
+            core_client,
+            base_url=core_url,
+            caller_agent="orchestrator",
+        )
+        self.records_client = RecordsClient.coerce(
+            records_client,
+            base_url=records_url,
+            caller_service="orchestrator",
+        )
         self.cache_ttl_seconds = cache_ttl_seconds
         self._cached_catalog: list[dict[str, Any]] = []
         self._cache_expires_at: float = 0.0
-
-    def clear_cache(self) -> None:
-        self._cached_catalog = []
-        self._cache_expires_at = 0.0
 
     async def _fetch_approved_catalog(self) -> list[dict[str, Any]]:
         now = time.monotonic()
         if now < self._cache_expires_at and self._cached_catalog:
             return self._cached_catalog
 
-        rows: list[dict[str, Any]] = []
-        if self.control_plane_store is not None:
-            rows = await self.control_plane_store.backend.select_rows(
-                "catalog",
-                where={"status": "approved"},
-                order_by="name",
-            )
-        elif self.control_plane_client is not None:
-            resp = await self.control_plane_client.get("/catalog/approved")
-            if resp.status_code == 200:
-                payload = resp.json()
-                rows = list(
-                    payload.get("agents") or []
-                    if isinstance(payload, dict)
-                    else payload
-                )
-        else:
-            base: str = (
-                self.control_plane_url
-                or os.getenv("FS_CONTROL_PLANE_URL")
-                or DEFAULT_CONTROL_PLANE_URL
-            )
-            try:
-                async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                    resp = await client.get("/catalog/approved")
-                    if resp.status_code == 200:
-                        payload = resp.json()
-                        rows = list(
-                            payload.get("agents") or []
-                            if isinstance(payload, dict)
-                            else payload
-                        )
-            except httpx.HTTPError:
-                rows = []
+        try:
+            entries = await self.cp_client.list_approved_catalog()
+            rows = [e.model_dump(mode="json") for e in entries]
+        except ServiceClientError:
+            rows = []
 
         self._cached_catalog = rows
         self._cache_expires_at = now + self.cache_ttl_seconds
         return rows
 
     async def fetch_all_catalog(self) -> list[dict[str, Any]]:
-        """Return all catalog rows (including `suspended`) from Control Plane."""
-        if self.control_plane_store is not None:
-            return await self.control_plane_store.backend.select_rows(
-                "catalog",
-                order_by="name",
-            )
-        if self.control_plane_client is not None:
-            resp = await self.control_plane_client.get("/catalog")
-            if resp.status_code == 200:
-                payload = resp.json()
-                return list(
-                    payload.get("agents") or []
-                    if isinstance(payload, dict)
-                    else payload
-                )
-        base: str = (
-            self.control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
-        )
+        """Return all catalog rows (including `pending` and `suspended`) from Control Plane."""
         try:
-            async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                resp = await client.get("/catalog")
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    return list(
-                        payload.get("agents") or []
-                        if isinstance(payload, dict)
-                        else payload
-                    )
-        except httpx.HTTPError:
-            pass
-        return []
+            entries = await self.cp_client.list_catalog()
+            return [e.model_dump(mode="json") for e in entries]
+        except ServiceClientError:
+            return []
 
     async def _fetch_customer_handles(
         self,
@@ -277,58 +211,35 @@ class ServicingToolset(BaseToolset):
         identity_token: str | None,
         request_id: str = "req_orch",
     ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
-        if not customer_id:
+        if not customer_id or not identity_token:
             return [], [], []
-        if self.core_store is not None:
-            data = await get_customer_handles(self.core_store, customer_id)
-            acc_handles = [str(h) for h in (data.get("account_handles") or [])]
-            card_handles = [str(h) for h in (data.get("card_handles") or [])]
-            acc_by_handle = data.get("accounts_by_handle") or {}
-            acc_list = (
-                [dict(v) for v in acc_by_handle.values()]
-                if isinstance(acc_by_handle, dict)
-                else list(data.get("accounts") or [])
-            )
-            return acc_handles, card_handles, acc_list
-
-        if not identity_token:
-            return [], [], []
-        agent_key = str(load_agent_keys()["orchestrator"]["key"])
-        headers = {
-            HEADER_AGENT_KEY: agent_key,
-            HEADER_IDENTITY: identity_token,
-            HEADER_REQUEST_ID: request_id,
-        }
-        base: str = self.core_url or os.getenv("FS_CORE_URL") or DEFAULT_CORE_URL
         try:
-            if self.core_client is not None:
-                resp = await self.core_client.get(
-                    f"/customers/{customer_id}/handles", headers=headers
-                )
-            else:
-                async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                    resp = await client.get(
-                        f"/customers/{customer_id}/handles", headers=headers
-                    )
-            if resp.status_code == 200:
-                data = resp.json()
-                acc_handles = [str(h) for h in (data.get("account_handles") or [])]
-                card_handles = [str(h) for h in (data.get("card_handles") or [])]
-                acc_by_handle = data.get("accounts_by_handle") or {}
-                acc_list = (
-                    [dict(v) for v in acc_by_handle.values()]
-                    if isinstance(acc_by_handle, dict)
-                    else list(data.get("accounts") or [])
-                )
-                return acc_handles, card_handles, acc_list
-        except httpx.HTTPError:
-            pass
-        return [], [], []
+            data = await self.core_client.get_customer_handles(
+                customer_id,
+                identity_token=identity_token,
+                request_id=request_id,
+            )
+            acc_handles = [str(h) for h in data.account_handles]
+            card_handles = [str(h) for h in data.card_handles]
+            acc_list = [dict(v) for v in data.accounts_by_handle.values()]
+            return acc_handles, card_handles, acc_list
+        except ServiceClientError:
+            return [], [], []
 
     def _build_find_account_tool(
         self,
         account_entries: list[dict[str, Any]],
+        catalog_rows: list[dict[str, Any]],
     ) -> FunctionTool:
+        versions: dict[str, Any] = {
+            "agent_cards": {
+                str(r["name"]): str(r["card_sha"]) for r in catalog_rows if "name" in r
+            },
+            "image_digests": {
+                str(r["name"]): str(r["image_digest"]) for r in catalog_rows if "name" in r
+            },
+        }
+
         async def find_account(
             description: str,
             tool_context: ToolContext | None = None,
@@ -363,8 +274,8 @@ class ServicingToolset(BaseToolset):
             req_id = str(st.get("request_id") or "req_orch")
             conv_id = str(st.get("conversation_id") or "conv_orch")
             cust_id = str(st.get("customer_id") or "unknown")
-            if self.records_store is not None:
-                await self.records_store.append_event(
+            try:
+                await self.records_client.append_event(
                     AuditEventCreate(
                         request_id=req_id,
                         conversation_id=conv_id,
@@ -374,20 +285,11 @@ class ServicingToolset(BaseToolset):
                             "reason": "account_lookup_not_owned_by_customer",
                             "customer_id": cust_id,
                         },
+                        versions=versions,
                     )
                 )
-            elif self.control_plane_store is not None:
-                await self.control_plane_store.record_event(
-                    request_id=req_id,
-                    conversation_id=conv_id,
-                    event_type="blocked_attempt",
-                    actor_kind="service",
-                    actor_id="orchestrator",
-                    data={
-                        "reason": "account_lookup_not_owned_by_customer",
-                        "customer_id": cust_id,
-                    },
-                )
+            except ServiceClientError:
+                pass
             return {
                 "found": False,
                 "error": "No matching account found on your profile.",
@@ -430,7 +332,7 @@ class ServicingToolset(BaseToolset):
         )
 
         tools: list[BaseTool] = [
-            self._build_find_account_tool(acc_entries),
+            self._build_find_account_tool(acc_entries, catalog_rows),
             self._build_request_handoff_tool(),
         ]
         for row in catalog_rows:
@@ -457,7 +359,6 @@ class ServicingToolset(BaseToolset):
                         input_schema=skill_spec.input_schema,
                         account_handles=acc_handles,
                         card_handles=card_handles,
-                        dispatch_fn=self.dispatch_fn,
                     )
                 )
         return tools

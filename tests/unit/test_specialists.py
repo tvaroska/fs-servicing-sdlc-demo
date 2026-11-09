@@ -21,6 +21,7 @@ from bank.common.ids import (
 from bank.common.keys import load_agent_keys
 from bank.common.servicing import ServicingPayload
 from bank.common.store import InMemoryBackend
+from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
@@ -39,54 +40,65 @@ async def spec_env(tmp_path: Path):
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(
-        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-        records_store=rec_store,
-    )
-    await cp_store.initialize()
-    core_store = CoreStore(
-        backend=InMemoryBackend(CORE_METADATA),
-        records_store=rec_store,
-        control_plane_store=cp_store,
-    )
-    await core_store.initialize(seed=True)
-
     rec_app = create_records_app(store=rec_store)
-    core_app = create_core_app(store=core_store)
 
-    async with (
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-        ) as rec_client,
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client,
-    ):
-        mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
-        ac_app = create_address_change_app(core_client=core_client, records_client=rec_client)
-        ca_app = create_close_account_app(core_client=core_client, records_client=rec_client)
-        async with (
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
-            ) as mh_client,
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
-            ) as ac_client,
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=ca_app), base_url="http://close-account"
-            ) as ca_client,
-        ):
-            yield {
-                "rec_store": rec_store,
-                "core_store": core_store,
-                "core_client": core_client,
-                "mh_client": mh_client,
-                "ac_client": ac_client,
-                "ca_client": ca_client,
-            }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        cp_store = ControlPlaneStore(
+            backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+            records_client=rec_client,
+        )
+        await cp_store.initialize()
+        cp_app = create_control_plane_app(store=cp_store)
 
-    await core_store.close()
-    await cp_store.close()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client:
+            core_store = CoreStore(
+                backend=InMemoryBackend(CORE_METADATA),
+                records_client=rec_client,
+                control_plane_client=cp_client,
+            )
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                mh_app = create_mail_hold_app(
+                    core_client=core_client, records_client=rec_client
+                )
+                ac_app = create_address_change_app(
+                    core_client=core_client, records_client=rec_client
+                )
+                ca_app = create_close_account_app(
+                    core_client=core_client, records_client=rec_client
+                )
+                async with (
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
+                    ) as mh_client,
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=ac_app),
+                        base_url="http://address-change",
+                    ) as ac_client,
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=ca_app),
+                        base_url="http://close-account",
+                    ) as ca_client,
+                ):
+                    yield {
+                        "rec_store": rec_store,
+                        "rec_client": rec_client,
+                        "core_store": core_store,
+                        "core_client": core_client,
+                        "mh_client": mh_client,
+                        "ac_client": ac_client,
+                        "ca_client": ca_client,
+                    }
+            await core_store.close()
+        await cp_store.close()
     await rec_store.close()
 
 
@@ -130,7 +142,6 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
     mh_client: httpx.AsyncClient = spec_env["mh_client"]
     john_tok = issue_identity_token("CUST001", "customer")
 
-    # 120-day hold must be refused
     r_too_long = await mh_client.post(
         "/",
         headers={"A2A-Version": "1.0"},
@@ -148,7 +159,6 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
     assert art_long["code"] == "hold_exceeds_max_days"
     assert "cannot exceed 90 days" in art_long["errors"][0]
 
-    # Valid 30-day hold prepare + execute
     r_prep = await mh_client.post(
         "/",
         headers={"A2A-Version": "1.0"},
@@ -189,7 +199,6 @@ async def test_address_change_specialist_followup_standardization_and_proposal_m
     ac_client: httpx.AsyncClient = spec_env["ac_client"]
     john_tok = issue_identity_token("CUST001", "customer")
 
-    # Turn 1: Misspelled complete address -> standardized + asks follow-up question
     r1 = await ac_client.post(
         "/",
         headers={"A2A-Version": "1.0"},
@@ -213,7 +222,6 @@ async def test_address_change_specialist_followup_standardization_and_proposal_m
     assert art1["status"] == "input_required"
     assert "apartment number" in art1["question"]
 
-    # Turn 2: Answer follow-up on same conversation -> returns ready with standardized values
     r2 = await ac_client.post(
         "/",
         headers={"A2A-Version": "1.0"},
@@ -239,7 +247,6 @@ async def test_address_change_specialist_followup_standardization_and_proposal_m
     assert art2["values"]["replace_mailing"] is False
     assert art2["facts"]["corrected"] is True
 
-    # Execute with tampered street must be refused by proposal_values_mismatch
     tampered_values = {**art2["values"], "street": "999 Attacker Way"}
     tampered_appr = issue_approval_token(
         aud="address_change",
@@ -285,71 +292,81 @@ async def test_usps_verifier_refuses_street_only_and_stamps_vendor_call_id() -> 
 
 @pytest.mark.asyncio
 async def test_close_account_workflow_compensation_on_close_failure(spec_env: dict) -> None:
-    ca_client: httpx.AsyncClient = spec_env["ca_client"]
     core_client: httpx.AsyncClient = spec_env["core_client"]
+    rec_client: httpx.AsyncClient = spec_env["rec_client"]
     john_tok = issue_identity_token("CUST001", "customer")
 
-    # Prepare close_account for ACC-1001
-    r_prep = await ca_client.post(
-        "/",
-        headers={"A2A-Version": "1.0"},
-        json=_rpc(
-            ServicingPayload(
-                mode="prepare",
-                skill="close_account",
-                values={
-                    "account": "checking ending 1001",
-                    "payout_account": "savings ending 1002",
-                    "reason": "voluntary",
-                },
+    def _fail_close_step() -> None:
+        msg = "Injected test fixture failure in close_account step"
+        raise RuntimeError(msg)
+
+    ca_fault_app = create_close_account_app(
+        core_client=core_client,
+        records_client=rec_client,
+        fail_in_close_hook=_fail_close_step,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=ca_fault_app), base_url="http://close-account-fault"
+    ) as ca_fault_client:
+        r_prep = await ca_fault_client.post(
+            "/",
+            headers={"A2A-Version": "1.0"},
+            json=_rpc(
+                ServicingPayload(
+                    mode="prepare",
+                    skill="close_account",
+                    values={
+                        "account": "checking ending 1001",
+                        "payout_account": "savings ending 1002",
+                        "reason": "voluntary",
+                    },
+                ),
+                identity_token=john_tok,
             ),
-            identity_token=john_tok,
-        ),
-    )
-    art_prep = r_prep.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
-    assert art_prep["status"] == "ready"
-    vals = art_prep["values"]
-    assert vals["account_id"] == "ACC-1001"
-    assert vals["payout_account_id"] == "ACC-1002"
-    assert vals["amount"] == "5200.00"
-
-    appr_tok = issue_approval_token(
-        aud="close_account",
-        sub="CUST001",
-        act="close_account",
-        values=vals,
-        steps=[ApprovalStepRecord(type="consent", at="2026-03-15T00:00:00Z")],
-        policy_hash="pol_1",
-        request_id="req_comp",
-    )
-
-    # Inject simulate_close_failure=True -> transfer runs, close fails, transfer is reversed!
-    r_fail = await ca_client.post(
-        "/",
-        headers={"A2A-Version": "1.0"},
-        json=_rpc(
-            ServicingPayload(
-                mode="execute",
-                skill="close_account",
-                values={**vals, "simulate_close_failure": True},
-            ),
-            identity_token=john_tok,
-            approval_token=appr_tok,
-            request_id="req_comp",
-        ),
-    )
-    art_fail = r_fail.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
-    assert art_fail["status"] == "refused"
-    assert art_fail["code"] == "close_failed_compensated"
-    assert art_fail["facts"]["compensated"] is True
-
-    # Verify ACC-1001 still has its $5,200.00 balance and is still open
-    close_key = str(load_agent_keys()["close_account"]["key"])
-    facts = (
-        await core_client.get(
-            "/customers/CUST001/facts",
-            headers={HEADER_AGENT_KEY: close_key, HEADER_IDENTITY: john_tok},
         )
-    ).json()
-    assert facts["balances"]["ACC-1001"] == "5200.00"
-    assert facts["balances"]["ACC-1002"] == "15000.00"
+        art_prep = r_prep.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+        assert art_prep["status"] == "ready"
+        vals = art_prep["values"]
+        assert vals["account_id"] == "ACC-1001"
+        assert vals["payout_account_id"] == "ACC-1002"
+        assert vals["amount"] == "5200.00"
+
+        appr_tok = issue_approval_token(
+            aud="close_account",
+            sub="CUST001",
+            act="close_account",
+            values=vals,
+            steps=[ApprovalStepRecord(type="consent", at="2026-03-15T00:00:00Z")],
+            policy_hash="pol_1",
+            request_id="req_comp",
+        )
+
+        # Fixture hook fails close step -> transfer runs, close fails, transfer is reversed!
+        r_fail = await ca_fault_client.post(
+            "/",
+            headers={"A2A-Version": "1.0"},
+            json=_rpc(
+                ServicingPayload(
+                    mode="execute",
+                    skill="close_account",
+                    values=vals,
+                ),
+                identity_token=john_tok,
+                approval_token=appr_tok,
+                request_id="req_comp",
+            ),
+        )
+        art_fail = r_fail.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+        assert art_fail["status"] == "refused"
+        assert art_fail["code"] == "close_failed_compensated"
+        assert art_fail["facts"]["compensated"] is True
+
+        close_key = str(load_agent_keys()["close_account"]["key"])
+        facts = (
+            await core_client.get(
+                "/customers/CUST001/facts",
+                headers={HEADER_AGENT_KEY: close_key, HEADER_IDENTITY: john_tok},
+            )
+        ).json()
+        assert facts["balances"]["ACC-1001"] == "5200.00"
+        assert facts["balances"]["ACC-1002"] == "15000.00"

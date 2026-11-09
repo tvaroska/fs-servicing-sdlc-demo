@@ -1,4 +1,4 @@
-"""Async A2A v1.0 client from Channel (`:8300`) to Orchestrator (`:8100`, Build Plan §3.6)."""
+"""Async A2A v1.0 client from Channel (`:8300`) to Orchestrator (`:8100`, `ADR-012`)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from bank.common.clients import A2AClient, ServiceClientError
 from bank.common.ids import (
     META_CONVERSATION_ID,
     META_IDENTITY,
@@ -18,7 +19,7 @@ DEFAULT_ORCHESTRATOR_URL = "http://localhost:8100"
 
 
 class OrchestratorClient:
-    """Sends A2A v1.0 `SendMessage` requests to the Orchestrator with identity metadata."""
+    """Sends A2A v1.0 `SendMessage` requests to the Orchestrator via pooled `A2AClient`."""
 
     def __init__(
         self,
@@ -26,12 +27,16 @@ class OrchestratorClient:
         http_client: httpx.AsyncClient | None = None,
         orchestrator_url: str | None = None,
     ) -> None:
-        self.http_client = http_client
         self.orchestrator_url: str = (
             orchestrator_url
             or os.getenv("FS_ORCHESTRATOR_URL")
             or DEFAULT_ORCHESTRATOR_URL
         )
+        named = {"orchestrator": http_client} if http_client is not None else None
+        self._a2a = A2AClient(named_clients=named)
+
+    async def aclose(self) -> None:
+        await self._a2a.aclose()
 
     async def send_message(
         self,
@@ -72,26 +77,22 @@ class OrchestratorClient:
             },
         }
 
-        if self.http_client is not None:
-            resp = await self.http_client.post(
-                "/", json=rpc_body, headers={"A2A-Version": "1.0"}
+        try:
+            env = await self._a2a.send_rpc(
+                target_name="orchestrator",
+                target_url=self.orchestrator_url,
+                rpc_body=rpc_body,
             )
-        else:
-            async with httpx.AsyncClient(base_url=self.orchestrator_url, timeout=30.0) as client:
-                resp = await client.post(
-                    "/", json=rpc_body, headers={"A2A-Version": "1.0"}
-                )
-
-        if resp.status_code != 200:
+        except ServiceClientError as exc:
             return {
                 "task_id": task_id or conversation_id,
                 "status": "failed",
-                "response": f"Orchestrator returned HTTP {resp.status_code}",
+                "code": exc.code,
+                "response": exc.message,
                 "approval_card": None,
             }
 
-        body = resp.json()
-        raw_res = body.get("result") or {}
+        raw_res = env.result or {}
         raw_task = raw_res.get("task")
         task_obj: dict[str, Any] = (
             dict(raw_task)

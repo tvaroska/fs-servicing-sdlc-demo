@@ -1,4 +1,4 @@
-"""A2A v1.0 Starlette server for the Address Change specialist (`:8201`)."""
+"""A2A v1.0 Starlette server for the Address Change specialist (`:8201`, Pass E1)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from google.adk.models.base_llm import BaseLlm
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.clients import CoreClient, EgressClient, RecordsClient
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from specialists.address_change.address_check import AddressVerifier
 from specialists.address_change.agent import build_address_change_agent
@@ -79,10 +80,12 @@ AGENT_CARD: AgentCard = build_address_change_card()
 def create_address_change_app(
     *,
     verifier: AddressVerifier | None = None,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
-    records_client: httpx.AsyncClient | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
+    egress_client: EgressClient | httpx.AsyncClient | None = None,
+    egress_url: str | None = None,
     llm: BaseLlm | None = None,
     agent_url: str | None = None,
 ) -> Starlette:
@@ -91,6 +94,8 @@ def create_address_change_app(
         verifier=verifier,
         core_client=core_client,
         core_url=core_url,
+        egress_client=egress_client,
+        egress_url=egress_url,
         llm=llm,
     )
     executor = ServicingAgentExecutor(
@@ -114,4 +119,3 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", str(PORT)))
     uvicorn.run(create_address_change_app(), host="0.0.0.0", port=port)
-

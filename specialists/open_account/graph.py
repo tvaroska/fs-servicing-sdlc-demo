@@ -1,11 +1,8 @@
-"""LangGraph `StateGraph` for Open Account (`:8203`, Build Plan §3.8)."""
+"""LangGraph `StateGraph` for Open Account (`:8203`, Build Plan §3.8, Pass E1)."""
 
 from __future__ import annotations
 
-import asyncio
-import os
-from collections.abc import Callable, Coroutine
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypedDict
@@ -14,23 +11,14 @@ import httpx
 import yaml
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.utils.runnable import RunnableCallable
 
 from bank.common.approval import ApprovalTokenError, verify_approval_token
+from bank.common.clients import CoreClient, ServiceClientError
 from bank.common.identity import IdentityTokenError, verify_identity_token
-from bank.common.ids import (
-    HEADER_AGENT_KEY,
-    HEADER_APPROVAL,
-    HEADER_IDEMPOTENCY_STEP,
-    HEADER_IDENTITY,
-    HEADER_REQUEST_ID,
-)
-from bank.common.keys import load_agent_keys
 from bank.common.money import MoneyError, format_money, parse_money
 from bank.common.servicing import ServiceResult, ServicingPayload
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_CORE_URL = "http://localhost:8020"
 DEFAULT_SANCTIONS_PATH = REPO_ROOT / "config" / "sanctions.yaml"
 DEFAULT_DISCLOSURE_PATH = REPO_ROOT / "config" / "disclosures" / "savings-v1.md"
 DISCLOSURE_ID = "savings-v1"
@@ -69,26 +57,6 @@ class OpenAccountState(TypedDict, total=False):
     service_result: dict[str, Any]
 
 
-def _dual_node(
-    async_fn: Callable[[OpenAccountState], Coroutine[Any, Any, dict[str, Any]]],
-) -> Any:
-    """Wrap an async LangGraph node so both `graph.ainvoke` and `graph.invoke` work."""
-
-    def _sync_fn(state: OpenAccountState) -> dict[str, Any]:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(async_fn(state))
-
-        def _run_in_thread() -> dict[str, Any]:
-            return asyncio.run(async_fn(state))
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(_run_in_thread).result()
-
-    return RunnableCallable(_sync_fn, async_fn)
-
-
 def _match_funding_account(
     accounts: list[dict[str, Any]],
     handle_or_id: str | None,
@@ -112,7 +80,7 @@ def _match_funding_account(
 
 def build_open_account_graph(
     *,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
     sanctions_path: Path | None = None,
     disclosure_path: Path | None = None,
@@ -120,27 +88,10 @@ def build_open_account_graph(
     fail_in_open_hook: Callable[[], None] | None = None,
 ) -> Any:
     """Build and compile the Open Account `StateGraph` with an `InMemorySaver` checkpointer."""
-    resolved_core_url = (core_url or os.getenv("FS_CORE_URL") or DEFAULT_CORE_URL).rstrip("/")
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent="open_account")
     resolved_sanctions = sanctions_path or DEFAULT_SANCTIONS_PATH
     resolved_disclosure = disclosure_path or DEFAULT_DISCLOSURE_PATH
     active_checkpointer = checkpointer if checkpointer is not None else InMemorySaver()
-
-    def _agent_key() -> str:
-        return str(load_agent_keys()["open_account"]["key"])
-
-    async def _core_get(path: str, headers: dict[str, str]) -> httpx.Response:
-        if core_client is not None:
-            return await core_client.get(path, headers=headers)
-        async with httpx.AsyncClient(base_url=resolved_core_url, timeout=10.0) as client:
-            return await client.get(path, headers=headers)
-
-    async def _core_post(
-        path: str, headers: dict[str, str], payload: dict[str, Any]
-    ) -> httpx.Response:
-        if core_client is not None:
-            return await core_client.post(path, headers=headers, json=payload)
-        async with httpx.AsyncClient(base_url=resolved_core_url, timeout=10.0) as client:
-            return await client.post(path, headers=headers, json=payload)
 
     def _route_mode(state: OpenAccountState) -> str:
         if state.get("mode") == "execute":
@@ -201,26 +152,23 @@ def build_open_account_graph(
                 ).model_dump(mode="json")
             }
 
-        facts_resp = await _core_get(
-            f"/customers/{claims.sub}/facts",
-            headers={
-                HEADER_AGENT_KEY: _agent_key(),
-                HEADER_IDENTITY: identity_token,
-                HEADER_REQUEST_ID: request_id,
-            },
-        )
-        if facts_resp.status_code != 200:
-            body = facts_resp.json()
+        try:
+            facts_data = await core_typed.get_customer_facts(
+                claims.sub,
+                identity_token=identity_token,
+                request_id=request_id,
+                agent_name="open_account",
+            )
+        except ServiceClientError as exc:
             return {
                 "service_result": ServiceResult(
                     status="refused",
-                    code=str(body.get("code") or "core_facts_failed"),
-                    errors=[str(body.get("message") or "Unable to fetch customer facts")],
+                    code=exc.code or "core_facts_failed",
+                    errors=[exc.message],
                 ).model_dump(mode="json")
             }
 
-        facts_data = facts_resp.json()
-        accounts = list(facts_data.get("accounts") or [])
+        accounts = list(facts_data.accounts)
         raw_funding = str(
             values.get("funding_account") or values.get("funding_account_id") or ""
         ).strip()
@@ -261,9 +209,17 @@ def build_open_account_graph(
                 ).model_dump(mode="json")
             }
 
-        customer_name = str(
-            values.get("applicant_name") or facts_data.get("full_name") or claims.sub
-        )
+        # Step 2.h: Screen strictly the full_name on file in Core (never caller applicant_name)
+        customer_name = str(facts_data.full_name).strip()
+        if not customer_name:
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="missing_customer_name",
+                    errors=["Customer full name on file in Core is missing"],
+                ).model_dump(mode="json")
+            }
+
         return {
             "customer_id": claims.sub,
             "customer_name": customer_name,
@@ -280,34 +236,63 @@ def build_open_account_graph(
         return "sanctions"
 
     async def sanctions_node(state: OpenAccountState) -> dict[str, Any]:
-        raw = (
-            yaml.safe_load(resolved_sanctions.read_text(encoding="utf-8"))
-            if resolved_sanctions.exists()
-            else {}
-        )
+        if not resolved_sanctions.is_file():
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="missing_sanctions_list",
+                    errors=["Sanctions screening list file is missing"],
+                ).model_dump(mode="json")
+            }
+        raw = yaml.safe_load(resolved_sanctions.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or not isinstance(raw.get("sanctioned_names"), list):
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="invalid_sanctions_list",
+                    errors=["Sanctions screening list file is malformed"],
+                ).model_dump(mode="json")
+            }
         sanctioned = {
-            str(n).strip().lower() for n in (raw.get("sanctioned_names") or []) if str(n).strip()
+            str(n).strip().lower() for n in raw["sanctioned_names"] if str(n).strip()
         }
         candidate = str(state.get("customer_name") or "").strip().lower()
-        values = dict(state.get("values") or {})
-        override_name = str(values.get("applicant_name") or "").strip().lower()
-        hit = bool(
-            (candidate and candidate in sanctioned)
-            or (override_name and override_name in sanctioned)
-            or values.get("sanctions_hit") is True
-        )
+        hit = bool(candidate and candidate in sanctioned)
         return {"sanctions_hit": hit}
 
-    async def disclosure_node(_state: OpenAccountState) -> dict[str, Any]:
-        text = (
-            resolved_disclosure.read_text(encoding="utf-8").strip()
-            if resolved_disclosure.exists()
-            else "Savings Account Disclosure (savings-v1): 3.75% APY, $25 minimum deposit."
-        )
+    def _after_sanctions(state: OpenAccountState) -> str:
+        if state.get("service_result"):
+            return END
+        return "disclosure"
+
+    async def disclosure_node(state: OpenAccountState) -> dict[str, Any]:
+        del state
+        if not resolved_disclosure.is_file():
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="missing_disclosure_file",
+                    errors=["Required savings disclosure file is missing"],
+                ).model_dump(mode="json")
+            }
+        text = resolved_disclosure.read_text(encoding="utf-8").strip()
+        if not text:
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="empty_disclosure_file",
+                    errors=["Required savings disclosure file is empty"],
+                ).model_dump(mode="json")
+            }
         return {
             "disclosure_id": DISCLOSURE_ID,
             "disclosure_text": text,
         }
+
+    def _after_disclosure(state: OpenAccountState) -> str:
+        if state.get("service_result"):
+            return END
+        return "ready"
 
     async def ready_node(state: OpenAccountState) -> dict[str, Any]:
         account_type = str(state["account_type"])
@@ -402,6 +387,7 @@ def build_open_account_graph(
                 expected_sub=id_claims.sub,
                 expected_act="open_account",
                 expected_values=approved_values,
+                expected_step="open",
             )
         except ApprovalTokenError as exc:
             return {
@@ -433,41 +419,35 @@ def build_open_account_graph(
         if not funding_id:
             return {"funded": True, "transfer_receipt": {}}
 
+        account_type = str(state["account_type"])
         deposit_str = str(state["deposit_str"])
-        approved_values = dict(state["approved_values"])
         identity_token = str(state["identity_token"])
         approval_token = str(state["approval_token"])
         request_id = str(state.get("request_id") or "req_open_exec")
 
-        resp = await _core_post(
-            f"/accounts/{funding_id}/transfer",
-            headers={
-                HEADER_AGENT_KEY: _agent_key(),
-                HEADER_IDENTITY: identity_token,
-                HEADER_APPROVAL: approval_token,
-                HEADER_IDEMPOTENCY_STEP: "fund",
-                HEADER_REQUEST_ID: request_id,
-            },
-            payload={
-                "to_account_id": "NEW_ACCOUNT",
-                "amount": deposit_str,
-                "expected_action": "open_account",
-                "approved_values": approved_values,
-            },
-        )
-        if resp.status_code != 200:
-            body = resp.json()
+        try:
+            rcpt_model = await core_typed.fund_account_open(
+                account_type=account_type,
+                initial_deposit=deposit_str,
+                funding_account_id=funding_id,
+                identity_token=identity_token,
+                approval_token=approval_token,
+                idempotency_step="fund",
+                request_id=request_id,
+                agent_name="open_account",
+            )
+        except ServiceClientError as exc:
             return {
                 "service_result": ServiceResult(
                     status="refused",
-                    code=str(body.get("code") or "fund_failed"),
-                    errors=[str(body.get("message") or "Funding transfer failed")],
+                    code=exc.code or "fund_failed",
+                    errors=[exc.message],
                 ).model_dump(mode="json")
             }
 
         return {
             "funded": True,
-            "transfer_receipt": resp.json(),
+            "transfer_receipt": rcpt_model.model_dump(mode="json"),
         }
 
     def _after_fund(state: OpenAccountState) -> str:
@@ -485,41 +465,33 @@ def build_open_account_graph(
         account_type = str(state["account_type"])
         deposit_str = str(state["deposit_str"])
         funding_id = str(state.get("funding_account_id") or "")
-        approved_values = dict(state["approved_values"])
         identity_token = str(state["identity_token"])
         approval_token = str(state["approval_token"])
         request_id = str(state.get("request_id") or "req_open_exec")
 
-        resp = await _core_post(
-            "/accounts/open",
-            headers={
-                HEADER_AGENT_KEY: _agent_key(),
-                HEADER_IDENTITY: identity_token,
-                HEADER_APPROVAL: approval_token,
-                HEADER_IDEMPOTENCY_STEP: "open",
-                HEADER_REQUEST_ID: request_id,
-            },
-            payload={
-                "account_type": account_type,
-                "initial_deposit": deposit_str,
-                "funding_account_id": funding_id or None,
-                "already_funded": bool(funding_id),
-                "approved_values": approved_values,
-            },
-        )
-        if resp.status_code != 200:
-            body = resp.json()
+        try:
+            rcpt_model = await core_typed.open_account(
+                account_type=account_type,
+                initial_deposit=deposit_str,
+                funding_account_id=funding_id or None,
+                identity_token=identity_token,
+                approval_token=approval_token,
+                idempotency_step="open",
+                request_id=request_id,
+                agent_name="open_account",
+            )
+        except ServiceClientError as exc:
             return {
                 "service_result": ServiceResult(
                     status="refused",
-                    code=str(body.get("code") or "open_failed"),
-                    errors=[str(body.get("message") or "Account creation failed")],
+                    code=exc.code or "open_failed",
+                    errors=[exc.message],
                 ).model_dump(mode="json")
             }
 
         return {
             "opened": True,
-            "open_receipt": resp.json(),
+            "open_receipt": rcpt_model.model_dump(mode="json"),
         }
 
     def _after_open(state: OpenAccountState) -> str:
@@ -554,15 +526,15 @@ def build_open_account_graph(
         return {"service_result": res.model_dump(mode="json")}
 
     builder: StateGraph[OpenAccountState] = StateGraph(OpenAccountState)
-    builder.add_node("eligibility", _dual_node(eligibility_node))
-    builder.add_node("sanctions", _dual_node(sanctions_node))
-    builder.add_node("disclosure", _dual_node(disclosure_node))
-    builder.add_node("ready", _dual_node(ready_node))
+    builder.add_node("eligibility", eligibility_node)
+    builder.add_node("sanctions", sanctions_node)
+    builder.add_node("disclosure", disclosure_node)
+    builder.add_node("ready", ready_node)
 
-    builder.add_node("verify_token", _dual_node(verify_token_node))
-    builder.add_node("fund", _dual_node(fund_node))
-    builder.add_node("open", _dual_node(open_node))
-    builder.add_node("receipt", _dual_node(receipt_node))
+    builder.add_node("verify_token", verify_token_node)
+    builder.add_node("fund", fund_node)
+    builder.add_node("open", open_node)
+    builder.add_node("receipt", receipt_node)
 
     builder.add_conditional_edges(
         START,
@@ -580,8 +552,22 @@ def build_open_account_graph(
             END: END,
         },
     )
-    builder.add_edge("sanctions", "disclosure")
-    builder.add_edge("disclosure", "ready")
+    builder.add_conditional_edges(
+        "sanctions",
+        _after_sanctions,
+        {
+            "disclosure": "disclosure",
+            END: END,
+        },
+    )
+    builder.add_conditional_edges(
+        "disclosure",
+        _after_disclosure,
+        {
+            "ready": "ready",
+            END: END,
+        },
+    )
     builder.add_edge("ready", END)
 
     builder.add_conditional_edges(
@@ -623,7 +609,6 @@ async def run_open_account_graph(
     thread_id = f"{payload.mode}_{task_id}"
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
 
-    # Check if we are resuming an interrupted/failed execute run on the same task_id
     state_snapshot = await graph.aget_state(config)
     if (
         payload.mode == "execute"

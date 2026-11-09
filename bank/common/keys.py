@@ -8,6 +8,7 @@ all loaders fail closed with `MissingKeyMaterialError` when key files are missin
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 from pathlib import Path
@@ -29,10 +30,13 @@ KEY_NAMES: tuple[str, ...] = (
 SERVICE_NAMES: tuple[str, ...] = (
     "orchestrator",
     "control_plane",
+    "records",
     "core",
     "channel",
     "egress",
     "model_gateway",
+    "registrar",
+    "auditor",
     "address_change",
     "mail_hold",
     "open_account",
@@ -41,6 +45,8 @@ SERVICE_NAMES: tuple[str, ...] = (
 
 AGENT_SCOPES: dict[str, list[str]] = {
     "orchestrator": ["handles:read", "facts:read"],
+    "control_plane": ["facts:read", "handles:read"],
+    "egress": ["handles:read"],
     "address_change": ["facts:read", "address:write"],
     "mail_hold": ["facts:read", "mail_hold:write"],
     "open_account": [
@@ -249,6 +255,43 @@ def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     return result
 
 
+def hash_key_material(raw_key: str) -> str:
+    """Return hex SHA-256 digest of a static service/agent/model/egress key."""
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def load_customer_hmac_key(secrets_dir: Path | None = None) -> str:
+    """Load `customer_hmac.key` (or `services/<name>.yaml` fallback), failing closed if missing."""
+    base = secrets_dir or get_secrets_dir()
+    path = base / "customer_hmac.key"
+    if path.is_file():
+        val = path.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+        raise _missing_error(path, "empty customer_hmac.key")
+    for _, bundle in _iter_scoped_service_bundles(base):
+        scoped = str(bundle.get("customer_hmac_key") or "").strip()
+        if scoped:
+            return scoped
+    raise _missing_error(path)
+
+
+def load_otp_hmac_key(secrets_dir: Path | None = None) -> str:
+    """Load `otp_hmac.key` (or `services/control_plane.yaml`), failing closed if missing."""
+    base = secrets_dir or get_secrets_dir()
+    path = base / "otp_hmac.key"
+    if path.is_file():
+        val = path.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+        raise _missing_error(path, "empty otp_hmac.key")
+    for _, bundle in _iter_scoped_service_bundles(base):
+        scoped = str(bundle.get("otp_hmac_key") or "").strip()
+        if scoped:
+            return scoped
+    raise _missing_error(path)
+
+
 def get_all_keys_for_agent(agent_name: str, secrets_dir: Path | None = None) -> list[str]:
     """Return all static keys (service, core agent, model, egress) held by `agent_name`."""
     keys: list[str] = []
@@ -276,6 +319,8 @@ def require_service_keys_present(
     need_agent_keys: bool = False,
     need_model_keys: bool = False,
     need_egress_keys: bool = False,
+    need_customer_hmac_key: bool = False,
+    need_otp_hmac_key: bool = False,
 ) -> None:
     """Validate that required key files exist before a service starts."""
     for name in private_keys:
@@ -290,6 +335,10 @@ def require_service_keys_present(
         load_model_keys(secrets_dir)
     if need_egress_keys:
         load_egress_keys(secrets_dir)
+    if need_customer_hmac_key:
+        load_customer_hmac_key(secrets_dir)
+    if need_otp_hmac_key:
+        load_otp_hmac_key(secrets_dir)
 
 
 def _write_secret_file(path: Path, content: bytes | str) -> None:
@@ -308,6 +357,11 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
         priv_pem, pub_pem = generate_ed25519_keypair_pem()
         _write_secret_file(target / f"{name}.ed25519", priv_pem)
         _write_secret_file(target / f"{name}.ed25519.pub", pub_pem)
+
+    customer_hmac_key = f"chmac_{secrets.token_urlsafe(32)}"
+    otp_hmac_key = f"ohmac_{secrets.token_urlsafe(32)}"
+    _write_secret_file(target / "customer_hmac.key", f"{customer_hmac_key}\n")
+    _write_secret_file(target / "otp_hmac.key", f"{otp_hmac_key}\n")
 
     service_keys = {
         svc: f"svc_{svc}_{secrets.token_urlsafe(32)}" for svc in SERVICE_NAMES
@@ -355,6 +409,12 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
             bundle["model_key"] = model_keys[svc]
         if svc in egress_keys:
             bundle["egress_key"] = egress_keys[svc]
+        if svc in {"records", "auditor"}:
+            bundle["customer_hmac_key"] = customer_hmac_key
+        if svc == "control_plane":
+            bundle["otp_hmac_key"] = otp_hmac_key
+        if svc in {"egress", "auditor", "records"}:
+            bundle["card_vendor_credential"] = egress_keys["card_vendor_credential"]
         _write_secret_file(
             services_dir / f"{svc}.yaml",
             yaml.safe_dump(bundle, sort_keys=True),

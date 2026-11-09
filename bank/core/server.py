@@ -1,4 +1,4 @@
-"""FastAPI server for simulated Core Banking (`:8020`, Build Plan §3.3)."""
+"""FastAPI server for simulated Core Banking (`:8020`, Build Plan §3.3, Pass E1)."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from bank.core.rules import (
     cancel_customer_card,
     close_customer_account,
     create_mail_hold,
+    fund_new_account,
     get_customer_facts,
     list_card_reconciliation,
     open_new_account,
@@ -41,7 +42,6 @@ class AddressUpdateRequest(BaseModel):
     state: str
     zip_code: str
     replace_mailing: bool = False
-    approved_values: dict[str, Any] | None = None
 
 
 class MailHoldCreateRequest(BaseModel):
@@ -49,30 +49,34 @@ class MailHoldCreateRequest(BaseModel):
     end_date: str
 
 
+class AccountFundRequest(BaseModel):
+    account_type: str
+    initial_deposit: Any
+    funding_account_id: str
+
+
 class AccountOpenRequest(BaseModel):
     account_type: str
     initial_deposit: Any
     funding_account_id: str | None = None
-    already_funded: bool = False
-    approved_values: dict[str, Any] | None = None
 
 
 class AccountTransferRequest(BaseModel):
     to_account_id: str
     amount: Any
-    expected_action: str = "close_account"
-    approved_values: dict[str, Any] | None = None
+    reason: str = "voluntary"
 
 
 class AccountCloseRequest(BaseModel):
     payout_account_id: str | None = None
     reason: str = "voluntary"
-    approved_values: dict[str, Any] | None = None
 
 
 class CardCancelRequest(BaseModel):
-    expected_action: str = "close_account"
-    approved_values: dict[str, Any] | None = None
+    account_id: str | None = None
+    payout_account_id: str | None = None
+    amount: str | None = None
+    reason: str = "voluntary"
 
 
 def _error_response(exc: CoreAuthError | CoreRuleError) -> JSONResponse:
@@ -142,6 +146,7 @@ def create_core_app(
                 identity_token,
                 expected_customer_id=customer_id,
                 agent_name=agent_name,
+                allow_trusted_service_read=True,
                 request_id=request_id,
             )
             return await get_customer_handles(core_store, customer_id)
@@ -164,6 +169,7 @@ def create_core_app(
                 identity_token,
                 expected_customer_id=customer_id,
                 agent_name=agent_name,
+                allow_trusted_service_read=True,
                 request_id=request_id,
             )
             return await get_customer_facts(core_store, customer_id)
@@ -199,7 +205,6 @@ def create_core_app(
                 state=req.state,
                 zip_code=req.zip_code,
                 replace_mailing=req.replace_mailing,
-                approved_values=req.approved_values,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
                 agent_name=agent_name,
@@ -237,6 +242,40 @@ def create_core_app(
         except (CoreAuthError, CoreRuleError) as exc:
             return _error_response(exc)
 
+    @app.post("/accounts/open/fund")
+    async def post_accounts_open_fund(
+        req: AccountFundRequest,
+        agent_key: str | None = Header(default=None, alias=HEADER_AGENT_KEY),
+        identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+        approval_token: str | None = Header(default=None, alias=HEADER_APPROVAL),
+        idempotency_step: str | None = Header(default=None, alias=HEADER_IDEMPOTENCY_STEP),
+        request_id: str = Header(default="req_core", alias=HEADER_REQUEST_ID),
+    ) -> Any:
+        try:
+            agent_name = await verify_agent_caller(
+                core_store, agent_key, "accounts:transfer", request_id=request_id
+            )
+            claims = await verify_customer_scope(
+                core_store,
+                identity_token,
+                expected_customer_id=None,
+                agent_name=agent_name,
+                request_id=request_id,
+            )
+            return await fund_new_account(
+                core_store,
+                customer_id=claims.sub,
+                account_type=req.account_type,
+                initial_deposit=req.initial_deposit,
+                funding_account_id=req.funding_account_id,
+                approval_token=approval_token,
+                idempotency_step=idempotency_step,
+                agent_name=agent_name,
+                request_id=request_id,
+            )
+        except (CoreAuthError, CoreRuleError) as exc:
+            return _error_response(exc)
+
     @app.post("/accounts/open")
     async def post_accounts_open(
         req: AccountOpenRequest,
@@ -263,8 +302,6 @@ def create_core_app(
                 account_type=req.account_type,
                 initial_deposit=req.initial_deposit,
                 funding_account_id=req.funding_account_id,
-                already_funded=req.already_funded,
-                approved_values=req.approved_values,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
                 agent_name=agent_name,
@@ -300,8 +337,7 @@ def create_core_app(
                 from_account_id=account_id,
                 to_account_id=req.to_account_id,
                 amount=req.amount,
-                expected_action=req.expected_action,
-                approved_values=req.approved_values,
+                reason=req.reason,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
                 agent_name=agent_name,
@@ -337,7 +373,6 @@ def create_core_app(
                 account_id=account_id,
                 payout_account_id=req.payout_account_id,
                 reason=req.reason,
-                approved_values=req.approved_values,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
                 agent_name=agent_name,
@@ -356,6 +391,7 @@ def create_core_app(
         idempotency_step: str | None = Header(default=None, alias=HEADER_IDEMPOTENCY_STEP),
         request_id: str = Header(default="req_core", alias=HEADER_REQUEST_ID),
     ) -> Any:
+        del req
         try:
             agent_name = await verify_agent_caller(
                 core_store, agent_key, "cards:cancel", request_id=request_id
@@ -371,8 +407,6 @@ def create_core_app(
                 core_store,
                 customer_id=claims.sub,
                 card_id=card_id,
-                expected_action=req.expected_action if req else "close_account",
-                approved_values=req.approved_values if req else None,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
                 agent_name=agent_name,
@@ -421,4 +455,3 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", "8020"))
     uvicorn.run(create_core_app(), host="0.0.0.0", port=port)
-

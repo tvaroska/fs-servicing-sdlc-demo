@@ -26,6 +26,7 @@ from bank.common.servicing import (
 from bank.common.store import InMemoryBackend
 from bank.control_plane.catalog import upload_vendor_card
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -326,21 +327,29 @@ async def test_typescript_signed_v1_and_v2_cards_verify_in_python() -> None:
     assert v2_ext.skills["replace_card"].data_scope == ["card_token", "mailing_address"]
 
     # Also verify control-plane upload accepts both TypeScript-signed cards
+    import httpx
+
     rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA))
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(
-        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-        records_store=rec_store,
-    )
-    await cp_store.initialize()
-    entry_v1 = await upload_vendor_card(
-        cp_store, card=v1_card, staff_id="dana", request_id="req_ts_v1"
-    )
-    assert entry_v1["status"] == "pending"
-    assert entry_v1["card"]["version"] == "1.0.0"
+    rec_app = create_records_app(store=rec_store)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        cp_store = ControlPlaneStore(
+            backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+            records_client=rec_client,
+        )
+        await cp_store.initialize()
+        entry_v1 = await upload_vendor_card(
+            cp_store, card=v1_card, staff_id="dana", request_id="req_ts_v1"
+        )
+        assert entry_v1["status"] == "pending"
+        assert entry_v1["card"]["version"] == "1.0.0"
 
-    entry_v2 = await upload_vendor_card(
-        cp_store, card=v2_card, staff_id="dana", request_id="req_ts_v2"
-    )
-    assert entry_v2["status"] == "pending"
-    assert entry_v2["card"]["version"] == "2.0.0"
+        entry_v2 = await upload_vendor_card(
+            cp_store, card=v2_card, staff_id="dana", request_id="req_ts_v2"
+        )
+        assert entry_v2["status"] == "pending"
+        assert entry_v2["card"]["version"] == "2.0.0"
+        await cp_store.close()
+    await rec_store.close()

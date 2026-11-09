@@ -1,4 +1,4 @@
-"""Catalog lifecycle: deploy registration, vendor JWS check, review, dual approval, suspend."""
+"""Catalog lifecycle: deploy registration, vendor JWS check, policy check, dual sign-off."""
 
 from __future__ import annotations
 
@@ -10,8 +10,14 @@ import yaml
 from a2a.types import AgentCard
 
 from bank.common.canonical import sha256_canonical
-from bank.common.keys import REPO_ROOT, get_all_keys_for_agent, load_public_key_pem
+from bank.common.keys import (
+    REPO_ROOT,
+    get_all_keys_for_agent,
+    hash_key_material,
+    load_public_key_pem,
+)
 from bank.common.servicing import (
+    ServicingExtensionParams,
     agent_card_to_dict,
     dict_to_agent_card,
     extract_servicing_extension,
@@ -34,6 +40,25 @@ PERSONAL_DATA_FIELDS: frozenset[str] = frozenset(
         "account_id",
     }
 )
+
+
+def _validate_skills_have_policy_entries(
+    store: ControlPlaneStore,
+    card_model: AgentCard,
+    ext: ServicingExtensionParams,
+) -> None:
+    """Refuse any catalog agent whose skills are missing from `config/policy.yaml`."""
+    declared_skills = {str(sk.id) for sk in (card_model.skills or [])} | set(ext.skills.keys())
+    if not declared_skills:
+        msg = f"Agent card {card_model.name!r} declares zero skills"
+        raise ValueError(msg)
+    unmapped = sorted(sk for sk in declared_skills if not store.policy.has_action(sk))
+    if unmapped:
+        msg = (
+            f"Catalog refuses agent {card_model.name!r}: skill(s) {unmapped} "
+            "have no policy entry in policy.yaml"
+        )
+        raise ValueError(msg)
 
 
 def _detect_broad_personal_data(
@@ -85,13 +110,11 @@ async def register_internal_agent(
     image_digest: str,
     request_id: str = "req_deploy",
 ) -> dict[str, Any]:
-    """Register or update an internal specialist card and digest (`POST /catalog/register`).
-
-    Never auto-approves: a new agent starts in `pending`, and an existing approved
-    agent stays `approved` only if both `card_sha` and `image_digest` are unchanged.
-    """
+    """Register or update an internal specialist card and digest (`POST /catalog/register`)."""
     card_model = dict_to_agent_card(card)
     ext = extract_servicing_extension(card_model)
+    _validate_skills_have_policy_entries(store, card_model, ext)
+
     card_dict = agent_card_to_dict(card_model)
     card_sha = sha256_canonical(card_dict)
     default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
@@ -143,8 +166,6 @@ async def register_internal_agent(
     await store.record_event(
         request_id=request_id,
         event_type="catalog_registered",
-        actor_kind="service",
-        actor_id="control_plane",
         data={
             "agent": card_model.name,
             "kind": "internal",
@@ -212,10 +233,13 @@ async def upload_vendor_card(
     card: Mapping[str, Any],
     staff_id: str,
     request_id: str = "req_catalog",
+    identity_token: str | None = None,
 ) -> dict[str, Any]:
-    """Verify a signed vendor AgentCard against `vendors.yaml` and set status to `pending`."""
+    """Verify a signed vendor AgentCard against `vendors.yaml` and `policy.yaml` (`pending`)."""
     card_model = dict_to_agent_card(card)
     ext = extract_servicing_extension(card_model)
+    _validate_skills_have_policy_entries(store, card_model, ext)
+
     pub_pem = _load_vendor_public_key(card_model.name, store.vendors_path)
     if not verify_agent_card_signature(card_model, pub_pem):
         msg = f"Invalid Ed25519 JWS signature on vendor card {card_model.name!r}"
@@ -251,6 +275,7 @@ async def upload_vendor_card(
         event_type="catalog_registered",
         actor_kind="staff",
         actor_id=staff_id,
+        identity_token=identity_token,
         data={
             "agent": card_model.name,
             "kind": "vendor",
@@ -270,6 +295,7 @@ async def review_catalog_agent(
     decision: str,
     data_scopes: Mapping[str, list[str]],
     request_id: str = "req_catalog",
+    identity_token: str | None = None,
 ) -> dict[str, Any]:
     """Record `risk` review (`Dana`) and compute the `broad_personal_data` warning flag."""
     existing = await store.backend.select_one("catalog", where={"name": name})
@@ -277,7 +303,10 @@ async def review_catalog_agent(
         msg = f"Agent {name!r} not found in catalog"
         raise KeyError(msg)
 
-    ext = extract_servicing_extension(existing["card"])
+    card_model = dict_to_agent_card(existing["card"])
+    ext = extract_servicing_extension(card_model)
+    _validate_skills_have_policy_entries(store, card_model, ext)
+
     all_skills = set(ext.skills.keys())
     broad_flag = _detect_broad_personal_data(data_scopes, all_skills)
 
@@ -311,6 +340,7 @@ async def review_catalog_agent(
         event_type="catalog_reviewed",
         actor_kind="staff",
         actor_id=reviewer_id,
+        identity_token=identity_token,
         data={
             "agent": name,
             "decision": decision,
@@ -336,6 +366,7 @@ async def second_approve_catalog_agent(
     decision: str,
     reason: str | None = None,
     request_id: str = "req_catalog",
+    identity_token: str | None = None,
 ) -> dict[str, Any]:
     """Record `coo` second approval or send-back (`reviewer != approver_id`)."""
     existing = await store.backend.select_one("catalog", where={"name": name})
@@ -348,6 +379,10 @@ async def second_approve_catalog_agent(
     if existing.get("reviewed_by") == approver_id:
         msg = "Second approver must be a different person from the reviewer"
         raise ValueError(msg)
+
+    card_model = dict_to_agent_card(existing["card"])
+    ext = extract_servicing_extension(card_model)
+    _validate_skills_have_policy_entries(store, card_model, ext)
 
     if decision == "send_back":
         if not reason or not reason.strip():
@@ -368,6 +403,7 @@ async def second_approve_catalog_agent(
             event_type="catalog_sent_back",
             actor_kind="staff",
             actor_id=approver_id,
+            identity_token=identity_token,
             data={
                 "agent": name,
                 "reason": reason.strip(),
@@ -393,6 +429,7 @@ async def second_approve_catalog_agent(
             event_type="catalog_second_approval",
             actor_kind="staff",
             actor_id=approver_id,
+            identity_token=identity_token,
             data={
                 "agent": name,
                 "status": "approved",
@@ -421,8 +458,9 @@ async def suspend_catalog_agent(
     staff_id: str,
     reason: str = "incident_reported",
     request_id: str = "req_catalog",
+    identity_token: str | None = None,
 ) -> dict[str, Any]:
-    """Suspend an agent and add its keys to the revoked list (`/catalog/{name}/suspend`)."""
+    """Suspend an agent and publish SHA-256 hashes of its keys (`/catalog/{name}/suspend`)."""
     existing = await store.backend.select_one("catalog", where={"name": name})
     if existing is None:
         msg = f"Agent {name!r} not found in catalog"
@@ -439,12 +477,13 @@ async def suspend_catalog_agent(
     if existing.get("kind") == "vendor":
         keys_to_revoke.append(f"vendor:{name}")
 
-    for kv in keys_to_revoke:
-        already = await store.backend.select_one("revoked_keys", where={"key_value": kv})
+    key_hashes = [hash_key_material(kv) for kv in keys_to_revoke]
+    for kh in key_hashes:
+        already = await store.backend.select_one("revoked_keys", where={"key_hash": kh})
         if already is None:
             await store.backend.insert_row(
                 "revoked_keys",
-                {"key_value": kv, "agent_name": name, "revoked_at": now_iso},
+                {"key_hash": kh, "agent_name": name, "revoked_at": now_iso},
             )
 
     await store.record_event(
@@ -452,7 +491,8 @@ async def suspend_catalog_agent(
         event_type="catalog_suspended",
         actor_kind="staff",
         actor_id=staff_id,
-        data={"agent": name, "reason": reason, "revoked_keys": keys_to_revoke},
+        identity_token=identity_token,
+        data={"agent": name, "reason": reason, "revoked_key_hashes": key_hashes},
     )
     updated = await store.backend.select_one("catalog", where={"name": name})
     return dict(updated or {})

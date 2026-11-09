@@ -27,7 +27,7 @@ from bank.common.ids import (
 from bank.common.llm import set_litellm_context
 from bank.control_plane.policy import PolicyEngine
 from bank.orchestrator.dispatch import SpecialistDispatcher
-from bank.orchestrator.templates import format_otp_lockout
+from bank.orchestrator.templates import format_otp_lockout, format_policy_stop
 from bank.orchestrator.toolset import FORBIDDEN_TOOL_PARAMS, ServicingToolset
 from model_gateway.scripted import ScriptedGatewayLlm
 
@@ -65,11 +65,7 @@ class OrchestratorExecutor(AgentExecutor):
         self.agent = agent
         self.toolset = toolset
         self.dispatcher = dispatcher
-        self.policy = policy or (
-            dispatcher.control_plane_store.policy
-            if dispatcher.control_plane_store is not None
-            else PolicyEngine()
-        )
+        self.policy = policy or PolicyEngine()
         self.session_service = InMemorySessionService()
         self.runner = Runner(
             app_name="orchestrator",
@@ -132,6 +128,8 @@ class OrchestratorExecutor(AgentExecutor):
             if phase == "input_required":
                 if step_res.get("code") == "insufficient_funds":
                     plan["active_step"] = None
+                    if not pending:
+                        self._plans.pop(conversation_id, None)
                 else:
                     plan["active_step"] = {
                         **next_call,
@@ -171,8 +169,7 @@ class OrchestratorExecutor(AgentExecutor):
                 }
 
             if phase == "stopped":
-                plan["active_step"] = None
-                plan["pending_steps"] = []
+                self._plans.pop(conversation_id, None)
                 prefix = "\n\n".join(completed_messages)
                 stop_msg = str(step_res["message"])
                 full_msg = f"{prefix}\n\n{stop_msg}".strip() if prefix else stop_msg
@@ -184,9 +181,7 @@ class OrchestratorExecutor(AgentExecutor):
                     "receipts": list(receipts),
                 }
 
-            # Refused / error
-            plan["active_step"] = None
-            plan["pending_steps"] = []
+            self._plans.pop(conversation_id, None)
             return {
                 "status": "failed",
                 "code": step_res.get("code"),
@@ -195,7 +190,7 @@ class OrchestratorExecutor(AgentExecutor):
                 "receipts": list(receipts),
             }
 
-        plan["active_step"] = None
+        self._plans.pop(conversation_id, None)
         summary_msg = "\n\n".join(completed_messages) or "Request completed."
         return {
             "status": "completed",
@@ -246,11 +241,8 @@ class OrchestratorExecutor(AgentExecutor):
 
         # Case 0: Halting plan after 3-strike OTP lockout (`{"event": "approval_locked"}`)
         if isinstance(raw_data, dict) and raw_data.get("event") == "approval_locked":
-            plan = self._plans.get(conversation_id)
+            plan = self._plans.pop(conversation_id, None)
             existing_receipts = list(plan.get("receipts") or []) if plan else []
-            if plan is not None:
-                plan["active_step"] = None
-                plan["pending_steps"] = []
             await self._emit(
                 updater,
                 {
@@ -302,7 +294,6 @@ class OrchestratorExecutor(AgentExecutor):
                 )
                 return
 
-            # Clear pending approval card from active step before executing
             active["approval_card"] = None
             exec_res = await self.dispatcher.execute_step(
                 agent_name=str(active["agent_name"]),
@@ -315,9 +306,22 @@ class OrchestratorExecutor(AgentExecutor):
                 conversation_id=conversation_id,
                 specialist_task_id=active.get("specialist_task_id"),
             )
+            if exec_res["phase"] == "stopped":
+                self._plans.pop(conversation_id, None)
+                await self._emit(
+                    updater,
+                    {
+                        "status": "stopped",
+                        "code": exec_res.get("code"),
+                        "response": str(exec_res.get("message") or "Request stopped."),
+                        "handoff": exec_res.get("handoff"),
+                        "approval_card": None,
+                    },
+                )
+                return
+
             if exec_res["phase"] != "completed":
-                plan["active_step"] = None
-                plan["pending_steps"] = []
+                self._plans.pop(conversation_id, None)
                 await self._emit(
                     updater,
                     {
@@ -343,7 +347,7 @@ class OrchestratorExecutor(AgentExecutor):
             await self._emit(updater, out)
             return
 
-        # Case 2: Direct form submission (`mode == "form"`)
+        # Case 2: Direct form submission (`mode == "form"`, Step 2.d)
         if isinstance(raw_data, dict) and (
             raw_data.get("mode") == "form" or "workflow_type" in raw_data
         ):
@@ -352,10 +356,19 @@ class OrchestratorExecutor(AgentExecutor):
             clean_values = {
                 k: v for k, v in raw_form.items() if k not in FORBIDDEN_TOOL_PARAMS
             }
-            all_catalog_rows = await self.toolset.fetch_all_catalog()
-            matched_agent = (
-                "card_services" if skill in {"freeze_card", "replace_card"} else skill
+
+            await self.dispatcher.record_event(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                event_type="request_started",
+                actor_kind="customer",
+                actor_id=customer_id,
+                identity_token=identity_token,
+                data={"channel": "web_form", "skill": skill},
             )
+
+            all_catalog_rows = await self.toolset.fetch_all_catalog()
+            matched_row: dict[str, Any] | None = None
             matched_url = "http://localhost"
             for row in all_catalog_rows:
                 card_d = row.get("card") or {}
@@ -363,7 +376,7 @@ class OrchestratorExecutor(AgentExecutor):
                     str(s.get("id")) for s in (card_d.get("skills") or []) if isinstance(s, dict)
                 }
                 if card_d.get("name") == skill or skill in card_skills:
-                    matched_agent = str(card_d["name"])
+                    matched_row = row
                     ifaces = card_d.get("supportedInterfaces") or []
                     if ifaces:
                         matched_url = str(ifaces[0].get("url") or "http://localhost")
@@ -371,12 +384,95 @@ class OrchestratorExecutor(AgentExecutor):
                         matched_url = str(card_d["url"])
                     break
 
+            if matched_row is None:
+                await self.dispatcher.record_event(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    event_type="blocked_attempt",
+                    data={
+                        "reason": "form_skill_not_registered",
+                        "skill": skill,
+                        "customer_id": customer_id,
+                    },
+                )
+                await self._emit(
+                    updater,
+                    {
+                        "status": "failed",
+                        "code": "skill_not_approved",
+                        "response": f"Service '{skill}' is not available.",
+                        "approval_card": None,
+                    },
+                )
+                return
+
+            row_name = str(matched_row.get("name") or skill)
+            row_status = str(matched_row.get("status") or "")
+            approved_scopes = dict(matched_row.get("approved_scopes") or {})
+
+            if row_status == "suspended":
+                await self.dispatcher.record_event(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    event_type="blocked_attempt",
+                    data={
+                        "reason": "vendor_suspended",
+                        "agent": row_name,
+                        "skill": skill,
+                        "customer_id": customer_id,
+                    },
+                )
+                msg = format_policy_stop("vendor_unavailable")
+                handoff = await self.dispatcher._open_policy_stop_handoff(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    customer_id=customer_id,
+                    tag="vendor_unavailable",
+                    summary=f"Vendor {row_name} unavailable for {skill}",
+                    details={"action": skill, "agent": row_name, "values": clean_values},
+                )
+                await self._emit(
+                    updater,
+                    {
+                        "status": "stopped",
+                        "code": "vendor_suspended",
+                        "response": msg,
+                        "handoff": handoff,
+                        "approval_card": None,
+                    },
+                )
+                return
+
+            if row_status != "approved" or (approved_scopes and skill not in approved_scopes):
+                await self.dispatcher.record_event(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    event_type="blocked_attempt",
+                    data={
+                        "reason": "form_skill_not_approved",
+                        "agent": row_name,
+                        "skill": skill,
+                        "catalog_status": row_status,
+                        "customer_id": customer_id,
+                    },
+                )
+                await self._emit(
+                    updater,
+                    {
+                        "status": "failed",
+                        "code": "skill_not_approved",
+                        "response": f"Service '{skill}' is not approved for execution.",
+                        "approval_card": None,
+                    },
+                )
+                return
+
             self._plans[conversation_id] = {
                 "active_step": None,
                 "pending_steps": [
                     {
                         "skill": skill,
-                        "agent_name": matched_agent,
+                        "agent_name": row_name,
                         "agent_url": matched_url,
                         "values": clean_values,
                     }
@@ -432,6 +528,7 @@ class OrchestratorExecutor(AgentExecutor):
             event_type="request_started",
             actor_kind="customer",
             actor_id=customer_id,
+            identity_token=identity_token,
             data={"channel": "web"},
         )
 
@@ -462,7 +559,6 @@ class OrchestratorExecutor(AgentExecutor):
         )
 
         text_parts: list[str] = []
-        suspended_vendor_fallback = False
         try:
             async with asyncio.timeout(LLM_TIMEOUT):
                 async for event in self.runner.run_async(
@@ -490,21 +586,17 @@ class OrchestratorExecutor(AgentExecutor):
             )
             return
         except Exception as exc:
-            err_s = str(exc)
-            if "freeze_card" in err_s or "replace_card" in err_s:
-                suspended_vendor_fallback = True
-            else:
-                logger.exception("Orchestrator LLM execution failed")
-                await self._emit(
-                    updater,
-                    {
-                        "status": "failed",
-                        "code": "llm_error",
-                        "response": f"Unable to process request: {exc}",
-                        "approval_card": None,
-                    },
-                )
-                return
+            logger.exception("Orchestrator LLM execution failed")
+            await self._emit(
+                updater,
+                {
+                    "status": "failed",
+                    "code": "llm_error",
+                    "response": f"Unable to process request: {exc}",
+                    "approval_card": None,
+                },
+            )
+            return
 
         session = await self.session_service.get_session(
             app_name="orchestrator",
@@ -514,31 +606,6 @@ class OrchestratorExecutor(AgentExecutor):
         sess_state = dict(session.state) if session else {}
         planned_calls = list(sess_state.get("planned_calls") or [])
         requested_handoff = sess_state.get("requested_handoff")
-
-        # Check if a suspended vendor skill was requested in chat
-        if not planned_calls:
-            all_rows = await self.toolset.fetch_all_catalog()
-            suspended_vendors = {
-                str(r["name"]): r
-                for r in all_rows
-                if r.get("kind") == "vendor" and r.get("status") == "suspended"
-            }
-            lower_text = user_text.lower()
-            if "card_services" in suspended_vendors and (
-                suspended_vendor_fallback
-                or ("freeze" in lower_text and "card" in lower_text)
-                or ("lost" in lower_text and "card" in lower_text)
-                or ("replace" in lower_text and "card" in lower_text)
-            ):
-                v_skill = "replace_card" if "replace" in lower_text else "freeze_card"
-                planned_calls = [
-                    {
-                        "skill": v_skill,
-                        "agent_name": "card_services",
-                        "agent_url": "http://localhost:8401",
-                        "values": {"card": "credit card ending 4821"},
-                    }
-                ]
 
         if planned_calls:
             sorted_calls = self._sort_planned_calls(planned_calls)
@@ -567,14 +634,8 @@ class OrchestratorExecutor(AgentExecutor):
             return
 
         reply_text = "\n".join(text_parts).strip() or "How can I help with your accounts today?"
-        if requested_handoff or (
-            saved_approval_plan is not None
-            and any(w in user_text.lower() for w in ("best rate", "rate", "advice", "recommend"))
-        ):
-            handoff_reason = str(
-                requested_handoff
-                or f"Customer inquiry during servicing: {user_text}"
-            )
+        if requested_handoff:
+            handoff_reason = str(requested_handoff)
             handoff = await self.dispatcher._open_policy_stop_handoff(
                 request_id=request_id,
                 conversation_id=conversation_id,
@@ -611,6 +672,17 @@ class OrchestratorExecutor(AgentExecutor):
 
         if saved_approval_plan is not None:
             self._plans[conversation_id] = saved_approval_plan
+            active_card = (saved_approval_plan.get("active_step") or {}).get("approval_card")
+            await self._emit(
+                updater,
+                {
+                    "status": "input_required",
+                    "response": reply_text,
+                    "approval_card": active_card,
+                    "approval_form": active_card,
+                },
+            )
+            return
 
         await self._emit(
             updater,

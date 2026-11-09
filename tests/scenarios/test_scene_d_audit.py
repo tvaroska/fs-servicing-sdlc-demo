@@ -1,4 +1,4 @@
-"""End-to-end scenario tests for Scene D: Auditor Check, Cross-Log Reconciliation & Tamper Proof."""
+"""End-to-end HTTP scenario tests for Scene D: Auditor Check & Tamper Detection (`ADR-012`)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from bank.common.ids import (
     HEADER_REQUEST_ID,
     HEADER_SERVICE_KEY,
 )
-from bank.common.keys import load_agent_keys, load_service_keys
+from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.catalog import (
     review_catalog_agent,
@@ -111,42 +111,15 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
     anchor_file = tmp_path / "anchors.log"
     rec_store = RecordsStore(backend=rec_backend, anchor_path=anchor_file)
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(backend=cp_backend, records_store=rec_store)
-    await cp_store.initialize()
-    core_store = CoreStore(
-        backend=core_backend,
-        records_store=rec_store,
-        control_plane_store=cp_store,
-    )
+
+    vendor_app, vendor_cards, _ = create_recorded_card_vendor_app(version="1.0.0")
+    core_store = CoreStore(backend=core_backend)
     await core_store.initialize(seed=True)
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.initialize()
     chan_store = ConversationStore(backend=chan_backend)
     await chan_store.initialize()
 
-    # Register internal specialists + approve signed vendor v1 card
-    await seed_catalog_approval(cp_store, card=ADDR_CARD, image_digest="sha256:addr_v2")
-    await seed_catalog_approval(cp_store, card=HOLD_CARD, image_digest="sha256:hold_v2")
-    await seed_catalog_approval(cp_store, card=OPEN_CARD, image_digest="sha256:open_v2")
-    await seed_catalog_approval(cp_store, card=CLOSE_CARD, image_digest="sha256:close_v2")
-
-    v1_card = build_python_signed_vendor_card("1")
-    await upload_vendor_card(cp_store, card=v1_card, staff_id="dana", request_id="req_deploy")
-    await review_catalog_agent(
-        cp_store,
-        name="card_services",
-        reviewer_id="dana",
-        decision="approve",
-        data_scopes={"freeze_card": ["card_token"]},
-        request_id="req_deploy",
-    )
-    await second_approve_catalog_agent(
-        cp_store,
-        name="card_services",
-        approver_id="coo",
-        decision="approve",
-        request_id="req_deploy",
-    )
-
-    vendor_app, vendor_cards, _ = create_recorded_card_vendor_app(version="1.0.0")
     cp_app = create_control_plane_app(store=cp_store)
     core_app = create_core_app(store=core_store)
 
@@ -170,9 +143,41 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
         ) as rec_client:
+            cp_store.records_client = rec_client
+            cp_store.core_client = core_client
+            core_store.records_client = rec_client
+            core_store.control_plane_client = cp_client
+
+            # Register internal specialists + approve signed vendor v1 card over live Records
+            await seed_catalog_approval(cp_store, card=ADDR_CARD, image_digest="sha256:addr_v2")
+            await seed_catalog_approval(cp_store, card=HOLD_CARD, image_digest="sha256:hold_v2")
+            await seed_catalog_approval(cp_store, card=OPEN_CARD, image_digest="sha256:open_v2")
+            await seed_catalog_approval(cp_store, card=CLOSE_CARD, image_digest="sha256:close_v2")
+
+            v1_card = build_python_signed_vendor_card("1")
+            await upload_vendor_card(
+                cp_store, card=v1_card, staff_id="dana", request_id="req_deploy"
+            )
+            await review_catalog_agent(
+                cp_store,
+                name="card_services",
+                reviewer_id="dana",
+                decision="approve",
+                data_scopes={"freeze_card": ["card_token"]},
+                request_id="req_deploy",
+            )
+            await second_approve_catalog_agent(
+                cp_store,
+                name="card_services",
+                approver_id="coo",
+                decision="approve",
+                request_id="req_deploy",
+            )
+
             egress_app = create_egress_app(
                 control_plane_client=cp_client,
                 records_client=rec_client,
+                core_client=core_client,
                 vendor_clients={"card_services": vendor_client},
             )
             ac_app = create_address_change_app(core_client=core_client, records_client=rec_client)
@@ -198,9 +203,9 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                 ) as ca_client,
             ):
                 orch_app = create_orchestrator_app(
-                    control_plane_store=cp_store,
-                    core_store=core_store,
-                    records_store=rec_store,
+                    control_plane_client=cp_client,
+                    core_client=core_client,
+                    records_client=rec_client,
                     egress_client=egress_client,
                     specialist_clients={
                         "address_change": ac_client,
@@ -215,9 +220,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                     chan_app = create_channel_app(
                         store=chan_store,
                         orchestrator_http_client=orch_http_client,
-                        control_plane_store=cp_store,
                         control_plane_client=cp_client,
-                        records_store=rec_store,
                         records_client=rec_client,
                     )
                     async with httpx.AsyncClient(
@@ -228,9 +231,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         priya_tok = issue_identity_token("priya", "ops")
                         auditor_tok = issue_identity_token("auditor", "auditor")
 
-                        # ------------------------------------------------------------
                         # 1. UC1 Form (0 model calls, vendor freeze_card on tok_cc_4821)
-                        # ------------------------------------------------------------
                         conv_form = (
                             await chan_client.post(
                                 "/conversations", headers={HEADER_IDENTITY: john_tok}
@@ -252,9 +253,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
 
                         vendor_cards["tok_cc_4821"]["status"] = "active"
 
-                        # ------------------------------------------------------------
                         # 2. UC1 Chat (1 model call, John freezes card ending 4821)
-                        # ------------------------------------------------------------
                         conv_chat = (
                             await chan_client.post(
                                 "/conversations", headers={HEADER_IDENTITY: john_tok}
@@ -273,10 +272,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         assert chat_body["status"] == "completed"
                         req_chat_id = chat_body["request_id"]
 
-                        # ------------------------------------------------------------
-                        # 3. High-balance close_account ($18,500 ACC-1002 -> ACC-1001)
-                        #    Exercises consent + OTP + Priya call-back gate + staff approve
-                        # ------------------------------------------------------------
+                        # 3. High-balance close_account (ACC-1002 -> ACC-1001)
                         conv_close = (
                             await chan_client.post(
                                 "/conversations", headers={HEADER_IDENTITY: john_tok}
@@ -300,7 +296,6 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         close_appr_id = close_card["approval_id"]
                         assert set(close_card["required_steps"]) == {"consent", "otp", "staff"}
 
-                        # Consent
                         c_resp = await chan_client.post(
                             f"/conversations/{conv_close}/consent",
                             headers={HEADER_IDENTITY: john_tok},
@@ -308,7 +303,6 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         )
                         assert c_resp.status_code == 200
 
-                        # OTP
                         notices_john = (
                             await chan_client.get(
                                 "/notices", headers={HEADER_IDENTITY: john_tok}
@@ -323,7 +317,6 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         assert o_resp.status_code == 200
                         assert o_resp.json()["verified"] is True
 
-                        # Priya attempts premature approve before logging call-back -> 409 blocked
                         premature = await chan_client.post(
                             f"/proxy/control-plane/queue/{close_appr_id}/decision",
                             headers={HEADER_IDENTITY: priya_tok},
@@ -332,7 +325,6 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         assert premature.status_code == 409
                         assert "Log the call-back first." in premature.json()["message"]
 
-                        # Priya logs reached call-back then approves
                         cb_ok = await chan_client.post(
                             f"/proxy/control-plane/queue/{close_appr_id}/callback",
                             headers={HEADER_IDENTITY: priya_tok},
@@ -347,7 +339,6 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         assert st_ok.status_code == 200
                         assert st_ok.json()["status"] == "approved"
 
-                        # Channel updates triggers execution of close_account
                         upd = await chan_client.get(
                             f"/conversations/{conv_close}/updates",
                             headers={HEADER_IDENTITY: john_tok},
@@ -357,9 +348,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                             u["kind"] == "approval_executed" for u in upd.json()["updates"]
                         )
 
-                        # ------------------------------------------------------------
                         # 4. Security stops: 3-strike OTP lockout + unapproved Core call
-                        # ------------------------------------------------------------
                         conv_lock = (
                             await chan_client.post(
                                 "/conversations", headers={HEADER_IDENTITY: maria_tok}
@@ -395,7 +384,6 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                             )
                         assert last_try.json()["locked"] is True
 
-                        # Direct call to Core without approval token -> refused & recorded
                         bypass_resp = await core_client.post(
                             "/customers/CUST001/address",
                             headers={
@@ -413,23 +401,19 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         )
                         assert bypass_resp.status_code == 403
 
-                        # ------------------------------------------------------------
                         # 5. Write daily anchor + verify Auditor Check via Channel Proxy
-                        # ------------------------------------------------------------
                         anchor_resp = await rec_client.post(
                             "/anchor",
                             headers={HEADER_SERVICE_KEY: load_service_keys()["control_plane"]},
                         )
                         assert anchor_resp.status_code == 200
 
-                        # Customer cannot access /proxy/records/auditor-check (403)
                         cust_forbid = await chan_client.get(
                             "/proxy/records/auditor-check",
                             headers={HEADER_IDENTITY: john_tok},
                         )
                         assert cust_forbid.status_code == 403
 
-                        # Ops cannot access /auditor-check (403), Auditor (Sam) can (200)
                         ops_forbid = await chan_client.get(
                             "/proxy/records/auditor-check",
                             headers={HEADER_IDENTITY: priya_tok},
@@ -455,14 +439,13 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         assert report["unstamped_events_count"] == 0
                         assert report["blocked_bypasses"] >= 2
                         assert report["otp_lockouts"] == 1
-                        assert report["outside_calls_total"] == 4  # 2 prepare + 2 execute
+                        assert report["outside_calls_total"] == 4
 
                         mc_by_req = report["model_calls_per_request"]["by_request"]
                         assert mc_by_req[req_form_id] == 0
                         assert mc_by_req[req_chat_id] >= 1
                         assert report["model_calls_per_request"]["zero_call_requests"] >= 2
 
-                        # Role-based prompt redaction on GET /requests/{id}
                         tl_ops = (
                             await chan_client.get(
                                 f"/proxy/records/requests/{req_chat_id}",
@@ -478,14 +461,25 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                         assert tl_ops["model_calls"][0]["prompt_messages"] is None
                         assert tl_aud["model_calls"][0]["prompt_messages"] is not None
 
+                        # Snapshot vendor reconciliation report for offline --db-dir check
+                        if backend_kind == "sqlite":
+                            cred = load_egress_keys().get("card_vendor_credential", "")
+                            v_recon = (
+                                await vendor_client.get(
+                                    "/reconciliation",
+                                    headers={"Authorization": f"Bearer {cred}"},
+                                )
+                            ).json()
+                            (tmp_path / "vendor_reconciliation.json").write_text(
+                                json.dumps(v_recon), encoding="utf-8"
+                            )
+
     await chan_store.close()
     await core_store.close()
     await cp_store.close()
     await rec_store.close()
 
-    # ------------------------------------------------------------
     # 6. SQLite offline CLI verification + Tamper Detection (exit 1)
-    # ------------------------------------------------------------
     if backend_kind == "sqlite":
         repo_root = Path(__file__).resolve().parents[2]
         html_out = tmp_path / "auditor_scorecard.html"

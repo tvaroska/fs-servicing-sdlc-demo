@@ -1,46 +1,41 @@
-"""Orchestrator prepare -> policy -> approval -> execute dispatcher (Build Plan §4.2)."""
+"""Orchestrator prepare -> policy -> approval -> execute dispatcher (Build Plan §4.2, `ADR-012`)."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import Mapping
 from typing import Any
 
 import httpx
 
+from bank.common.approval import ApprovalTokenError, verify_approval_token
+from bank.common.clients import (
+    A2AClient,
+    ControlPlaneClient,
+    CoreClient,
+    EgressClient,
+    RecordsClient,
+    ServiceClientError,
+)
+from bank.common.clients.control_plane import CatalogEntryModel
+from bank.common.events import (
+    AgentOutboundWrite,
+    AuditEventCreate,
+    EventActor,
+)
+from bank.common.identity import IdentityTokenError, verify_identity_token
 from bank.common.ids import (
-    HEADER_AGENT_KEY,
-    HEADER_CONVERSATION_ID,
-    HEADER_EGRESS_KEY,
-    HEADER_IDENTITY,
-    HEADER_REQUEST_ID,
-    HEADER_SERVICE_KEY,
     META_APPROVAL,
     META_CONVERSATION_ID,
     META_IDENTITY,
     META_REQUEST_ID,
 )
-from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
 from bank.common.servicing import ServiceResult, ServicingPayload
-from bank.control_plane.approvals import create_approval, get_approval
-from bank.control_plane.otp import send_otp_for_approval
-from bank.control_plane.policy import decide_and_record
-from bank.control_plane.queue import open_handoff
-from bank.control_plane.store import ControlPlaneStore
-from bank.core.handles import resolve_customer_card
-from bank.core.store import CoreStore
 from bank.orchestrator.templates import (
     format_insufficient_funds_prompt,
     format_policy_stop,
     format_receipt_confirmation,
 )
-from bank.records.store import AuditEventCreate, EventActor, RecordsStore
-
-DEFAULT_CONTROL_PLANE_URL = "http://localhost:8000"
-DEFAULT_RECORDS_URL = "http://localhost:8010"
-DEFAULT_CORE_URL = "http://localhost:8020"
-DEFAULT_EGRESS_URL = "http://localhost:8030"
 
 
 class SpecialistDispatcher:
@@ -49,57 +44,48 @@ class SpecialistDispatcher:
     def __init__(
         self,
         *,
-        control_plane_store: ControlPlaneStore | None = None,
-        control_plane_client: httpx.AsyncClient | None = None,
+        control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
         control_plane_url: str | None = None,
-        core_store: CoreStore | None = None,
-        core_client: httpx.AsyncClient | None = None,
+        core_client: CoreClient | httpx.AsyncClient | None = None,
         core_url: str | None = None,
-        records_store: RecordsStore | None = None,
-        records_client: httpx.AsyncClient | None = None,
+        records_client: RecordsClient | httpx.AsyncClient | None = None,
         records_url: str | None = None,
-        egress_client: httpx.AsyncClient | None = None,
+        egress_client: EgressClient | httpx.AsyncClient | None = None,
         egress_url: str | None = None,
         specialist_clients: Mapping[str, httpx.AsyncClient] | None = None,
     ) -> None:
-        self.control_plane_store = control_plane_store
-        self.control_plane_client = control_plane_client
-        self.control_plane_url = control_plane_url
-        self.core_store = core_store
-        self.core_client = core_client
-        self.core_url = core_url
-        self.records_store = records_store
-        self.records_client = records_client
-        self.records_url = records_url
-        self.egress_client = egress_client
-        self.egress_url = egress_url
+        self.cp_client = ControlPlaneClient.coerce(
+            control_plane_client,
+            base_url=control_plane_url,
+            caller_service="orchestrator",
+        )
+        self.core_client = CoreClient.coerce(
+            core_client,
+            base_url=core_url,
+            caller_agent="orchestrator",
+        )
+        self.records_client = RecordsClient.coerce(
+            records_client,
+            base_url=records_url,
+            caller_service="orchestrator",
+        )
+        self.egress_client = EgressClient.coerce(
+            egress_client,
+            base_url=egress_url,
+            caller_agent="orchestrator",
+        )
+        self.a2a_client = A2AClient(named_clients=specialist_clients)
         self.specialist_clients: dict[str, httpx.AsyncClient] = dict(specialist_clients or {})
 
     async def _fetch_catalog_versions(self) -> dict[str, Any]:
-        if self.control_plane_store is not None:
-            return await self.control_plane_store.get_catalog_version_stamps()
-        rows: list[dict[str, Any]] = []
         try:
-            if self.control_plane_client is not None:
-                resp = await self.control_plane_client.get("/catalog/approved")
-                if resp.status_code == 200:
-                    rows = list(resp.json().get("agents") or [])
-            else:
-                base: str = (
-                    self.control_plane_url
-                    or os.getenv("FS_CONTROL_PLANE_URL")
-                    or DEFAULT_CONTROL_PLANE_URL
-                )
-                async with httpx.AsyncClient(base_url=base, timeout=3.0) as client:
-                    resp = await client.get("/catalog/approved")
-                    if resp.status_code == 200:
-                        rows = list(resp.json().get("agents") or [])
-        except httpx.HTTPError:
-            rows = []
-        return {
-            "agent_cards": {str(r["name"]): str(r["card_sha"]) for r in rows if "name" in r},
-            "image_digests": {str(r["name"]): str(r["image_digest"]) for r in rows if "name" in r},
-        }
+            rows = await self.cp_client.list_approved_catalog()
+            return {
+                "agent_cards": {r.name: r.card_sha for r in rows},
+                "image_digests": {r.name: r.image_digest for r in rows},
+            }
+        except ServiceClientError:
+            return {"agent_cards": {}, "image_digests": {}}
 
     async def record_event(
         self,
@@ -109,6 +95,7 @@ class SpecialistDispatcher:
         event_type: str,
         actor_kind: str = "service",
         actor_id: str = "orchestrator",
+        identity_token: str | None = None,
         data: Mapping[str, Any],
     ) -> None:
         versions = await self._fetch_catalog_versions()
@@ -120,28 +107,10 @@ class SpecialistDispatcher:
             data=dict(data),
             versions=versions,
         )
-        if self.records_store is not None:
-            await self.records_store.append_event(payload)
-            return
-        if self.control_plane_store is not None:
-            await self.control_plane_store.record_event(
-                request_id=request_id,
-                conversation_id=conversation_id,
-                event_type=event_type,
-                actor_kind=actor_kind,
-                actor_id=actor_id,
-                data=data,
-            )
-            return
-        svc_key = load_service_keys()["orchestrator"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        body = payload.model_dump(mode="json")
-        if self.records_client is not None:
-            await self.records_client.post("/events", json=body, headers=headers)
-        else:
-            base: str = self.records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
-            async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                await client.post("/events", json=body, headers=headers)
+        await self.records_client.append_event(
+            payload,
+            identity_token=identity_token if actor_kind == "customer" else None,
+        )
 
     async def _log_outbound(
         self,
@@ -154,26 +123,33 @@ class SpecialistDispatcher:
         skill: str,
         status: str,
     ) -> None:
-        entry = {
-            "request_id": request_id,
-            "conversation_id": conversation_id,
-            "agent": agent,
-            "task_id": task_id,
-            "mode": mode,
-            "skill": skill,
-            "status": status,
-        }
-        if self.records_store is not None:
-            await self.records_store.log_agent_outbound(entry)
-            return
-        svc_key = load_service_keys()["orchestrator"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        if self.records_client is not None:
-            await self.records_client.post("/agent-outbound", json=entry, headers=headers)
-        else:
-            base: str = self.records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
-            async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                await client.post("/agent-outbound", json=entry, headers=headers)
+        await self.records_client.log_agent_outbound(
+            AgentOutboundWrite(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                agent=agent,
+                task_id=task_id,
+                mode=mode,
+                skill=skill,
+                status=status,
+            )
+        )
+
+    async def _lookup_catalog_entry(self, agent_name: str) -> CatalogEntryModel | None:
+        entries = await self.cp_client.list_catalog()
+        for entry in entries:
+            if entry.name == agent_name:
+                return entry
+        return None
+
+    async def _is_vendor_agent(self, agent_name: str) -> bool:
+        if agent_name == "card_services":
+            return True
+        try:
+            entry = await self._lookup_catalog_entry(agent_name)
+            return bool(entry and entry.kind == "vendor")
+        except ServiceClientError:
+            return False
 
     async def call_specialist(
         self,
@@ -230,43 +206,28 @@ class SpecialistDispatcher:
         )
 
         is_vendor = await self._is_vendor_agent(agent_name)
-        egress_url = self.egress_url or os.getenv("FS_EGRESS_URL")
-        client = self.specialist_clients.get(agent_name)
         try:
-            if is_vendor and (self.egress_client is not None or egress_url):
-                egress_headers = {
-                    HEADER_EGRESS_KEY: load_egress_keys()["orchestrator"],
-                    HEADER_REQUEST_ID: request_id,
-                    HEADER_CONVERSATION_ID: conversation_id,
-                    "A2A-Version": "1.0",
-                }
-                if self.egress_client is not None:
-                    resp = await self.egress_client.post(
-                        f"/vendor/{agent_name}/a2a",
-                        json=rpc_body,
-                        headers=egress_headers,
-                    )
-                else:
-                    async with httpx.AsyncClient(
-                        base_url=egress_url or DEFAULT_EGRESS_URL, timeout=15.0
-                    ) as eg_http:
-                        resp = await eg_http.post(
-                            f"/vendor/{agent_name}/a2a",
-                            json=rpc_body,
-                            headers=egress_headers,
-                        )
-            elif client is not None:
-                resp = await client.post("/", json=rpc_body, headers={"A2A-Version": "1.0"})
+            if is_vendor:
+                vendor_env = await self.egress_client.call_vendor_a2a(
+                    agent_name,
+                    rpc_body=rpc_body,
+                    identity_token=identity_token,
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                )
+                body: dict[str, Any] = vendor_env.model_dump(mode="json", exclude_none=True)
             else:
-                async with httpx.AsyncClient(base_url=agent_url, timeout=15.0) as http_client:
-                    resp = await http_client.post(
-                        "/", json=rpc_body, headers={"A2A-Version": "1.0"}
-                    )
-        except httpx.HTTPError as exc:
+                a2a_env = await self.a2a_client.send_rpc(
+                    target_name=agent_name,
+                    target_url=agent_url,
+                    rpc_body=rpc_body,
+                )
+                body = a2a_env.model_dump(mode="json", exclude_none=True)
+        except ServiceClientError as exc:
             err_res = ServiceResult(
                 status="refused",
-                code="specialist_unreachable",
-                errors=[f"Specialist {agent_name!r} failed: {exc}"],
+                code=exc.code or "specialist_http_error",
+                errors=[exc.message],
             )
             await self._log_outbound(
                 request_id=request_id,
@@ -279,40 +240,22 @@ class SpecialistDispatcher:
             )
             return err_res, task_id or "task_error"
 
-        if resp.status_code != 200:
-            err_code = "specialist_http_error"
-            err_msg = f"Specialist {agent_name!r} returned HTTP {resp.status_code}"
-            try:
-                err_json = resp.json()
-                if isinstance(err_json, dict):
-                    err_code = str(err_json.get("code") or err_code)
-                    err_msg = str(err_json.get("message") or err_json.get("detail") or err_msg)
-            except ValueError:
-                err_code = "specialist_http_error"
-            err_res = ServiceResult(
-                status="refused",
-                code=err_code,
-                errors=[err_msg],
-            )
-            await self._log_outbound(
-                request_id=request_id,
-                conversation_id=conversation_id,
-                agent=agent_name,
-                task_id=task_id or "task_error",
-                mode=payload.mode,
-                skill=payload.skill,
-                status="refused",
-            )
-            return err_res, task_id or "task_error"
-
-        body = resp.json()
-        if "error" in body:
+        if "error" in body and body["error"] is not None:
             rpc_err = body["error"]
             msg = rpc_err.get("message") if isinstance(rpc_err, dict) else str(rpc_err)
             err_res = ServiceResult(
                 status="refused",
                 code="specialist_rpc_error",
                 errors=[f"Specialist {agent_name!r} RPC error: {msg}"],
+            )
+            await self._log_outbound(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                agent=agent_name,
+                task_id=task_id or "task_error",
+                mode=payload.mode,
+                skill=payload.skill,
+                status="refused",
             )
             return err_res, task_id or "task_error"
 
@@ -366,49 +309,6 @@ class SpecialistDispatcher:
         )
         return parsed, resolved_task_id
 
-    async def _decide_policy(
-        self,
-        *,
-        action: str,
-        facts: dict[str, Any],
-        customer_id: str,
-        request_id: str,
-        conversation_id: str,
-    ) -> dict[str, Any]:
-        if self.control_plane_store is not None:
-            dec = await decide_and_record(
-                self.control_plane_store,
-                action=action,
-                facts=facts,
-                customer_id=customer_id,
-                request_id=request_id,
-                conversation_id=conversation_id,
-            )
-            return dec.model_dump(mode="json")
-
-        svc_key = load_service_keys()["orchestrator"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        payload = {
-            "action": action,
-            "facts": facts,
-            "customer_id": customer_id,
-            "request_id": request_id,
-            "conversation_id": conversation_id,
-        }
-        if self.control_plane_client is not None:
-            resp = await self.control_plane_client.post(
-                "/policy/decide", json=payload, headers=headers
-            )
-            return resp.json()
-        base: str = (
-            self.control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
-        )
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.post("/policy/decide", json=payload, headers=headers)
-            return resp.json()
-
     async def _create_approval_and_send_otp(
         self,
         *,
@@ -419,68 +319,27 @@ class SpecialistDispatcher:
         action: str,
         values: dict[str, Any],
         facts: dict[str, Any],
-        decision: dict[str, Any],
+        required_steps: list[str],
+        identity_token: str,
     ) -> dict[str, Any]:
-        req_steps = list(decision.get("required_steps") or [])
-
-        if self.control_plane_store is not None:
-            appr = await create_approval(
-                self.control_plane_store,
-                request_id=request_id,
-                conversation_id=conversation_id,
-                customer_id=customer_id,
-                specialist=specialist,
-                action=action,
-                values=values,
-                facts=facts,
-            )
-            completed_types = {str(s.get("type")) for s in (appr.get("completed_steps") or [])}
-            if "otp" in req_steps and "otp" not in completed_types:
-                await send_otp_for_approval(self.control_plane_store, str(appr["approval_id"]))
-                refreshed = await get_approval(self.control_plane_store, str(appr["approval_id"]))
-                if refreshed is not None:
-                    appr = refreshed
-            return appr
-
-        svc_key = load_service_keys()["orchestrator"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        body = {
-            "request_id": request_id,
-            "conversation_id": conversation_id,
-            "customer_id": customer_id,
-            "specialist": specialist,
-            "action": action,
-            "values": values,
-            "facts": facts,
-        }
-        if self.control_plane_client is not None:
-            resp = await self.control_plane_client.post("/approvals", json=body, headers=headers)
-            appr = resp.json()
-            completed_types = {str(s.get("type")) for s in (appr.get("completed_steps") or [])}
-            if "otp" in req_steps and "otp" not in completed_types:
-                await self.control_plane_client.post(
-                    f"/approvals/{appr['approval_id']}/otp/send",
-                    json={},
-                    headers=headers,
-                )
-            return appr
-
-        base: str = (
-            self.control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
+        appr_model = await self.cp_client.create_approval(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+            specialist=specialist,
+            action=action,
+            values=values,
+            facts=facts,
+            identity_token=identity_token,
         )
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.post("/approvals", json=body, headers=headers)
-            appr = resp.json()
-            completed_types = {str(s.get("type")) for s in (appr.get("completed_steps") or [])}
-            if "otp" in req_steps and "otp" not in completed_types:
-                await client.post(
-                    f"/approvals/{appr['approval_id']}/otp/send",
-                    json={},
-                    headers=headers,
-                )
-            return appr
+        appr = appr_model.model_dump(mode="json")
+        completed_types = {str(s.get("type")) for s in (appr.get("completed_steps") or [])}
+        if "otp" in required_steps and "otp" not in completed_types:
+            await self.cp_client.send_otp(appr["approval_id"])
+            refreshed = await self.fetch_approval(appr["approval_id"])
+            if refreshed is not None:
+                appr = refreshed
+        return appr
 
     async def _open_policy_stop_handoff(
         self,
@@ -492,119 +351,117 @@ class SpecialistDispatcher:
         summary: str,
         details: dict[str, Any],
     ) -> dict[str, Any]:
-        if self.control_plane_store is not None:
-            return await open_handoff(
-                self.control_plane_store,
-                request_id=request_id,
-                conversation_id=conversation_id,
-                customer_id=customer_id,
-                tag=tag,
-                summary=summary,
-                details=details,
-            )
-        svc_key = load_service_keys()["orchestrator"]
-        headers = {HEADER_SERVICE_KEY: svc_key}
-        body = {
-            "request_id": request_id,
-            "conversation_id": conversation_id,
-            "customer_id": customer_id,
-            "tag": tag,
-            "summary": summary,
-            "details": details,
-        }
-        if self.control_plane_client is not None:
-            resp = await self.control_plane_client.post("/handoffs", json=body, headers=headers)
-            return resp.json()
-        base: str = (
-            self.control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
+        handoff = await self.cp_client.create_handoff(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+            tag=tag,
+            summary=summary,
+            details=details,
         )
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.post("/handoffs", json=body, headers=headers)
-            return resp.json()
+        return handoff.model_dump(mode="json")
 
     async def fetch_approval(self, approval_id: str) -> dict[str, Any] | None:
-        if self.control_plane_store is not None:
-            return await get_approval(self.control_plane_store, approval_id)
-        if self.control_plane_client is not None:
-            resp = await self.control_plane_client.get(f"/approvals/{approval_id}")
-            return resp.json() if resp.status_code == 200 else None
-        base: str = (
-            self.control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
-        )
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.get(f"/approvals/{approval_id}")
-            return resp.json() if resp.status_code == 200 else None
-
-    async def _is_vendor_agent(self, agent_name: str) -> bool:
-        if agent_name == "card_services":
-            return True
-        if self.control_plane_store is not None:
-            row = await self.control_plane_store.backend.select_one(
-                "catalog", where={"name": agent_name}
-            )
-            return bool(row and row.get("kind") == "vendor")
-        return False
+        try:
+            appr = await self.cp_client.get_approval(approval_id)
+            return appr.model_dump(mode="json")
+        except ServiceClientError:
+            return None
 
     async def _resolve_vendor_values(
         self,
         *,
         agent_name: str,
+        skill: str,
         values: dict[str, Any],
         customer_id: str,
         identity_token: str,
         request_id: str,
-    ) -> dict[str, Any]:
-        if agent_name != "card_services":
-            return dict(values)
+        conversation_id: str,
+    ) -> tuple[dict[str, Any] | None, ServiceResult | None]:
+        """Resolve vendor card handles strictly against the customer's own Core card tokens."""
+        if not await self._is_vendor_agent(agent_name):
+            return dict(values), None
 
         clean = dict(values)
         raw_card = str(clean.pop("card", "") or clean.get("card_token") or "").strip()
         if not raw_card:
-            return clean
+            return None, ServiceResult(
+                status="refused",
+                code="missing_card_token",
+                errors=["Please specify which card on your profile to service."],
+            )
 
-        resolved_token = raw_card
-        if self.core_store is not None:
-            card_row = await resolve_customer_card(self.core_store, customer_id, raw_card)
-            if card_row is not None:
-                resolved_token = str(card_row["card_id"])
-        else:
-            agent_key = str(load_agent_keys()["orchestrator"]["key"])
-            headers = {
-                HEADER_AGENT_KEY: agent_key,
-                HEADER_IDENTITY: identity_token,
-                HEADER_REQUEST_ID: request_id,
+        try:
+            handles = await self.core_client.get_customer_handles(
+                customer_id,
+                identity_token=identity_token,
+                request_id=request_id,
+            )
+        except ServiceClientError as exc:
+            return None, ServiceResult(
+                status="refused",
+                code=exc.code or "core_handles_failed",
+                errors=["Unable to verify customer card ownership."],
+            )
+
+        matched_token: str | None = None
+        lower_raw = raw_card.lower()
+        for handle, entry in handles.cards_by_handle.items():
+            card_id = str(entry.get("card_id") or "")
+            last4 = str(entry.get("last4") or "")
+            card_type = str(entry.get("card_type") or "")
+            candidates = {
+                str(handle).lower(),
+                card_id.lower(),
+                f"card ending {last4}".lower(),
+                f"{card_type} card ending {last4}".lower(),
+                last4.lower(),
             }
-            base: str = self.core_url or os.getenv("FS_CORE_URL") or DEFAULT_CORE_URL
+            if lower_raw in candidates and card_id:
+                matched_token = card_id
+                break
+
+        if matched_token is None:
+            await self.record_event(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                event_type="blocked_attempt",
+                data={
+                    "reason": "card_not_owned_by_customer",
+                    "skill": skill,
+                    "customer_id": customer_id,
+                },
+            )
+            return None, ServiceResult(
+                status="refused",
+                code="card_not_owned_by_customer",
+                errors=["That card is not on your profile."],
+            )
+
+        clean["card_token"] = matched_token
+
+        if skill == "replace_card" and not str(clean.get("mailing_address") or "").strip():
             try:
-                if self.core_client is not None:
-                    resp = await self.core_client.get(
-                        f"/customers/{customer_id}/handles", headers=headers
-                    )
-                else:
-                    async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                        resp = await client.get(
-                            f"/customers/{customer_id}/handles", headers=headers
-                        )
-                if resp.status_code == 200:
-                    cards_by_handle = resp.json().get("cards_by_handle") or {}
-                    for h, entry in cards_by_handle.items():
-                        if raw_card.lower() in {
-                            str(h).lower(),
-                            str(entry.get("card_id", "")).lower(),
-                            f"card ending {entry.get('last4', '')}".lower(),
-                            str(entry.get("last4", "")).lower(),
-                        }:
-                            resolved_token = str(entry["card_id"])
-                            break
-            except httpx.HTTPError:
+                facts = await self.core_client.get_customer_facts(
+                    customer_id,
+                    identity_token=identity_token,
+                    request_id=request_id,
+                )
+                addrs = list(facts.addresses)
+                chosen = next(
+                    (a for a in addrs if a.get("type") == "mailing"),
+                    next((a for a in addrs if a.get("type") == "primary"), None),
+                )
+                if chosen:
+                    clean["mailing_address"] = (
+                        f"{chosen.get('street', '')}, {chosen.get('city', '')}, "
+                        f"{chosen.get('state', '')} {chosen.get('zip_code', '')}"
+                    ).strip(", ")
+            except ServiceClientError:
                 pass
 
-        clean["card_token"] = resolved_token
-        return clean
+        return clean, None
 
     async def prepare_and_gate(
         self,
@@ -620,14 +477,31 @@ class SpecialistDispatcher:
         specialist_task_id: str | None = None,
         user_text: str | None = None,
     ) -> dict[str, Any]:
-        """Run `prepare`, evaluate policy, and either pause for input/approval, stop, or execute."""
-        effective_values = await self._resolve_vendor_values(
+        """Run `prepare`, evaluate policy fail-closed, and pause, stop, or execute."""
+        effective_values, vendor_err = await self._resolve_vendor_values(
             agent_name=agent_name,
+            skill=skill,
             values=values,
             customer_id=customer_id,
             identity_token=identity_token,
             request_id=request_id,
+            conversation_id=conversation_id,
         )
+        if vendor_err is not None or effective_values is None:
+            ref = vendor_err or ServiceResult(
+                status="refused",
+                code="invalid_vendor_values",
+                errors=["Invalid card request."],
+            )
+            return {
+                "phase": "refused",
+                "skill": skill,
+                "agent_name": agent_name,
+                "code": ref.code,
+                "message": "; ".join(ref.errors) if ref.errors else "Request was refused.",
+                "result": ref,
+            }
+
         prep_res, task_id = await self.call_specialist(
             agent_name=agent_name,
             agent_url=agent_url,
@@ -716,9 +590,10 @@ class SpecialistDispatcher:
                     conversation_id=conversation_id,
                     event_type="blocked_attempt",
                     actor_kind="service",
-                    actor_id=agent_name,
+                    actor_id="orchestrator",
                     data={
                         "reason": prep_res.code,
+                        "agent": agent_name,
                         "skill": skill,
                         "customer_id": customer_id,
                     },
@@ -736,25 +611,54 @@ class SpecialistDispatcher:
 
         prepared_values = dict(prep_res.values or effective_values)
         combined_facts = {**prepared_values, **(prep_res.facts or {})}
-        decision = await self._decide_policy(
-            action=skill,
-            facts=combined_facts,
-            customer_id=customer_id,
-            request_id=request_id,
-            conversation_id=conversation_id,
-        )
+        try:
+            decision_model = await self.cp_client.decide_policy(
+                action=skill,
+                facts=combined_facts,
+                values=prepared_values,
+                customer_id=customer_id,
+                conversation_id=conversation_id,
+                identity_token=identity_token,
+                request_id=request_id,
+            )
+            decision = decision_model.model_dump(mode="json")
+        except ServiceClientError as exc:
+            try:
+                await self._open_policy_stop_handoff(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    customer_id=customer_id,
+                    tag="handoff",
+                    summary=f"Policy decision service error on {skill}",
+                    details={"action": skill, "error": exc.message},
+                )
+            except ServiceClientError:
+                pass
+            return {
+                "phase": "refused",
+                "skill": skill,
+                "agent_name": agent_name,
+                "code": "policy_unavailable",
+                "message": "Unable to verify policy requirements right now. Please try again.",
+            }
 
-        if decision.get("stopped") or decision.get("outcome") == "stop":
-            tag = str(decision.get("stop_tag") or decision.get("handoff") or "fraud_case")
+        if decision.get("stopped"):
+            tag = str(decision.get("stop_tag") or "fraud_case")
             reasons = list(decision.get("reasons") or [])
+            stop_reason = str(decision.get("stop_reason") or "; ".join(reasons) or tag)
             msg = format_policy_stop(tag, reasons)
             handoff = await self._open_policy_stop_handoff(
                 request_id=request_id,
                 conversation_id=conversation_id,
                 customer_id=customer_id,
                 tag=tag,
-                summary=f"Policy stop on {skill}: {'; '.join(reasons)}",
-                details={"action": skill, "values": prepared_values, "reasons": reasons},
+                summary=f"Policy stop on {skill}: {stop_reason}",
+                details={
+                    "action": skill,
+                    "values": prepared_values,
+                    "reasons": reasons,
+                    "stop_reason": stop_reason,
+                },
             )
             return {
                 "phase": "stopped",
@@ -787,7 +691,8 @@ class SpecialistDispatcher:
             action=skill,
             values=prepared_values,
             facts=combined_facts,
-            decision=decision,
+            required_steps=req_steps,
+            identity_token=identity_token,
         )
         approval_card = {
             "approval_id": approval["approval_id"],
@@ -829,7 +734,69 @@ class SpecialistDispatcher:
         conversation_id: str,
         specialist_task_id: str | None = None,
     ) -> dict[str, Any]:
-        """Run `execute` on the specialist and format the deterministic confirmation receipt."""
+        """Re-check catalog approval status, run `execute` on the specialist, and format receipt."""
+        try:
+            cat_entry = await self._lookup_catalog_entry(agent_name)
+        except ServiceClientError as exc:
+            return {
+                "phase": "refused",
+                "skill": skill,
+                "agent_name": agent_name,
+                "specialist_task_id": specialist_task_id,
+                "code": "catalog_unavailable",
+                "message": f"Catalog check failed before execute: {exc.message}",
+            }
+
+        if cat_entry is None or cat_entry.status != "approved":
+            customer_id = "unknown"
+            try:
+                customer_id = verify_identity_token(identity_token).sub
+            except IdentityTokenError:
+                customer_id = "unknown"
+            await self.record_event(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                event_type="blocked_attempt",
+                data={
+                    "reason": "agent_not_approved_at_execute",
+                    "agent": agent_name,
+                    "skill": skill,
+                    "catalog_status": cat_entry.status if cat_entry else "missing",
+                    "customer_id": customer_id,
+                },
+            )
+            if (
+                cat_entry is not None
+                and cat_entry.status == "suspended"
+                and customer_id != "unknown"
+            ):
+                msg = format_policy_stop("vendor_unavailable")
+                handoff = await self._open_policy_stop_handoff(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    customer_id=customer_id,
+                    tag="vendor_unavailable",
+                    summary=f"Agent {agent_name} suspended before executing {skill}",
+                    details={"action": skill, "agent": agent_name, "values": values},
+                )
+                return {
+                    "phase": "stopped",
+                    "skill": skill,
+                    "agent_name": agent_name,
+                    "specialist_task_id": specialist_task_id,
+                    "code": "agent_suspended",
+                    "message": msg,
+                    "handoff": handoff,
+                }
+            return {
+                "phase": "refused",
+                "skill": skill,
+                "agent_name": agent_name,
+                "specialist_task_id": specialist_task_id,
+                "code": "agent_not_approved",
+                "message": f"Agent {agent_name!r} is not currently approved for execution.",
+            }
+
         exec_res, task_id = await self.call_specialist(
             agent_name=agent_name,
             agent_url=agent_url,
@@ -841,14 +808,26 @@ class SpecialistDispatcher:
             task_id=specialist_task_id,
         )
         if exec_res.status == "completed" and exec_res.receipt is not None:
-            if await self._is_vendor_agent(agent_name):
+            if cat_entry.kind == "vendor":
+                receipt_data = dict(exec_res.receipt)
+                if approval_token and not receipt_data.get("approval_jti"):
+                    try:
+                        appr_claims = verify_approval_token(
+                            approval_token,
+                            expected_aud=agent_name,
+                            expected_act=skill,
+                            expected_values=values,
+                        )
+                        receipt_data["approval_jti"] = appr_claims.jti
+                    except ApprovalTokenError:
+                        pass
                 await self.record_event(
                     request_id=request_id,
                     conversation_id=conversation_id,
                     event_type="receipt",
                     actor_kind="service",
-                    actor_id="egress",
-                    data=dict(exec_res.receipt),
+                    actor_id="orchestrator",
+                    data=receipt_data,
                 )
             msg = format_receipt_confirmation(exec_res.receipt)
             return {

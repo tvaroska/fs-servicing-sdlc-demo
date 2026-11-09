@@ -1,27 +1,29 @@
-"""Vendor catalog check, internal-ID stripping, and bank credential attachment (Build Plan §3.7)."""
+"""Vendor catalog check, scratch body construction, and credential attachment (§3.7, Pass E1)."""
 
 from __future__ import annotations
 
-import copy
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from bank.common.ids import (
     HEADER_VENDOR_CALL_ID,
+    META_APPROVAL,
     META_CONVERSATION_ID,
+    META_IDENTITY,
     META_REQUEST_ID,
     META_VENDOR_CALL_ID,
     new_vendor_call_id,
 )
-from bank.common.keys import load_egress_keys, load_service_keys
+from bank.common.keys import hash_key_material, load_egress_keys, load_service_keys
 from bank.egress.rules import EgressRuleEngine, EgressViolationError
 
 
 def extract_a2a_servicing_request(
     rpc_body: Mapping[str, Any],
-) -> tuple[str, dict[str, Any], str, str]:
-    """Extract `(skill, values, request_id, conversation_id)` from an A2A `SendMessage` body."""
+) -> tuple[str, str, dict[str, Any], str, str, str | None, str | None]:
+    """Extract `(mode, skill, values, request_id, conversation_id, id_tok, appr_tok)`."""
     params = rpc_body.get("params")
     if not isinstance(params, Mapping):
         raise EgressViolationError("invalid_a2a_request", "Missing JSON-RPC params")
@@ -30,6 +32,8 @@ def extract_a2a_servicing_request(
     metadata: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
     request_id = str(metadata.get(META_REQUEST_ID) or "req_egress")
     conversation_id = str(metadata.get(META_CONVERSATION_ID) or "conv_egress")
+    id_tok = str(metadata[META_IDENTITY]).strip() if metadata.get(META_IDENTITY) else None
+    appr_tok = str(metadata[META_APPROVAL]).strip() if metadata.get(META_APPROVAL) else None
 
     message = params.get("message")
     parts = message.get("parts") if isinstance(message, Mapping) else None
@@ -45,13 +49,17 @@ def extract_a2a_servicing_request(
     if data_payload is None:
         raise EgressViolationError("invalid_a2a_request", "Missing servicing data part")
 
+    mode = str(data_payload.get("mode") or "prepare").strip()
+    if mode not in {"prepare", "execute"}:
+        raise EgressViolationError("invalid_a2a_request", f"Unsupported servicing mode: {mode!r}")
+
     skill = str(data_payload.get("skill") or "").strip()
     if not skill:
         raise EgressViolationError("invalid_a2a_request", "Missing skill in servicing payload")
 
     raw_values = data_payload.get("values")
     values = dict(raw_values) if isinstance(raw_values, Mapping) else {}
-    return skill, values, request_id, conversation_id
+    return mode, skill, values, request_id, conversation_id, id_tok, appr_tok
 
 
 def sanitize_vendor_a2a_request(
@@ -60,17 +68,38 @@ def sanitize_vendor_a2a_request(
     source_agent: str,
     vendor_name: str,
     catalog_entry: Mapping[str, Any] | None,
-    revoked_keys: set[str],
+    revoked_key_hashes: set[str],
     secrets_dir: Path | None = None,
-) -> tuple[dict[str, Any], dict[str, str], str, list[str], str, str]:
-    """Validate catalog/scope rules, strip `fs.*` metadata, and attach `vendor.call_id` + auth.
+) -> tuple[
+    dict[str, Any],
+    dict[str, str],
+    str,
+    list[str],
+    str,
+    str,
+    dict[str, Any],
+    str | None,
+    str,
+    str,
+    str | None,
+]:
+    """Validate catalog/scope rules and build a fresh outbound JSON-RPC body from scratch.
 
-    Returns `(sanitized_rpc_body, outbound_headers, vendor_call_id, field_names, req_id, conv_id)`.
+    Because the outbound body is constructed from scratch out of `(mode, skill, filtered_values)`
+    and `vendor.call_id`, internal `contextId`, `text` parts, and extra `metadata` never leak.
     """
     destination = f"vendor:{vendor_name}"
-    skill, values, request_id, conversation_id = extract_a2a_servicing_request(rpc_body)
+    (
+        mode,
+        skill,
+        values,
+        request_id,
+        conversation_id,
+        meta_identity_token,
+        meta_approval_token,
+    ) = extract_a2a_servicing_request(rpc_body)
 
-    if destination in revoked_keys:
+    if hash_key_material(destination) in revoked_key_hashes:
         raise EgressViolationError(
             "vendor_suspended",
             f"Vendor agent {vendor_name!r} is suspended (key revoked)",
@@ -113,20 +142,32 @@ def sanitize_vendor_a2a_request(
         values=values,
         approved_scopes=approved_scopes,
     )
+    filtered_values = {fname: values[fname] for fname in field_names}
 
     vendor_call_id = new_vendor_call_id()
-    sanitized: dict[str, Any] = copy.deepcopy(dict(rpc_body))
-    params = dict(sanitized.get("params") or {})
-    raw_meta = params.get("metadata")
-    clean_meta: dict[str, Any] = {}
-    if isinstance(raw_meta, Mapping):
-        for k, v in raw_meta.items():
-            key_str = str(k)
-            if not key_str.startswith("fs."):
-                clean_meta[key_str] = v
-    clean_meta[META_VENDOR_CALL_ID] = vendor_call_id
-    params["metadata"] = clean_meta
-    sanitized["params"] = params
+    sanitized: dict[str, Any] = {
+        "jsonrpc": "2.0",
+        "id": str(rpc_body.get("id") or uuid.uuid4()),
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": str(uuid.uuid4()),
+                "role": "ROLE_USER",
+                "parts": [
+                    {
+                        "data": {
+                            "mode": mode,
+                            "skill": skill,
+                            "values": filtered_values,
+                        }
+                    }
+                ],
+            },
+            "metadata": {
+                META_VENDOR_CALL_ID: vendor_call_id,
+            },
+        },
+    }
 
     egress_keys = load_egress_keys(secrets_dir)
     if "card_vendor_credential" in egress_keys:
@@ -146,4 +187,9 @@ def sanitize_vendor_a2a_request(
         field_names,
         request_id,
         conversation_id,
+        filtered_values,
+        meta_identity_token,
+        mode,
+        skill,
+        meta_approval_token,
     )

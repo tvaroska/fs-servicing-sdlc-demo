@@ -12,7 +12,7 @@
 - **Decision:** Build each specialist with the tool that fits its job while sharing one A2A v1.0 servicing contract:
   - **Orchestrator** (`:8100`) & **Address Change** (`:8201`): **Google ADK** `LlmAgent` on `gemini-3.8-flash` (or `scripted` offline) for multi-turn clarification.
   - **Mail Hold** (`:8202`): **Plain Python** deterministic rules (`1–90` days) — simple rules do not need an agent framework.
-  - **Open Account** (`:8203`): **LangGraph** `StateGraph` + `InMemorySaver` (`eligibility -> sanctions -> disclosure -> verify_token -> fund -> open -> receipt`) with checkpoint resume (`graph.invoke(None, config)`).
+  - **Open Account** (`:8203`): **LangGraph** `StateGraph` + `InMemorySaver` (`eligibility -> sanctions -> disclosure -> verify_token -> fund -> open -> receipt`) with checkpoint resume (`await graph.ainvoke(None, config)`).
   - **Close Account** (`:8204`): **Google ADK** `Workflow` + `FunctionNode` (`verify_token -> transfer_balance -> close_account -> cancel_debit_card`) with automatic transfer reversal compensation.
   - **Card Services Vendor** (`:8401`): **TypeScript** (`@a2a-js/sdk` + `jose`, zero shared code with `bank/`), running outside the bank perimeter.
 - **Consequences:** Proves polyglot Python + TypeScript A2A v1.0 interoperability under identical identity, approval, egress, and audit controls.
@@ -24,13 +24,14 @@
 - **Consequences:** Catches typos early while guaranteeing cryptographic consent to the exact standardized address before persistence.
 
 ## ADR-004: Declarative Risk-Tiered Sign-Off (`config/policy.yaml`) & Form Zero-Model Path
-- **Status:** Accepted (expanded in Pass B–D)
+- **Status:** Accepted (expanded in Pass B–E1)
 - **Context:** Protective actions like freezing a lost card must run immediately, whereas moving money or changing an address requires step-up authentication or operations call-back review. Meanwhile, structured form submissions do not need an LLM to parse intent.
-- **Decision:** Centralize sign-off rules in `config/policy.yaml` evaluated by `bank.control_plane`:
+- **Decision:** Centralize sign-off rules in `config/policy.yaml` evaluated fail-closed by `bank.control_plane` (any action absent from `policy.yaml` is refused at catalog registration and stopped at policy evaluation):
   - `freeze_card` & `mail_hold`: run immediately (`none`), with `0` model calls when submitted from the Services form tab.
+  - `replace_card`: requires customer consent + 6-digit OTP (`consent + otp`). The narrative story covers `replace_card` only during v2 catalog scope review and is silent on customer sign-off; because shipping a replacement card to an address carries physical delivery risk, it uses the same step-up rule as `address_change`.
   - `address_change`: requires customer consent + 6-digit OTP (`consent + otp`).
-  - `open_account`: requires customer consent after showing `savings-v1` disclosure, plus staff review at `>= $25,000`.
-  - `close_account`: requires consent + OTP (reusing a verified OTP from the same request within 10 minutes), plus Priya's staff approval and logged `reached` call-back when `balance >= $1,000` or the address changed within 30 days; `reason="fraud"` halts execution and opens a `fraud_case`.
+  - `open_account`: requires customer consent after showing `savings-v1` disclosure, plus staff review at `>= $25,000`; screens the customer's name on file in Core against `config/sanctions.yaml` (`sanctions_review` stop with neutral customer wording).
+  - `close_account`: requires consent + OTP (reusing a verified OTP from the same request within 10 minutes), plus Priya's staff approval and logged `reached` call-back when Core `balance >= $1,000` or Core `address_changed_days < 30`; `reason="fraud"` halts execution and opens a `fraud_case`.
 - **Consequences:** Simple requests stay fast and zero-model on forms, while high-consequence requests enforce proportional human-in-the-loop and human-error safeguards (`G2`, `G3`).
 
 ## ADR-005: Public Showcase Air Gap & Synthetic Fixtures
@@ -63,10 +64,10 @@
 - **Consequences:** Retries after partial failures (`open_account` checkpoint resume, `close_account` transfer compensation) execute safely without double-moving money.
 
 ## ADR-009: Separate Append-Only Signed and Hash-Chained Records Service (`bank/records`)
-- **Date:** 2026-11-08 — **Status:** Accepted
+- **Date:** 2026-11-08 — **Status:** Accepted (hardened in Pass E1)
 - **Context:** If the service making policy and catalog approvals (`bank.control_plane`) also owns the audit store, a bug or administrator in the control plane could rewrite historical decisions.
-- **Decision:** Run `bank/records` (`:8010`) as an independent append-only service with zero `PUT`, `PATCH`, or `DELETE` routes. Every audit event chains `prev_hash` (`SHA-256` canonical JSON), is signed with `secrets/records_signing.ed25519`, stamps `policy_sha`, `model`, `card_sha`, and `image_digest`, and anchors chain heads to `data/anchors/anchors.log`. Prompts are restricted to `risk` and `auditor` roles and purged after 90 days.
-- **Consequences:** Any post-hoc row edit or chain rewrite fails Ed25519 signature verification or diverges from `anchors.log`, caught by `GET /verify` and `scripts/auditor_check.py` (`G5`).
+- **Decision:** Run `bank/records` (`:8010`) as an independent append-only service with zero `PUT`, `PATCH`, or `DELETE` routes. `bank/records` binds `actor` to the authenticated caller, sets `at` server-side, pseudonymizes customer IDs with `secrets/customer_hmac.key` (`0600`, no default key), chains `events` with `prev_hash` (`SHA-256` canonical JSON), signs rows across all six tables (`events`, `model_calls`, `outside_calls`, `agent_outbound`, `agent_inbound`, and `notices`) with `secrets/records_signing.ed25519`, stamps `policy_hash`, `model`, `card_sha`, and `image_digest`, and anchors chain heads to `data/anchors/anchors.log`. Raw prompts are restricted to `risk` and `auditor` roles and purged after 90 days using server time (`prompt_hash` preserved so row signatures continue to verify).
+- **Consequences:** Any post-hoc row edit in any table or chain rewrite fails Ed25519 signature verification or diverges from `anchors.log`, caught independently by `GET /verify` and `scripts/auditor_check.py` (`G5`).
 
 ## ADR-010: Servicing Agent-Card Extension (`ext/servicing/v1`) & Dual-Approver Catalog Governance
 - **Date:** 2026-11-08 — **Status:** Accepted
@@ -79,3 +80,9 @@
 - **Context:** Application-level allowlists alone do not stop a compromised specialist container from calling sibling agents, reaching the control plane, or exfiltrating data directly to the internet.
 - **Decision:** Partition `docker-compose.yaml` into 7 networks where every internal zone (`front`, `core`, `sp_address`, `sp_mailhold`, `sp_open`, `sp_close`) sets `internal: true`, leaving `internet` attached only to `ui`, `model-gateway`, `egress`, and external `card-vendor`. Each specialist sits solely on its own `sp_*` bridge (reachable by `orchestrator`, `records`, and `core`, plus `model-gateway` and `egress` for `sp_address` only) and mounts only `./secrets/services/<specialist>.yaml` plus `.ed25519.pub` verification keys (never `./secrets` as a directory or any `.ed25519` private key).
 - **Consequences:** Enforces network-layer containment verified both statically (`test_compose_networks_v1_and_ui_bff_hygiene`, `test_compose_secret_mounts_least_privilege`) and dynamically in Cloud Build (`scripts/compose_e2e_check.py --docker-exec`).
+
+## ADR-012: Single Typed HTTP Client Boundary & Fail-Closed Service Controls
+- **Date:** 2026-11-09 — **Status:** Accepted
+- **Context:** Earlier passes let callers (`bank.orchestrator`, `bank.channel`, `bank.control_plane`, `bank.core`, `bank.egress`, specialists, and `model_gateway`) choose between an in-process `*Store` reference, an injected HTTP client, or an ad-hoc URL. Tests ran the in-process store branches while Docker ran the HTTP branches, hiding fail-open HTTP defects (unchecked non-2xx responses from `/policy/decide` and `/catalog/revoked-keys`, unauthenticated routes, caller-supplied `approved_values`, and silent audit drops).
+- **Decision:** Delete all cross-service `*_store` and ad-hoc URL branches and route every service-to-service call through one typed client per target in `bank/common/clients/` (`ControlPlaneClient`, `RecordsClient`, `CoreClient`, `EgressClient`, `A2AClient`), each wrapping a pooled `httpx.AsyncClient` that raises `ServiceClientError` on any non-2xx or network error and validates Pydantic boundary models. Scenarios and unit suites inject `httpx.ASGITransport` clients wired to the real FastAPI/Starlette apps across both `memory` and `sqlite` backends (with `StorageBackend.transaction()` for atomic multi-row updates).
+- **Consequences:** Every test exercises the exact serialization, authentication headers, role allowlists, and fail-closed error handling that run in production containers.

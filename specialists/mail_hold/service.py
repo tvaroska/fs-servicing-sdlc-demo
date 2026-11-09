@@ -1,24 +1,15 @@
-"""Plain Python business logic for the Mail Hold specialist (`:8202`, Build Plan §5.2)."""
+"""Plain Python business logic for the Mail Hold specialist (`:8202`, Build Plan §5.2, Pass E1)."""
 
 from __future__ import annotations
 
-import os
 from datetime import date, timedelta
 from typing import Any
 
 import httpx
 
+from bank.common.clients import CoreClient, ServiceClientError
 from bank.common.identity import IdentityTokenError, verify_identity_token
-from bank.common.ids import (
-    HEADER_AGENT_KEY,
-    HEADER_IDEMPOTENCY_STEP,
-    HEADER_IDENTITY,
-    HEADER_REQUEST_ID,
-)
-from bank.common.keys import load_agent_keys
 from bank.common.servicing import ServiceResult, ServicingPayload
-
-DEFAULT_CORE_URL = "http://localhost:8020"
 
 
 def _resolve_dates(values: dict[str, Any]) -> tuple[str, str, int] | ServiceResult:
@@ -87,10 +78,10 @@ async def handle_mail_hold(
     payload: ServicingPayload,
     meta: dict[str, Any],
     *,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
 ) -> ServiceResult:
-    """Handle `prepare` and `execute` for `mail_hold` (1-90 days, no step-up approval needed)."""
+    """Handle `prepare` and `execute` for `mail_hold` via shared `CoreClient`."""
     resolved = _resolve_dates(payload.values)
     if isinstance(resolved, ServiceResult):
         return resolved
@@ -120,49 +111,29 @@ async def handle_mail_hold(
             errors=[str(exc)],
         )
 
-    agent_key = str(load_agent_keys()["mail_hold"]["key"])
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent="mail_hold")
     request_id = str(meta.get("request_id") or "req_mail_hold")
-    headers = {
-        HEADER_AGENT_KEY: agent_key,
-        HEADER_IDENTITY: identity_token,
-        HEADER_IDEMPOTENCY_STEP: "mail_hold",
-        HEADER_REQUEST_ID: request_id,
-    }
-    base: str = core_url or os.getenv("FS_CORE_URL") or DEFAULT_CORE_URL
-    if core_client is not None:
-        resp = await core_client.post(
-            f"/customers/{claims.sub}/mail-hold",
-            headers=headers,
-            json=canonical_values,
+    try:
+        receipt_model = await core_typed.create_mail_hold(
+            claims.sub,
+            start_date=start_date,
+            end_date=end_date,
+            identity_token=identity_token,
+            request_id=request_id,
+            agent_name="mail_hold",
         )
-    else:
-        async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
-            resp = await client.post(
-                f"/customers/{claims.sub}/mail-hold",
-                headers=headers,
-                json=canonical_values,
-            )
-
-    if resp.status_code != 200:
-        body = (
-            resp.json()
-            if resp.headers.get("content-type", "").startswith("application/json")
-            else {}
-        )
+    except ServiceClientError as exc:
         return ServiceResult(
             status="refused",
-            code=str(body.get("code") or "core_mail_hold_refused"),
-            errors=[
-                str(body.get("message") or f"Core banking refused mail hold ({resp.status_code})")
-            ],
+            code=exc.code or "core_mail_hold_refused",
+            errors=[exc.message],
         )
 
-    receipt = resp.json()
     return ServiceResult(
         status="completed",
         values=canonical_values,
         facts={"days": days},
-        receipt=receipt,
+        receipt=receipt_model.model_dump(mode="json"),
         display={
             "start_date": start_date,
             "end_date": end_date,

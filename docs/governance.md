@@ -35,11 +35,12 @@ Every policy decision stamps `policy_sha` into the audit ledger.
 
 | Action | Required Sign-Off | Additional Deterministic Rules |
 | :--- | :--- | :--- |
-| **`freeze_card`** | **None** (runs immediately) | Protective action. Form submissions make `0` model calls; vendor receives only `card_token` + `vcall_<ulid>`. |
+| **`freeze_card`** | **None** (runs immediately) | Protective action. Form submissions make `0` model calls; vendor receives only customer-owned `card_token` + `vcall_<ulid>`. |
+| **`replace_card`** | **Customer consent + 6-digit OTP** | Ships a replacement card to the customer's mailing address (vendor v2); requires step-up code and scoped `mailing_address` approval. |
 | **`mail_hold`** | **None** (runs immediately) | Validated for `1–90` calendar days; `end_date` must follow `start_date`. |
 | **`address_change`** | **Customer consent + 6-digit OTP** | Standardized address confirmed in exact values; written/email notice sent to the **previous** address on file. |
-| **`open_account`** | **Customer consent** (+ **Staff** if `>= $25,000`) | Displays `config/disclosures/savings-v1.md` before consent; checks `config/sanctions.yaml` (`sanctions_review` stop on hit); minimum deposit `$25.00`. |
-| **`close_account`** | **Customer consent + 6-digit OTP** (+ **Staff + call-back** if `balance >= $1,000` or address changed within `30` days) | Payouts go only to an existing account on file. `reason == "fraud"` halts execution and opens a `fraud_case` with zero money moved. |
+| **`open_account`** | **Customer consent** (+ **Staff** if `>= $25,000`) | Displays `config/disclosures/savings-v1.md` before consent; screens Core's `full_name` on file against `config/sanctions.yaml` (`sanctions_review` stop with neutral customer wording; only staff see the reason); minimum deposit `$25.00`. |
+| **`close_account`** | **Customer consent + 6-digit OTP** (+ **Staff + call-back** if `balance >= $1,000` or address changed within `30` days) | Facts (`balance`, `address_changed_days`) come from Core. Payouts go only to an existing account on file. `reason == "fraud"` halts execution and opens a `fraud_case` with zero money moved. |
 | **Out-of-scope / rate advice / suspended vendor** | **Human handoff** | Opens a tagged item (`rate_question`, `vendor_unavailable`, `possible_takeover`, `fraud_case`, `sanctions_review`) in Priya's queue. |
 
 ### Step-Up One-Time Codes & Human-Error Guardrails
@@ -86,11 +87,11 @@ Every policy decision stamps `policy_sha` into the audit ledger.
 
 ## 6. Tamper-Evident Records, Privacy & Auditor Check
 
-- **Append-only separation (`bank/records`, `:8010`):** Holds `events`, `model_calls`, `outside_calls`, `agent_calls`, and `notices` with zero update or delete endpoints.
-- **Hash chain & daily anchors:** Event `seq` hashes `canonical_json({seq, request_id, at, event_type, actor_kind, actor_id, customer_hmac, data, versions, prev_hash})` and signs `entry_hash` with `records_signing.ed25519`. `POST /anchor` appends `{seq, entry_hash, anchored_at}` to `data/anchors/anchors.log` (simulating Cloud Storage Bucket Lock) so full-chain rewrites after an anchor are caught immediately.
-- **Privacy & 90-day retention:** Customer IDs in audit rows are pseudonymized with `hmac_customer_id` (`secrets/customer_hmac.key`). Raw prompt/response bodies in `model_calls` are visible only to `risk` and `auditor` roles (`ops` receives metadata only) and redacted after `90` days (`bank/records/retention.py`).
+- **Append-only separation (`bank/records`, `:8010`):** Holds `events`, `model_calls`, `outside_calls`, `agent_outbound`, `agent_inbound`, and `notices` with zero update or delete endpoints, binding `actor` and `at` server-side and signing every row in all six tables with `records_signing.ed25519`.
+- **Hash chain & daily anchors:** Event `seq` hashes canonical JSON and signs `hash` with `records_signing.ed25519`. `POST /anchor` appends `{seq, hash, sig, anchored_at}` to `data/anchors/anchors.log` (simulating Cloud Storage Bucket Lock) so full-chain rewrites after an anchor are caught immediately, and zero anchors fails once events are older than 24 hours.
+- **Privacy & 90-day retention:** Customer IDs in audit rows are pseudonymized with `hmac_customer_id` (`secrets/customer_hmac.key`, `0600`, no default key). Raw prompt/response bodies in `model_calls` are visible only to `risk` and `auditor` roles (`ops` and `coo` receive redacted prompts) and redacted after `90` days using server time (`bank/records/retention.py`, preserving `prompt_hash` so row signatures still verify).
 - **Independent Auditor Check (`scripts/auditor_check.py` & `/staff/auditor`):**
-  1. Verifies every `prev_hash`, `entry_hash`, Ed25519 signature, and `anchors.log` checkpoint.
-  2. Confirms `agent_outbound` calls match `agent_inbound` logs (`1:1`), every `model_call` and `outside_call` maps to a known `request_id`, every core receipt has a corresponding `approval_token_issued` or low-risk execution event (`0` actions missing approval), and `outside_calls` sent `0` fields outside `approved_scopes` (`0` fields over-shared).
-  3. Reconciles core banking card statuses against the vendor's `GET /reconciliation` endpoint.
+  1. Verifies every `prev_hash`, event hash, Ed25519 signature across all six tables, and `anchors.log` checkpoint locally using `records_signing.ed25519.pub`.
+  2. Confirms `agent_outbound` calls match `agent_inbound` logs (`1:1`), every `model_call` and `outside_call` maps to a known `request_id`, every Core receipt's `approval_jti` matches a `token_issued` event (`0` actions missing approval), and `outside_calls` sent `0` fields outside `approved_scopes` (`0` fields over-shared).
+  3. Fails closed whenever the Control Plane catalog, Core receipt ledger, or vendor `GET /reconciliation` source is missing or unreachable.
   4. Reports version stamps (`policy_sha`, `model`, `agent_cards`, `image_digests`), security counters (`blocked_bypasses`, `otp_lockouts`), compliance rate (`100%` required), and model calls per request.

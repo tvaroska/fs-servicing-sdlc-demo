@@ -17,8 +17,8 @@ from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
 
-def _svc_headers() -> dict[str, str]:
-    return {HEADER_SERVICE_KEY: load_service_keys()["orchestrator"]}
+def _svc_headers(service_name: str = "orchestrator") -> dict[str, str]:
+    return {HEADER_SERVICE_KEY: load_service_keys()[service_name]}
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -54,10 +54,11 @@ def test_records_has_zero_update_or_delete_routes() -> None:
 async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> None:
     client: httpx.AsyncClient = records_env["client"]
     store: RecordsStore = records_env["store"]
+    cust_tok = issue_identity_token("CUST001", "customer")
 
     r1 = await client.post(
         "/events",
-        headers=_svc_headers(),
+        headers={**_svc_headers("orchestrator"), HEADER_IDENTITY: cust_tok},
         json={
             "request_id": "req_101",
             "conversation_id": "conv_101",
@@ -73,7 +74,7 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
 
     r2 = await client.post(
         "/events",
-        headers=_svc_headers(),
+        headers=_svc_headers("orchestrator"),
         json={
             "request_id": "req_101",
             "conversation_id": "conv_101",
@@ -92,7 +93,7 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
     assert verify_ok["event_count"] == 2
 
     # Write anchor
-    anchor_resp = await client.post("/anchor", headers=_svc_headers())
+    anchor_resp = await client.post("/anchor", headers=_svc_headers("control_plane"))
     assert anchor_resp.status_code == 200
     assert anchor_resp.json()["seq"] == 2
 
@@ -118,15 +119,14 @@ async def test_records_rewritten_chain_fails_against_anchor(records_env: dict) -
 
     await client.post(
         "/events",
-        headers=_svc_headers(),
+        headers=_svc_headers("orchestrator"),
         json={
             "request_id": "req_201",
             "type": "request_started",
-            "actor": {"kind": "customer", "id": "CUST001"},
             "data": {"step": 1},
         },
     )
-    await client.post("/anchor", headers=_svc_headers())
+    await client.post("/anchor", headers=_svc_headers("control_plane"))
 
     # Simulate an attacker deleting all rows in DB to rewrite the chain from scratch
     await store.backend.delete_rows("events", where={"seq": 1})
@@ -145,11 +145,10 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
     # Customer free text in event.data must be rejected
     bad_ev = await client.post(
         "/events",
-        headers=_svc_headers(),
+        headers=_svc_headers("orchestrator"),
         json={
             "request_id": "req_301",
             "type": "request_started",
-            "actor": {"kind": "customer", "id": "CUST001"},
             "data": {"free_text": "My secret message"},
         },
     )
@@ -158,27 +157,25 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
     # Log a request_started event, an approval_requested event, and a model call with prompts
     await client.post(
         "/events",
-        headers=_svc_headers(),
+        headers=_svc_headers("orchestrator"),
         json={
             "request_id": "req_301",
             "type": "request_started",
-            "actor": {"kind": "customer", "id": "CUST001"},
             "data": {"channel": "web"},
         },
     )
     await client.post(
         "/events",
-        headers=_svc_headers(),
+        headers=_svc_headers("control_plane"),
         json={
             "request_id": "req_301",
             "type": "approval_requested",
-            "actor": {"kind": "service", "id": "control_plane"},
             "data": {"approval_id": "appr_1"},
         },
     )
     await client.post(
         "/model-calls",
-        headers=_svc_headers(),
+        headers=_svc_headers("model_gateway"),
         json={
             "request_id": "req_301",
             "conversation_id": "conv_301",
@@ -215,14 +212,13 @@ async def test_records_rejects_free_text_and_enforces_role_visibility(records_en
 @pytest.mark.asyncio
 async def test_records_retention_purge_redacts_old_prompts(records_env: dict) -> None:
     client: httpx.AsyncClient = records_env["client"]
+    store: RecordsStore = records_env["store"]
     old_date = (datetime.now(UTC) - timedelta(days=95)).isoformat().replace("+00:00", "Z")
-    recent_date = (datetime.now(UTC) - timedelta(days=5)).isoformat().replace("+00:00", "Z")
 
     await client.post(
         "/model-calls",
-        headers=_svc_headers(),
+        headers=_svc_headers("model_gateway"),
         json={
-            "at": old_date,
             "request_id": "req_old",
             "conversation_id": "conv_old",
             "agent": "orchestrator",
@@ -231,11 +227,16 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
             "tool_calls": [],
         },
     )
+    # Age req_old past the fixed 90-day retention horizon
+    await store.backend.update_rows(
+        "model_calls",
+        where={"request_id": "req_old"},
+        values={"at": old_date},
+    )
     await client.post(
         "/model-calls",
-        headers=_svc_headers(),
+        headers=_svc_headers("model_gateway"),
         json={
-            "at": recent_date,
             "request_id": "req_new",
             "conversation_id": "conv_new",
             "agent": "orchestrator",
@@ -245,7 +246,7 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
         },
     )
 
-    purge_resp = await client.post("/retention/purge?retention_days=90", headers=_svc_headers())
+    purge_resp = await client.post("/retention/purge", headers=_svc_headers("control_plane"))
     assert purge_resp.status_code == 200
     assert purge_resp.json()["purged_model_calls"] == 1
 

@@ -16,4 +16,8 @@ turns:
           initial_deposit: 750
           funding_account: "checking ending 2001"
   - match_substring: "is this the best rate"
+    tool_calls:
+      - name: request_human_handoff
+        args:
+          reason: "Customer asked whether this is the best savings rate"
     response_text: "I can't give rate advice or compare products, so I've opened a handoff for a banker to follow up with you. Your savings account application is still ready below whenever you'd like to consent."

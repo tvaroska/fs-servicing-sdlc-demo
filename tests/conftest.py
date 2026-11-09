@@ -15,9 +15,12 @@ from bank.common.keys import write_all_keys
 A2A_HEADERS = {"A2A-Version": "1.0"}
 
 _SESSION_SECRETS_DIR = Path(tempfile.mkdtemp(prefix="fs_secrets_"))
+_SESSION_LOGS_DIR = Path(tempfile.mkdtemp(prefix="fs_logs_"))
 write_all_keys(_SESSION_SECRETS_DIR)
 os.environ["FS_SECRETS_DIR"] = str(_SESSION_SECRETS_DIR)
+os.environ.setdefault("FS_LOGS_DIR", str(_SESSION_LOGS_DIR))
 atexit.register(shutil.rmtree, _SESSION_SECRETS_DIR, ignore_errors=True)
+atexit.register(shutil.rmtree, _SESSION_LOGS_DIR, ignore_errors=True)
 
 
 @pytest.fixture(scope="session", autouse=True)

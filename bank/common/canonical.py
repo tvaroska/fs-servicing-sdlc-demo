@@ -5,15 +5,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
-_DEFAULT_HMAC_KEY = "springfield-log-hmac-v1"
+from bank.common.keys import load_customer_hmac_key
 
 
 def canonicalize_value(value: Any) -> Any:
@@ -75,9 +75,54 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def hmac_customer_id(customer_id: str, secret: str | None = None) -> str:
-    """Hash a customer identifier with HMAC-SHA256 for privacy-safe application logs."""
-    raw_secret = secret or os.getenv("FS_LOG_HMAC_SECRET") or _DEFAULT_HMAC_KEY
+def hmac_customer_id(
+    customer_id: str,
+    secret: str | None = None,
+    *,
+    secrets_dir: Path | None = None,
+) -> str:
+    """Hash a customer identifier with HMAC-SHA256 using `secrets/customer_hmac.key`."""
+    if customer_id.startswith("cust_hmac_"):
+        return customer_id
+    raw_secret = secret if secret is not None else load_customer_hmac_key(secrets_dir)
     key = raw_secret.encode("utf-8")
     digest = hmac.new(key, customer_id.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"cust_hmac_{digest[:16]}"
+
+
+def pseudonymize_audit_data(
+    value: Any,
+    *,
+    secret: str | None = None,
+    secrets_dir: Path | None = None,
+) -> Any:
+    """Recursively pseudonymize raw customer IDs (`CUST*` and customer fields) in audit payloads."""
+    customer_keys = {
+        "customer_id",
+        "authenticated_customer",
+        "target_customer",
+    }
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            if key_str in customer_keys and isinstance(v, str) and v and v != "vendor_tokenized":
+                out[key_str] = hmac_customer_id(v, secret=secret, secrets_dir=secrets_dir)
+            else:
+                out[key_str] = pseudonymize_audit_data(
+                    v, secret=secret, secrets_dir=secrets_dir
+                )
+        return out
+    if isinstance(value, list):
+        return [
+            pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir)
+            for item in value
+        ]
+    if isinstance(value, tuple):
+        return [
+            pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir)
+            for item in value
+        ]
+    if isinstance(value, str) and value.startswith("CUST") and value[4:].isdigit():
+        return hmac_customer_id(value, secret=secret, secrets_dir=secrets_dir)
+    return value

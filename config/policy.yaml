@@ -8,16 +8,18 @@ plan_order:
   - address_change
   - mail_hold
   - freeze_card
+  - replace_card
   - open_account
   - close_account
 actions:
   freeze_card:
     steps: []
+  replace_card:
+    steps:
+      - consent
+      - otp
   mail_hold:
     steps: []
-    limits:
-      min_days: 1
-      max_days: 90
   address_change:
     steps:
       - consent

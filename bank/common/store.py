@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import copy
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy import (
     Column,
     MetaData,
     Table,
+    UniqueConstraint,
     and_,
     asc,
     delete,
@@ -19,23 +22,15 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 
 @runtime_checkable
-class StorageBackend(Protocol):
-    """Dialect-agnostic async persistence protocol over named relational tables."""
-
-    async def initialize(self) -> None:
-        """Create tables and prepare connections."""
-        ...
-
-    async def close(self) -> None:
-        """Close underlying connections and pools."""
-        ...
+class StorageTransaction(Protocol):
+    """Transactional table operations bound to an open atomic unit of work."""
 
     async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
-        """Insert a row and return the stored dictionary (including auto-generated PK)."""
+        """Insert a row inside the active transaction."""
         ...
 
     async def select_rows(
@@ -47,7 +42,7 @@ class StorageBackend(Protocol):
         descending: bool = False,
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Select matching rows ordered by `order_by`."""
+        """Select matching rows inside the active transaction."""
         ...
 
     async def select_one(
@@ -56,7 +51,7 @@ class StorageBackend(Protocol):
         *,
         where: Mapping[str, Any],
     ) -> dict[str, Any] | None:
-        """Select a single matching row or `None`."""
+        """Select a single matching row inside the active transaction."""
         ...
 
     async def update_rows(
@@ -66,7 +61,7 @@ class StorageBackend(Protocol):
         where: Mapping[str, Any],
         values: Mapping[str, Any],
     ) -> int:
-        """Update matching rows and return the affected row count."""
+        """Update matching rows inside the active transaction."""
         ...
 
     async def delete_rows(
@@ -75,7 +70,7 @@ class StorageBackend(Protocol):
         *,
         where: Mapping[str, Any],
     ) -> int:
-        """Delete matching rows and return the deleted row count."""
+        """Delete matching rows inside the active transaction."""
         ...
 
     async def count_rows(
@@ -84,8 +79,86 @@ class StorageBackend(Protocol):
         *,
         where: Mapping[str, Any] | None = None,
     ) -> int:
-        """Count rows matching `where`."""
+        """Count matching rows inside the active transaction."""
         ...
+
+
+@runtime_checkable
+class StorageBackend(StorageTransaction, Protocol):
+    """Dialect-agnostic async persistence protocol over named relational tables."""
+
+    async def initialize(self) -> None:
+        """Create tables and prepare connections."""
+        ...
+
+    async def close(self) -> None:
+        """Close underlying connections and pools."""
+        ...
+
+    def transaction(self) -> AbstractAsyncContextManager[StorageTransaction]:
+        """Open an atomic read-modify-write transaction that rolls back on error."""
+        ...
+
+
+class _InMemoryTransaction:
+    """Unlocked transactional view over an `InMemoryBackend` holding `self._lock`."""
+
+    def __init__(self, backend: InMemoryBackend) -> None:
+        self._backend = backend
+
+    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        return self._backend._insert_row_unlocked(table_name, values)
+
+    async def select_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._backend._select_rows_unlocked(
+            table_name,
+            where=where,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+        )
+
+    async def select_one(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        rows = self._backend._select_rows_unlocked(table_name, where=where, limit=1)
+        return rows[0] if rows else None
+
+    async def update_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+        values: Mapping[str, Any],
+    ) -> int:
+        return self._backend._update_rows_unlocked(table_name, where=where, values=values)
+
+    async def delete_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> int:
+        return self._backend._delete_rows_unlocked(table_name, where=where)
+
+    async def count_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+    ) -> int:
+        return len(self._backend._select_rows_unlocked(table_name, where=where))
 
 
 class InMemoryBackend:
@@ -118,53 +191,150 @@ class InMemoryBackend:
             return True
         return all(row.get(k) == v for k, v in where.items())
 
-    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
-        table = self._get_table(table_name)
-        async with self._lock:
-            rows = self._tables.setdefault(table_name, [])
-            row: dict[str, Any] = {}
-            for col in table.columns:
-                if col.name in values and values[col.name] is not None:
-                    row[col.name] = values[col.name]
-                elif (
-                    col.primary_key
-                    and col.autoincrement is not False
-                    and col.type.python_type is int
-                ):
-                    self._counters[table_name] = self._counters.get(table_name, 0) + 1
-                    row[col.name] = self._counters[table_name]
-                elif col.default is not None and col.default.is_scalar:
-                    row[col.name] = getattr(col.default, "arg", None)
-                else:
-                    row[col.name] = values.get(col.name)
-
-                if col.unique and row[col.name] is not None:
-                    for existing in rows:
-                        if existing.get(col.name) == row[col.name]:
-                            msg = (
-                                f"Duplicate unique column {table_name}.{col.name}={row[col.name]!r}"
-                            )
-                            raise ValueError(msg)
-                if col.primary_key and row[col.name] is not None:
-                    pk_cols = [c.name for c in table.primary_key.columns]
-                    if len(pk_cols) == 1:
-                        for existing in rows:
-                            if existing.get(col.name) == row[col.name]:
-                                msg = (
-                                    f"Duplicate primary key "
-                                    f"{table_name}.{col.name}={row[col.name]!r}"
-                                )
-                                raise ValueError(msg)
-
-            pk_cols = [c.name for c in table.primary_key.columns]
-            if len(pk_cols) > 1:
+    @staticmethod
+    def _check_unique_constraints(
+        table: Table,
+        rows: list[dict[str, Any]],
+        candidate: Mapping[str, Any],
+        *,
+        ignore_row: Mapping[str, Any] | None = None,
+    ) -> None:
+        table_name = table.name
+        for col in table.columns:
+            val = candidate.get(col.name)
+            if col.unique and val is not None:
                 for existing in rows:
-                    if all(existing.get(k) == row.get(k) for k in pk_cols):
-                        msg = f"Duplicate composite primary key on {table_name}: {pk_cols}"
+                    if existing is ignore_row:
+                        continue
+                    if existing.get(col.name) == val:
+                        msg = f"Duplicate unique column {table_name}.{col.name}={val!r}"
                         raise ValueError(msg)
+            if col.primary_key and val is not None:
+                pk_cols = [c.name for c in table.primary_key.columns]
+                if len(pk_cols) == 1:
+                    for existing in rows:
+                        if existing is ignore_row:
+                            continue
+                        if existing.get(col.name) == val:
+                            msg = f"Duplicate primary key {table_name}.{col.name}={val!r}"
+                            raise ValueError(msg)
 
-            rows.append(dict(row))
-            return dict(row)
+        pk_cols = [c.name for c in table.primary_key.columns]
+        if len(pk_cols) > 1:
+            for existing in rows:
+                if existing is ignore_row:
+                    continue
+                if all(existing.get(k) == candidate.get(k) for k in pk_cols):
+                    msg = f"Duplicate composite primary key on {table_name}: {pk_cols}"
+                    raise ValueError(msg)
+
+        for constraint in table.constraints:
+            if isinstance(constraint, UniqueConstraint):
+                u_cols = [c.name for c in constraint.columns]
+                if u_cols and all(candidate.get(k) is not None for k in u_cols):
+                    for existing in rows:
+                        if existing is ignore_row:
+                            continue
+                        if all(existing.get(k) == candidate.get(k) for k in u_cols):
+                            msg = f"Duplicate unique constraint on {table_name}: {u_cols}"
+                            raise ValueError(msg)
+
+    def _insert_row_unlocked(
+        self, table_name: str, values: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        table = self._get_table(table_name)
+        rows = self._tables.setdefault(table_name, [])
+        row: dict[str, Any] = {}
+        for col in table.columns:
+            if col.name in values and values[col.name] is not None:
+                row[col.name] = copy.deepcopy(values[col.name])
+            elif (
+                col.primary_key
+                and col.autoincrement is not False
+                and col.type.python_type is int
+            ):
+                self._counters[table_name] = self._counters.get(table_name, 0) + 1
+                row[col.name] = self._counters[table_name]
+            elif col.default is not None and col.default.is_scalar:
+                row[col.name] = copy.deepcopy(getattr(col.default, "arg", None))
+            else:
+                row[col.name] = copy.deepcopy(values.get(col.name))
+
+        self._check_unique_constraints(table, rows, row)
+        rows.append(copy.deepcopy(row))
+        return copy.deepcopy(row)
+
+    def _select_rows_unlocked(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        self._get_table(table_name)
+        rows = [
+            copy.deepcopy(r)
+            for r in self._tables.get(table_name, [])
+            if self._matches(r, where)
+        ]
+        if order_by is not None:
+            rows.sort(
+                key=lambda r: (r.get(order_by) is None, r.get(order_by)),
+                reverse=descending,
+            )
+        if limit is not None:
+            rows = rows[:limit]
+        return rows
+
+    def _update_rows_unlocked(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+        values: Mapping[str, Any],
+    ) -> int:
+        table = self._get_table(table_name)
+        rows = self._tables.get(table_name, [])
+        updated = 0
+        for row in rows:
+            if self._matches(row, where):
+                candidate = {**row, **copy.deepcopy(dict(values))}
+                self._check_unique_constraints(table, rows, candidate, ignore_row=row)
+                row.update(copy.deepcopy(dict(values)))
+                updated += 1
+        return updated
+
+    def _delete_rows_unlocked(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> int:
+        self._get_table(table_name)
+        existing = self._tables.get(table_name, [])
+        kept = [r for r in existing if not self._matches(r, where)]
+        deleted = len(existing) - len(kept)
+        self._tables[table_name] = kept
+        return deleted
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[StorageTransaction]:
+        async with self._lock:
+            snap_tables = copy.deepcopy(self._tables)
+            snap_counters = dict(self._counters)
+            tx = _InMemoryTransaction(self)
+            try:
+                yield tx
+            except Exception:
+                self._tables = snap_tables
+                self._counters = snap_counters
+                raise
+
+    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        async with self._lock:
+            return self._insert_row_unlocked(table_name, values)
 
     async def select_rows(
         self,
@@ -175,14 +345,14 @@ class InMemoryBackend:
         descending: bool = False,
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        self._get_table(table_name)
         async with self._lock:
-            rows = [dict(r) for r in self._tables.get(table_name, []) if self._matches(r, where)]
-        if order_by is not None:
-            rows.sort(key=lambda r: (r.get(order_by) is None, r.get(order_by)), reverse=descending)
-        if limit is not None:
-            rows = rows[:limit]
-        return rows
+            return self._select_rows_unlocked(
+                table_name,
+                where=where,
+                order_by=order_by,
+                descending=descending,
+                limit=limit,
+            )
 
     async def select_one(
         self,
@@ -200,14 +370,8 @@ class InMemoryBackend:
         where: Mapping[str, Any],
         values: Mapping[str, Any],
     ) -> int:
-        self._get_table(table_name)
-        updated = 0
         async with self._lock:
-            for row in self._tables.get(table_name, []):
-                if self._matches(row, where):
-                    row.update(values)
-                    updated += 1
-        return updated
+            return self._update_rows_unlocked(table_name, where=where, values=values)
 
     async def delete_rows(
         self,
@@ -215,13 +379,8 @@ class InMemoryBackend:
         *,
         where: Mapping[str, Any],
     ) -> int:
-        self._get_table(table_name)
         async with self._lock:
-            existing = self._tables.get(table_name, [])
-            kept = [r for r in existing if not self._matches(r, where)]
-            deleted = len(existing) - len(kept)
-            self._tables[table_name] = kept
-        return deleted
+            return self._delete_rows_unlocked(table_name, where=where)
 
     async def count_rows(
         self,
@@ -233,6 +392,71 @@ class InMemoryBackend:
         return len(rows)
 
 
+class _SqlTransaction:
+    """SQLAlchemy 2.0 Core transactional view bound to a single `AsyncConnection`."""
+
+    def __init__(self, backend: SqlBackend, conn: AsyncConnection) -> None:
+        self._backend = backend
+        self._conn = conn
+
+    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        return await self._backend._insert_row_on_conn(self._conn, table_name, values)
+
+    async def select_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._backend._select_rows_on_conn(
+            self._conn,
+            table_name,
+            where=where,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+        )
+
+    async def select_one(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        rows = await self.select_rows(table_name, where=where, limit=1)
+        return rows[0] if rows else None
+
+    async def update_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+        values: Mapping[str, Any],
+    ) -> int:
+        return await self._backend._update_rows_on_conn(
+            self._conn, table_name, where=where, values=values
+        )
+
+    async def delete_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> int:
+        return await self._backend._delete_rows_on_conn(self._conn, table_name, where=where)
+
+    async def count_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+    ) -> int:
+        return await self._backend._count_rows_on_conn(self._conn, table_name, where=where)
+
+
 class SqlBackend:
     """SQLAlchemy 2.0 Core async persistence backend (`AsyncEngine` + `AsyncConnection`)."""
 
@@ -242,6 +466,7 @@ class SqlBackend:
         self._metadata = metadata
         self._database_url = self._normalize_async_url(database_url)
         self._engine: AsyncEngine = create_async_engine(self._database_url, future=True)
+        self._tx_lock = asyncio.Lock()
 
     @staticmethod
     def _normalize_async_url(url: str) -> str:
@@ -266,19 +491,28 @@ class SqlBackend:
         return clauses
 
     async def initialize(self) -> None:
-        async with self._engine.begin() as conn:
+        async with self._tx_lock, self._engine.begin() as conn:
             await conn.run_sync(self._metadata.create_all)
 
     async def close(self) -> None:
         await self._engine.dispose()
 
-    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[StorageTransaction]:
+        async with self._tx_lock, self._engine.begin() as conn:
+            yield _SqlTransaction(self, conn)
+
+    async def _insert_row_on_conn(
+        self,
+        conn: AsyncConnection,
+        table_name: str,
+        values: Mapping[str, Any],
+    ) -> dict[str, Any]:
         table = self._get_table(table_name)
         payload = {col.name: values[col.name] for col in table.columns if col.name in values}
         try:
-            async with self._engine.begin() as conn:
-                result = await conn.execute(insert(table).values(**payload))
-                inserted_pk = result.inserted_primary_key
+            result = await conn.execute(insert(table).values(**payload))
+            inserted_pk = result.inserted_primary_key
         except Exception as exc:
             msg = f"Insert into {table_name} failed: {exc}"
             raise ValueError(msg) from exc
@@ -291,13 +525,14 @@ class SqlBackend:
                 else payload.get(col_name)
                 for idx, col_name in enumerate(pk_cols)
             }
-            fetched = await self.select_one(table_name, where=where_pk)
-            if fetched is not None:
-                return fetched
+            rows = await self._select_rows_on_conn(conn, table_name, where=where_pk, limit=1)
+            if rows:
+                return rows[0]
         return dict(payload)
 
-    async def select_rows(
+    async def _select_rows_on_conn(
         self,
+        conn: AsyncConnection,
         table_name: str,
         *,
         where: Mapping[str, Any] | None = None,
@@ -315,10 +550,83 @@ class SqlBackend:
             stmt = stmt.order_by(desc(col) if descending else asc(col))
         if limit is not None:
             stmt = stmt.limit(limit)
+        result = await conn.execute(stmt)
+        return [dict(row._mapping) for row in result.fetchall()]
 
-        async with self._engine.connect() as conn:
+    async def _update_rows_on_conn(
+        self,
+        conn: AsyncConnection,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+        values: Mapping[str, Any],
+    ) -> int:
+        table = self._get_table(table_name)
+        clauses = self._where_clauses(table, where)
+        stmt = update(table)
+        if clauses:
+            stmt = stmt.where(and_(*clauses))
+        stmt = stmt.values(**dict(values))
+        try:
             result = await conn.execute(stmt)
-            return [dict(row._mapping) for row in result.fetchall()]
+        except Exception as exc:
+            msg = f"Update on {table_name} failed: {exc}"
+            raise ValueError(msg) from exc
+        return int(result.rowcount or 0)
+
+    async def _delete_rows_on_conn(
+        self,
+        conn: AsyncConnection,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> int:
+        table = self._get_table(table_name)
+        clauses = self._where_clauses(table, where)
+        stmt = delete(table)
+        if clauses:
+            stmt = stmt.where(and_(*clauses))
+        result = await conn.execute(stmt)
+        return int(result.rowcount or 0)
+
+    async def _count_rows_on_conn(
+        self,
+        conn: AsyncConnection,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+    ) -> int:
+        table = self._get_table(table_name)
+        stmt = select(func.count()).select_from(table)
+        clauses = self._where_clauses(table, where)
+        if clauses:
+            stmt = stmt.where(and_(*clauses))
+        result = await conn.execute(stmt)
+        scalar = result.scalar()
+        return int(scalar or 0)
+
+    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        async with self._tx_lock, self._engine.begin() as conn:
+            return await self._insert_row_on_conn(conn, table_name, values)
+
+    async def select_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        async with self._engine.connect() as conn:
+            return await self._select_rows_on_conn(
+                conn,
+                table_name,
+                where=where,
+                order_by=order_by,
+                descending=descending,
+                limit=limit,
+            )
 
     async def select_one(
         self,
@@ -336,15 +644,10 @@ class SqlBackend:
         where: Mapping[str, Any],
         values: Mapping[str, Any],
     ) -> int:
-        table = self._get_table(table_name)
-        clauses = self._where_clauses(table, where)
-        stmt = update(table)
-        if clauses:
-            stmt = stmt.where(and_(*clauses))
-        stmt = stmt.values(**dict(values))
-        async with self._engine.begin() as conn:
-            result = await conn.execute(stmt)
-            return int(result.rowcount or 0)
+        async with self._tx_lock, self._engine.begin() as conn:
+            return await self._update_rows_on_conn(
+                conn, table_name, where=where, values=values
+            )
 
     async def delete_rows(
         self,
@@ -352,14 +655,8 @@ class SqlBackend:
         *,
         where: Mapping[str, Any],
     ) -> int:
-        table = self._get_table(table_name)
-        clauses = self._where_clauses(table, where)
-        stmt = delete(table)
-        if clauses:
-            stmt = stmt.where(and_(*clauses))
-        async with self._engine.begin() as conn:
-            result = await conn.execute(stmt)
-            return int(result.rowcount or 0)
+        async with self._tx_lock, self._engine.begin() as conn:
+            return await self._delete_rows_on_conn(conn, table_name, where=where)
 
     async def count_rows(
         self,
@@ -367,12 +664,5 @@ class SqlBackend:
         *,
         where: Mapping[str, Any] | None = None,
     ) -> int:
-        table = self._get_table(table_name)
-        stmt = select(func.count()).select_from(table)
-        clauses = self._where_clauses(table, where)
-        if clauses:
-            stmt = stmt.where(and_(*clauses))
         async with self._engine.connect() as conn:
-            result = await conn.execute(stmt)
-            scalar = result.scalar()
-            return int(scalar or 0)
+            return await self._count_rows_on_conn(conn, table_name, where=where)

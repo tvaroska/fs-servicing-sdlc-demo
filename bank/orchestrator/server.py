@@ -1,4 +1,4 @@
-"""A2A v1.0 Starlette server for the Orchestrator (`:8100`, Build Plan §4)."""
+"""A2A v1.0 Starlette server for the Orchestrator (`:8100`, Build Plan §4, `ADR-012`)."""
 
 from __future__ import annotations
 
@@ -11,14 +11,19 @@ from google.adk.models.base_llm import BaseLlm
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import create_servicing_app
+from bank.common.clients import (
+    ControlPlaneClient,
+    CoreClient,
+    EgressClient,
+    RecordsClient,
+)
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
-from bank.control_plane.store import ControlPlaneStore
-from bank.core.store import CoreStore
 from bank.orchestrator.agent import build_orchestrator_agent
 from bank.orchestrator.dispatch import SpecialistDispatcher
 from bank.orchestrator.executor import OrchestratorExecutor
 from bank.orchestrator.toolset import ServicingToolset
-from bank.records.store import RecordsStore
+from model_gateway.custom_auth import RevokedKeyCache
+from model_gateway.scripted import ScriptedGatewayLlm
 
 PORT = 8100
 AGENT_NAME = "orchestrator"
@@ -56,46 +61,60 @@ AGENT_CARD: AgentCard = build_orchestrator_card()
 
 def create_orchestrator_app(
     *,
-    control_plane_store: ControlPlaneStore | None = None,
-    control_plane_client: httpx.AsyncClient | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
     control_plane_url: str | None = None,
-    core_store: CoreStore | None = None,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
-    records_store: RecordsStore | None = None,
-    records_client: httpx.AsyncClient | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
-    egress_client: httpx.AsyncClient | None = None,
+    egress_client: EgressClient | httpx.AsyncClient | None = None,
     egress_url: str | None = None,
     specialist_clients: Mapping[str, httpx.AsyncClient] | None = None,
     llm: BaseLlm | None = None,
     agent_url: str | None = None,
 ) -> Starlette:
     card = build_orchestrator_card(agent_url) if agent_url else AGENT_CARD
+    cp_typed = ControlPlaneClient.coerce(
+        control_plane_client,
+        base_url=control_plane_url,
+        caller_service="orchestrator",
+    )
+    core_typed = CoreClient.coerce(
+        core_client,
+        base_url=core_url,
+        caller_agent="orchestrator",
+    )
+    rec_typed = RecordsClient.coerce(
+        records_client,
+        base_url=records_url,
+        caller_service="orchestrator",
+    )
+    egress_typed = EgressClient.coerce(
+        egress_client,
+        base_url=egress_url,
+        caller_agent="orchestrator",
+    )
+
     toolset = ServicingToolset(
-        control_plane_store=control_plane_store,
-        control_plane_client=control_plane_client,
-        control_plane_url=control_plane_url,
-        core_store=core_store,
-        core_client=core_client,
-        core_url=core_url,
-        records_store=records_store,
+        control_plane_client=cp_typed,
+        core_client=core_typed,
+        records_client=rec_typed,
     )
     dispatcher = SpecialistDispatcher(
-        control_plane_store=control_plane_store,
-        control_plane_client=control_plane_client,
-        control_plane_url=control_plane_url,
-        core_store=core_store,
-        core_client=core_client,
-        core_url=core_url,
-        records_store=records_store,
-        records_client=records_client,
-        records_url=records_url,
-        egress_client=egress_client,
-        egress_url=egress_url,
+        control_plane_client=cp_typed,
+        core_client=core_typed,
+        records_client=rec_typed,
+        egress_client=egress_typed,
         specialist_clients=specialist_clients,
     )
-    adk_agent = build_orchestrator_agent(toolset=toolset, llm=llm)
+    resolved_llm = llm
+    if resolved_llm is None and os.getenv("FS_MODEL_PROVIDER", "scripted") != "gateway":
+        resolved_llm = ScriptedGatewayLlm(
+            agent_name="orchestrator",
+            records_client=rec_typed,
+            revoked_cache=RevokedKeyCache(control_plane_client=cp_typed),
+        )
+    adk_agent = build_orchestrator_agent(toolset=toolset, llm=resolved_llm)
     executor = OrchestratorExecutor(
         agent=adk_agent,
         toolset=toolset,
@@ -123,4 +142,3 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", str(PORT)))
     uvicorn.run(create_orchestrator_app(), host="0.0.0.0", port=port)
-

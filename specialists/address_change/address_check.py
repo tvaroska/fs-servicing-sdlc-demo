@@ -11,6 +11,7 @@ import httpx
 import yaml
 from pydantic import BaseModel, Field
 
+from bank.common.clients import BaseServiceClient, EgressClient, ServiceClientError
 from bank.common.ids import (
     HEADER_CONVERSATION_ID,
     HEADER_EGRESS_KEY,
@@ -92,7 +93,6 @@ class FixtureVerifier:
                 std_state = str(std.get("state") or clean_state)
                 std_zip = str(std.get("zip_code") or clean_zip)
 
-                #Preserve apartment/unit suffix if customer provided one after the matched street
                 suffix = clean_street[len(match_key) :].strip(" ,")
                 if suffix and suffix.lower() not in std_street.lower():
                     std_street = f"{std_street} {suffix}"
@@ -140,8 +140,14 @@ class FixtureVerifier:
         )
 
 
+class _UspsHttpClient(BaseServiceClient):
+    service_name = "usps"
+    default_url = USPS_BASE_URL
+    env_var = "USPS_BASE_URL"
+
+
 class UspsVerifier:
-    """USPS Addresses v3 verifier routed through the egress guard (`https://apis.usps.com`)."""
+    """USPS Addresses v3 verifier routed through `EgressClient` or pooled `_UspsHttpClient`."""
 
     def __init__(
         self,
@@ -149,10 +155,12 @@ class UspsVerifier:
         base_url: str | None = None,
         proxy_url: str | None = None,
         http_client: httpx.AsyncClient | None = None,
+        egress_client: EgressClient | None = None,
     ) -> None:
         self.base_url = (base_url or os.getenv("USPS_BASE_URL") or USPS_BASE_URL).rstrip("/")
         self.proxy_url = proxy_url or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
-        self._http_client = http_client
+        self._egress_client = egress_client
+        self._usps_client = _UspsHttpClient(http_client=http_client, base_url=self.base_url)
 
     async def verify(
         self,
@@ -179,7 +187,6 @@ class UspsVerifier:
             )
 
         vcall_id = new_vendor_call_id()
-        egress_key = load_egress_keys()["address_change"]
         params: dict[str, str] = {"streetAddress": clean_street}
         if clean_city:
             params["city"] = clean_city
@@ -188,27 +195,37 @@ class UspsVerifier:
         if clean_zip:
             params["ZIPCode"] = clean_zip[:5]
 
-        headers = {
-            HEADER_VENDOR_CALL_ID: vcall_id,
-            HEADER_EGRESS_KEY: egress_key,
-            HEADER_REQUEST_ID: request_id,
-            HEADER_CONVERSATION_ID: conversation_id,
-        }
-        url = f"{self.base_url}/addresses/v3/address"
-        if self._http_client is not None:
-            resp = await self._http_client.get(url, params=params, headers=headers)
-        else:
-            async with httpx.AsyncClient(proxy=self.proxy_url, timeout=10.0) as client:
-                resp = await client.get(url, params=params, headers=headers)
-
-        if resp.status_code != 200:
+        try:
+            if self._egress_client is not None:
+                data = await self._egress_client.lookup_usps_address(
+                    params=params,
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    caller_agent="address_change",
+                )
+            else:
+                egress_key = load_egress_keys()["address_change"]
+                headers = {
+                    HEADER_VENDOR_CALL_ID: vcall_id,
+                    HEADER_EGRESS_KEY: egress_key,
+                    HEADER_REQUEST_ID: request_id,
+                    HEADER_CONVERSATION_ID: conversation_id,
+                }
+                resp = await self._usps_client.request_raw(
+                    "GET",
+                    f"{self.base_url}/addresses/v3/address",
+                    params=params,
+                    headers=headers,
+                )
+                data = resp.json()
+        except ServiceClientError as exc:
+            status_lbl = exc.status_code if exc.status_code is not None else "error"
             return AddressCheckResult(
                 valid=False,
-                reason=f"USPS lookup failed with HTTP {resp.status_code}",
+                reason=f"USPS lookup failed with HTTP {status_lbl}",
                 vendor_call_id=vcall_id,
             )
 
-        data = resp.json()
         addr = data.get("address") or data
         std_street = str(addr.get("streetAddress") or clean_street)
         std_city = str(addr.get("city") or clean_city)

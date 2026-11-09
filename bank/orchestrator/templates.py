@@ -103,17 +103,17 @@ def format_insufficient_funds_prompt(
 
 
 def format_policy_stop(handoff_tag: str, reasons: list[str] | None = None) -> str:
-    """Format the customer-facing message when policy returns `outcome == 'stop'`."""
+    """Format the customer-facing message when policy returns `stopped == True`."""
+    if handoff_tag == "sanctions_review":
+        return (
+            "We couldn't complete this request online. A banking specialist will review "
+            "your application and follow up with you."
+        )
     reason_suffix = f" ({'; '.join(reasons)})" if reasons else ""
     if handoff_tag == "fraud_case":
         return (
             "To protect your account, we cannot complete this closure automatically and have "
             f"opened a fraud review case with our operations team{reason_suffix}."
-        )
-    if handoff_tag == "sanctions_review":
-        return (
-            "Your request requires a compliance review before we can proceed and has been "
-            f"routed to our compliance team{reason_suffix}."
         )
     if handoff_tag == "vendor_unavailable":
         return (

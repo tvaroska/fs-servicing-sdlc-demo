@@ -1,4 +1,4 @@
-"""Approval creation, consent recording, and Ed25519 approval token issuance (Build Plan §3.2)."""
+"""Approval creation, consent recording, and Ed25519 approval token issuance (Pass E1)."""
 
 from __future__ import annotations
 
@@ -11,55 +11,85 @@ from bank.control_plane.otp import has_valid_plan_otp_window
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
 
 
+def sanitize_approval_row(
+    row: Mapping[str, Any],
+    *,
+    include_token: bool = False,
+) -> dict[str, Any]:
+    """Strip OTP material (`otp_hmac` / `otp_code`) and conditionally strip `token`."""
+    cleaned = dict(row)
+    cleaned.pop("otp_hmac", None)
+    cleaned.pop("otp_code", None)
+    if not include_token:
+        cleaned.pop("token", None)
+    return cleaned
+
+
 async def _finalize_approval_if_ready(
     store: ControlPlaneStore,
     approval_id: str,
 ) -> dict[str, Any]:
     """Check if all `required_steps` are present in `completed_steps`, and issue the JWS token."""
-    row = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-    if row is None:
-        msg = f"Approval {approval_id!r} not found"
-        raise KeyError(msg)
-    if row["status"] in {"approved", "rejected", "locked"}:
-        return dict(row)
+    issued_now = False
+    values_hash = ""
+    action = ""
+    specialist = ""
+    req_id = ""
+    conv_id = ""
 
-    required = list(row.get("required_steps") or [])
-    completed = list(row.get("completed_steps") or [])
-    completed_types = {str(s.get("type")) for s in completed if isinstance(s, Mapping)}
+    async with store.backend.transaction() as tx:
+        row = await tx.select_one("approvals", where={"approval_id": approval_id})
+        if row is None:
+            msg = f"Approval {approval_id!r} not found"
+            raise KeyError(msg)
+        if row["status"] in {"approved", "rejected", "locked"}:
+            return dict(row)
 
-    if all(req_step in completed_types for req_step in required):
-        token = issue_approval_token(
-            aud=str(row["specialist"]),
-            sub=str(row["customer_id"]),
-            act=str(row["action"]),
-            values=dict(row["values"]),
-            steps=completed,
-            policy_hash=str(row["policy_hash"]),
-            request_id=str(row["request_id"]),
-            jti=approval_id,
-        )
-        await store.backend.update_rows(
-            "approvals",
-            where={"approval_id": approval_id},
-            values={"status": "approved", "token": token},
-        )
+        required = list(row.get("required_steps") or [])
+        completed = list(row.get("completed_steps") or [])
+        completed_types = {str(s.get("type")) for s in completed if isinstance(s, Mapping)}
+
+        if all(req_step in completed_types for req_step in required):
+            token = issue_approval_token(
+                aud=str(row["specialist"]),
+                sub=str(row["customer_id"]),
+                act=str(row["action"]),
+                values=dict(row["values"]),
+                steps=completed,
+                policy_hash=str(row["policy_hash"]),
+                request_id=str(row["request_id"]),
+                jti=approval_id,
+            )
+            await tx.update_rows(
+                "approvals",
+                where={"approval_id": approval_id},
+                values={"status": "approved", "token": token},
+            )
+            issued_now = True
+            values_hash = str(row["values_hash"])
+            action = str(row["action"])
+            specialist = str(row["specialist"])
+            req_id = str(row["request_id"])
+            conv_id = str(row["conversation_id"])
+            updated = await tx.select_one("approvals", where={"approval_id": approval_id})
+            result = dict(updated or row)
+        else:
+            result = dict(row)
+
+    if issued_now:
         await store.record_event(
-            request_id=str(row["request_id"]),
-            conversation_id=str(row["conversation_id"]),
+            request_id=req_id,
+            conversation_id=conv_id,
             event_type="token_issued",
-            actor_kind="service",
-            actor_id="control_plane",
             data={
                 "approval_id": approval_id,
                 "jti": approval_id,
-                "action": row["action"],
-                "specialist": row["specialist"],
-                "values_hash": row["values_hash"],
+                "action": action,
+                "specialist": specialist,
+                "values_hash": values_hash,
             },
         )
-        updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-        return dict(updated or row)
-    return dict(row)
+    return result
 
 
 async def create_approval(
@@ -72,9 +102,18 @@ async def create_approval(
     action: str,
     values: Mapping[str, Any],
     facts: Mapping[str, Any] | None = None,
+    identity_token: str | None = None,
     now_epoch: int | None = None,
 ) -> dict[str, Any]:
-    """Create a pending approval bound to exact `values` and evaluate `policy.yaml`."""
+    """Create a pending approval bound to exact `values` after resolving Core policy facts."""
+    resolved_facts = await store.resolve_policy_facts(
+        action=action,
+        customer_id=customer_id,
+        values=values,
+        caller_facts=facts,
+        identity_token=identity_token,
+        request_id=request_id,
+    )
     reused_step = await has_valid_plan_otp_window(
         store,
         customer_id=customer_id,
@@ -83,7 +122,7 @@ async def create_approval(
     )
     decision = store.policy.decide(
         action,
-        facts,
+        resolved_facts,
         recent_otp_verified=reused_step is not None,
     )
     if decision.stopped:
@@ -117,7 +156,7 @@ async def create_approval(
             "disclosure": decision.disclosure,
             "callback_required": decision.callback_required,
             "status": "pending",
-            "otp_code": None,
+            "otp_hmac": None,
             "otp_attempts": 0,
             "otp_expires_at": None,
             "token": None,
@@ -129,8 +168,6 @@ async def create_approval(
         request_id=request_id,
         conversation_id=conversation_id,
         event_type="approval_requested",
-        actor_kind="service",
-        actor_id="control_plane",
         data={
             "approval_id": approval_id,
             "action": action,
@@ -141,20 +178,21 @@ async def create_approval(
             "values_hash": vals_hash,
         },
     )
-    return await _finalize_approval_if_ready(store, approval_id)
+    finalized = await _finalize_approval_if_ready(store, approval_id)
+    return sanitize_approval_row(finalized, include_token=False)
 
 
 async def get_approval(
     store: ControlPlaneStore,
     approval_id: str,
+    *,
+    include_token: bool = False,
 ) -> dict[str, Any] | None:
-    """Fetch an approval row by ID without exposing `otp_code`."""
+    """Fetch an approval row by ID without OTP material (token included only for orchestrator)."""
     row = await store.backend.select_one("approvals", where={"approval_id": approval_id})
     if row is None:
         return None
-    result = dict(row)
-    result.pop("otp_code", None)
-    return result
+    return sanitize_approval_row(row, include_token=include_token)
 
 
 async def record_customer_consent(
@@ -163,46 +201,61 @@ async def record_customer_consent(
     *,
     customer_id: str,
     decision: str = "approve",
+    identity_token: str | None = None,
 ) -> dict[str, Any]:
     """Record customer consent on `approval_id` (`POST /approvals/{id}/consent`)."""
-    row = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-    if row is None:
-        msg = f"Approval {approval_id!r} not found"
-        raise KeyError(msg)
-    if row["customer_id"] != customer_id:
-        msg = f"Customer {customer_id!r} does not own approval {approval_id!r}"
-        raise PermissionError(msg)
-    if row["status"] == "locked":
-        msg = "Approval is locked"
-        raise ValueError(msg)
+    recorded_consent = False
+    row_req = ""
+    row_conv = ""
+    row_act = ""
 
-    if decision == "reject":
-        await store.backend.update_rows(
-            "approvals",
-            where={"approval_id": approval_id},
-            values={"status": "rejected"},
-        )
-        updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-        return dict(updated or row)
+    async with store.backend.transaction() as tx:
+        row = await tx.select_one("approvals", where={"approval_id": approval_id})
+        if row is None:
+            msg = f"Approval {approval_id!r} not found"
+            raise KeyError(msg)
+        if row["customer_id"] != customer_id:
+            msg = f"Customer {customer_id!r} does not own approval {approval_id!r}"
+            raise PermissionError(msg)
+        if row["status"] == "locked":
+            msg = "Approval is locked"
+            raise ValueError(msg)
 
-    completed = list(row.get("completed_steps") or [])
-    if not any(s.get("type") == "consent" for s in completed):
-        completed.append({"type": "consent", "at": utc_now_iso()})
-        await store.backend.update_rows(
-            "approvals",
-            where={"approval_id": approval_id},
-            values={"completed_steps": completed},
-        )
+        if decision == "reject":
+            await tx.update_rows(
+                "approvals",
+                where={"approval_id": approval_id},
+                values={"status": "rejected"},
+            )
+            updated = await tx.select_one("approvals", where={"approval_id": approval_id})
+            return sanitize_approval_row(updated or row, include_token=False)
+
+        completed = list(row.get("completed_steps") or [])
+        if not any(s.get("type") == "consent" for s in completed):
+            completed.append({"type": "consent", "at": utc_now_iso()})
+            await tx.update_rows(
+                "approvals",
+                where={"approval_id": approval_id},
+                values={"completed_steps": completed},
+            )
+            recorded_consent = True
+            row_req = str(row["request_id"])
+            row_conv = str(row["conversation_id"])
+            row_act = str(row["action"])
+
+    if recorded_consent:
         await store.record_event(
-            request_id=str(row["request_id"]),
-            conversation_id=str(row["conversation_id"]),
+            request_id=row_req,
+            conversation_id=row_conv,
             event_type="consent_given",
             actor_kind="customer",
             actor_id=customer_id,
-            data={"approval_id": approval_id, "action": row["action"]},
+            identity_token=identity_token,
+            data={"approval_id": approval_id, "action": row_act},
         )
 
-    return await _finalize_approval_if_ready(store, approval_id)
+    finalized = await _finalize_approval_if_ready(store, approval_id)
+    return sanitize_approval_row(finalized, include_token=False)
 
 
 record_consent = record_customer_consent

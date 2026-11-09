@@ -2,7 +2,7 @@
 
 Governed multi-agent retail banking servicing reference architecture (**Springfield Savings**) combining **Google ADK**, **LangGraph**, **plain Python**, and **TypeScript** agents over **A2A Protocol v1.0** with Ed25519 identity/approval JWS tokens, two outbound doors (`model-gateway` and `egress`), per-specialist Docker network zones, and a tamper-evident audit ledger.
 
-Read [`CRITICAL.md`](CRITICAL.md) for hard invariants and [`DECISIONS.md`](DECISIONS.md) (`ADR-001`–`ADR-011`) before modifying services or contracts.
+Read [`CRITICAL.md`](CRITICAL.md) for hard invariants and [`DECISIONS.md`](DECISIONS.md) (`ADR-001`–`ADR-012`) before modifying services or contracts.
 
 ## 1. Service Topology (13 Services)
 
@@ -51,11 +51,11 @@ uv run python -m scripts.auditor_check --records-url http://localhost:8010
 
 - [`README.md`](README.md) — Overview, 3 use cases, 7 promises linked to tests (`G1`–`G7`), quick start, real vs. simulated table, and Google Cloud mapping
 - [`CRITICAL.md`](CRITICAL.md) — Six non-negotiable security, governance, and hygiene invariants (`<= 5 KB`)
-- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-011`, `<= 25 KB`)
+- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-012`, `<= 25 KB`)
 - [`docs/governance.md`](docs/governance.md) — Governance promises, declarative policy, catalog dual-approval, two outbound doors, shared-secret demo trade-off, and auditor check
 - [`docs/architecture.md`](docs/architecture.md) — Zoned network architecture diagram, servicing protocol v1, and UC1/UC2/UC3 Mermaid sequence diagrams
 - [`docs/demo-guide.md`](docs/demo-guide.md) — Step-by-step walkthrough of UC1–UC3 and Trust Scenes A–D with screenshots
 - [`docs/adding-agents.md`](docs/adding-agents.md) — Guide to adding internal Python specialists and external signed vendor agents
-- [`docs/roadmap.md`](docs/roadmap.md) — Build plan pass tracker (`Day-1 Spike`, `Pass A`, `Pass B`, `Pass C`, `Pass D`)
+- [`docs/roadmap.md`](docs/roadmap.md) — Build plan pass tracker (`Day-1 Spike`, `Pass A`–`Pass D`, `Pass E1`–`Pass F`)
 - [`design/story.md`](design/story.md) & [`design/build-plan.md`](design/build-plan.md) — Approved narrative specification and build contracts
 - [`.stitch/DESIGN.md`](.stitch/DESIGN.md) — Showcase UI visual contract (`GM3` Light semantic CSS tokens)

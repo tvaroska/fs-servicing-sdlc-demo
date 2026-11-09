@@ -19,9 +19,11 @@ from bank.common.ids import (
 from bank.common.keys import load_agent_keys
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
+from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
+from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
 
@@ -41,26 +43,37 @@ async def core_env(request: pytest.FixtureRequest, tmp_path: Path):
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(backend=cp_backend, records_store=rec_store)
-    await cp_store.initialize()
-    core_store = CoreStore(
-        backend=core_backend,
-        records_store=rec_store,
-        control_plane_store=cp_store,
-    )
-    await core_store.initialize(seed=True)
+    rec_app = create_records_app(store=rec_store)
 
-    app = create_core_app(store=core_store)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://core") as client:
-        yield {
-            "core_store": core_store,
-            "cp_store": cp_store,
-            "rec_store": rec_store,
-            "client": client,
-        }
-    await core_store.close()
-    await cp_store.close()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        cp_store = ControlPlaneStore(backend=cp_backend, records_client=rec_client)
+        await cp_store.initialize()
+        cp_app = create_control_plane_app(store=cp_store)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client:
+            core_store = CoreStore(
+                backend=core_backend,
+                records_client=rec_client,
+                control_plane_client=cp_client,
+                revoked_cache_ttl=0.0,
+            )
+            await core_store.initialize(seed=True)
+            app = create_core_app(store=core_store)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://core"
+            ) as client:
+                yield {
+                    "core_store": core_store,
+                    "cp_store": cp_store,
+                    "rec_store": rec_store,
+                    "client": client,
+                }
+            await core_store.close()
+        await cp_store.close()
     await rec_store.close()
 
 
@@ -103,6 +116,13 @@ async def test_core_auth_matrix_refuses_and_records_blocked_attempts(core_env: d
     assert r_wrong_cust.json()["code"] == "customer_scope_mismatch"
 
     # 4. Missing approval token on mutation
+    addr_vals = {
+        "street": "742 Evergreen Ter",
+        "city": "Springfield",
+        "state": "IL",
+        "zip_code": "62704",
+        "replace_mailing": False,
+    }
     r_no_appr = await client.post(
         "/customers/CUST001/address",
         headers={
@@ -110,23 +130,12 @@ async def test_core_auth_matrix_refuses_and_records_blocked_attempts(core_env: d
             HEADER_IDENTITY: john_id,
             HEADER_REQUEST_ID: "req_auth",
         },
-        json={
-            "street": "742 Evergreen Ter",
-            "city": "Springfield",
-            "state": "IL",
-            "zip_code": "62704",
-        },
+        json=addr_vals,
     )
     assert r_no_appr.status_code == 403
     assert r_no_appr.json()["code"] == "missing_approval_token"
 
     # 5. Expired approval token
-    addr_vals = {
-        "street": "742 Evergreen Ter",
-        "city": "Springfield",
-        "state": "IL",
-        "zip_code": "62704",
-    }
     expired_appr = issue_approval_token(
         aud="address_change",
         sub="CUST001",
@@ -305,7 +314,7 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
         request_id="req_uc3",
     )
 
-    # Payout to Maria's account (ACC-2001) must be refused as not on file for John
+    # Tampered amount against approved payout account must be refused (values_hash_mismatch)
     r_bad_payout = await client.post(
         "/accounts/ACC-1001/transfer",
         headers={
@@ -316,14 +325,47 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
             HEADER_REQUEST_ID: "req_uc3",
         },
         json={
-            "to_account_id": "ACC-2001",
-            "amount": "5200.00",
-            "expected_action": "close_account",
-            "approved_values": close_vals,
+            "to_account_id": "ACC-1002",
+            "amount": "5000.00",
+            "reason": "voluntary",
         },
     )
     assert r_bad_payout.status_code == 403
-    assert r_bad_payout.json()["code"] == "payout_account_not_on_file"
+    assert r_bad_payout.json()["code"] == "values_hash_mismatch"
+
+    # Even if signed for ACC-2001, Core still refuses payout to an account not owned by John
+    unowned_payout_vals = {
+        "account_id": "ACC-1001",
+        "payout_account_id": "ACC-2001",
+        "amount": "5200.00",
+        "reason": "voluntary",
+    }
+    unowned_payout_appr = issue_approval_token(
+        aud="close_account",
+        sub="CUST001",
+        act="close_account",
+        values=unowned_payout_vals,
+        steps=[ApprovalStepRecord(type="consent", at="2026-03-15T00:00:00Z")],
+        policy_hash="pol_1",
+        request_id="req_uc3",
+    )
+    r_unowned_payout = await client.post(
+        "/accounts/ACC-1001/transfer",
+        headers={
+            HEADER_AGENT_KEY: close_key,
+            HEADER_IDENTITY: john_id,
+            HEADER_APPROVAL: unowned_payout_appr,
+            HEADER_IDEMPOTENCY_STEP: "transfer",
+            HEADER_REQUEST_ID: "req_uc3",
+        },
+        json={
+            "to_account_id": "ACC-2001",
+            "amount": "5200.00",
+            "reason": "voluntary",
+        },
+    )
+    assert r_unowned_payout.status_code == 403
+    assert r_unowned_payout.json()["code"] == "payout_account_not_on_file"
 
     # Step 1: Transfer $5,200 from ACC-1001 to ACC-1002
     r_tx1 = await client.post(
@@ -338,8 +380,7 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
         json={
             "to_account_id": "ACC-1002",
             "amount": "5200.00",
-            "expected_action": "close_account",
-            "approved_values": close_vals,
+            "reason": "voluntary",
         },
     )
     assert r_tx1.status_code == 200
@@ -359,8 +400,7 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
         json={
             "to_account_id": "ACC-1002",
             "amount": "5200.00",
-            "expected_action": "close_account",
-            "approved_values": close_vals,
+            "reason": "voluntary",
         },
     )
     assert r_tx_retry.status_code == 200
@@ -379,7 +419,6 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
         json={
             "payout_account_id": "ACC-1002",
             "reason": "voluntary",
-            "approved_values": close_vals,
         },
     )
     assert r_close.status_code == 200
@@ -395,7 +434,12 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
             HEADER_IDEMPOTENCY_STEP: "cancel_card",
             HEADER_REQUEST_ID: "req_uc3",
         },
-        json={"expected_action": "close_account", "approved_values": close_vals},
+        json={
+            "account_id": "ACC-1001",
+            "payout_account_id": "ACC-1002",
+            "amount": "5200.00",
+            "reason": "voluntary",
+        },
     )
     assert r_cancel.status_code == 200
     assert r_cancel.json()["after"]["status"] == "cancelled"

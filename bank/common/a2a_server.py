@@ -1,4 +1,4 @@
-"""`ServicingAgentExecutor` and A2A v1.0 specialist server factory (Build Plan §2.4, `ADR-008`)."""
+"""`ServicingAgentExecutor` and A2A v1.0 specialist server factory (Build Plan §2.4, Pass E1)."""
 
 from __future__ import annotations
 
@@ -26,8 +26,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from bank.common.clients import RecordsClient, ServiceClientError
+from bank.common.events import AgentInboundWrite
 from bank.common.ids import (
-    HEADER_SERVICE_KEY,
     META_APPROVAL,
     META_CONVERSATION_ID,
     META_IDENTITY,
@@ -92,7 +93,7 @@ class ServicingAgentExecutor(AgentExecutor):
         handler: SpecialistHandler | None = None,
         adk_node: BaseNode | None = None,
         records_url: str | None = None,
-        records_client: httpx.AsyncClient | None = None,
+        records_client: RecordsClient | httpx.AsyncClient | None = None,
     ) -> None:
         if handler is None and adk_node is None:
             msg = "ServicingAgentExecutor requires either `handler` or `adk_node`"
@@ -101,8 +102,16 @@ class ServicingAgentExecutor(AgentExecutor):
         self.agent_name = agent_name
         self._handler = handler
         self._adk_node = adk_node
-        self._records_url = records_url
-        self._records_client = records_client
+        has_records = bool(records_client is not None or records_url)
+        self._records_client: RecordsClient | None = (
+            RecordsClient.coerce(
+                records_client,
+                base_url=records_url,
+                caller_service=agent_name,
+            )
+            if has_records
+            else None
+        )
         self._session_service = InMemorySessionService()
         self._runner: Runner | None = None
         if adk_node is not None:
@@ -122,7 +131,7 @@ class ServicingAgentExecutor(AgentExecutor):
         payload: ServicingPayload,
         status: str,
     ) -> None:
-        if not self._records_url and self._records_client is None:
+        if self._records_client is None:
             return
         svc_keys = load_service_keys()
         if self.agent_name not in svc_keys:
@@ -131,24 +140,20 @@ class ServicingAgentExecutor(AgentExecutor):
                 "Run `python scripts/gen_keys.py`."
             )
             raise MissingKeyMaterialError(msg)
-        svc_key = svc_keys[self.agent_name]
-        entry = {
-            "request_id": request_id,
-            "conversation_id": conversation_id,
-            "agent": self.agent_name,
-            "task_id": task_id,
-            "mode": payload.mode,
-            "skill": payload.skill,
-            "status": status,
-        }
-        headers = {HEADER_SERVICE_KEY: svc_key}
         try:
-            if self._records_client is not None:
-                await self._records_client.post("/agent-inbound", json=entry, headers=headers)
-            elif self._records_url:
-                async with httpx.AsyncClient(base_url=self._records_url, timeout=5.0) as client:
-                    await client.post("/agent-inbound", json=entry, headers=headers)
-        except httpx.HTTPError as exc:
+            await self._records_client.log_agent_inbound(
+                AgentInboundWrite(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    agent=self.agent_name,
+                    task_id=task_id,
+                    mode=payload.mode,
+                    skill=payload.skill,
+                    status=status,
+                ),
+                caller_service=self.agent_name,
+            )
+        except ServiceClientError as exc:
             logger.warning("Failed to log inbound call for %s: %s", self.agent_name, exc)
 
     async def _run_adk_node(
@@ -165,12 +170,15 @@ class ServicingAgentExecutor(AgentExecutor):
                 code="runner_not_configured",
                 errors=["ADK Runner is not configured"],
             )
+        merged_values = dict(payload.values)
+        if user_text and "user_text" not in merged_values:
+            merged_values["user_text"] = user_text
         state_delta: dict[str, Any] = {
             "mode": payload.mode,
             "skill": payload.skill,
-            "values": dict(payload.values),
+            "values": merged_values,
             "meta": dict(meta),
-            **payload.values,
+            **merged_values,
         }
         new_message: genai_types.Content | None = None
         if user_text:

@@ -1,4 +1,4 @@
-"""End-to-end in-process scenario test for Trust Scene B: Vendor v2 Governance & Suspension."""
+"""End-to-end HTTP scenario test for Trust Scene B: Vendor v2 Governance (`ADR-012`)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,12 @@ import pytest
 from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
 from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
-from bank.common.ids import HEADER_IDENTITY
+from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
+from bank.common.keys import hash_key_material, load_service_keys
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
 from bank.egress.server import create_egress_app
 from bank.orchestrator.server import create_orchestrator_app
@@ -50,221 +52,241 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(backend=cp_backend, records_store=rec_store)
-    await cp_store.initialize()
-    core_store = CoreStore(
-        backend=core_backend,
-        records_store=rec_store,
-        control_plane_store=cp_store,
-    )
-    await core_store.initialize(seed=True)
-    chan_store = ConversationStore(backend=chan_backend)
-    await chan_store.initialize()
-
     rec_app = create_records_app(store=rec_store)
-    cp_app = create_control_plane_app(store=cp_store)
     vendor_app, _vendor_cards, _vendor_calls = create_recorded_card_vendor_app(version="2.0.0")
 
-    async with (
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-        ) as rec_client,
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client,
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
-        ) as vendor_client,
-    ):
-        egress_app = create_egress_app(
-            control_plane_client=cp_client,
-            records_client=rec_client,
-            vendor_clients={"card_services": vendor_client},
-        )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        core_store = CoreStore(backend=core_backend, records_client=rec_client)
+        await core_store.initialize(seed=True)
+        core_app = create_core_app(store=core_store)
+
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
-        ) as egress_client:
-            orch_app = create_orchestrator_app(
-                control_plane_store=cp_store,
-                core_store=core_store,
-                records_store=rec_store,
-                egress_client=egress_client,
+            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+        ) as core_client:
+            cp_store = ControlPlaneStore(
+                backend=cp_backend,
+                records_client=rec_client,
+                core_client=core_client,
             )
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"
-            ) as orch_http_client:
-                chan_app = create_channel_app(
-                    store=chan_store,
-                    orchestrator_http_client=orch_http_client,
-                    control_plane_store=cp_store,
+            await cp_store.initialize()
+            cp_app = create_control_plane_app(store=cp_store)
+
+            chan_store = ConversationStore(backend=chan_backend)
+            await chan_store.initialize()
+
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
+                ) as vendor_client,
+            ):
+                core_store.control_plane_client = cp_client
+                egress_app = create_egress_app(
+                    control_plane_client=cp_client,
+                    records_client=rec_client,
+                    core_client=core_client,
+                    vendor_clients={"card_services": vendor_client},
                 )
                 async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=chan_app), base_url="http://channel"
-                ) as chan_client:
-                    john_tok = issue_identity_token("CUST001", "customer")
-                    dana_tok = issue_identity_token("dana", "risk")
-                    coo_tok = issue_identity_token("coo", "coo")
-                    priya_tok = issue_identity_token("priya", "ops")
-                    auditor_tok = issue_identity_token("auditor", "auditor")
-
-                    # 1. Start with v1 uploaded and approved
-                    v1_card = build_python_signed_vendor_card("1")
-                    up_v1 = await cp_client.post(
-                        "/catalog/vendor-cards",
-                        headers={HEADER_IDENTITY: dana_tok},
-                        json={"card": v1_card},
+                    transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
+                ) as egress_client:
+                    orch_app = create_orchestrator_app(
+                        control_plane_client=cp_client,
+                        core_client=core_client,
+                        records_client=rec_client,
+                        egress_client=egress_client,
                     )
-                    assert up_v1.status_code == 200
-                    assert up_v1.json()["status"] == "pending"
-
-                    await cp_client.post(
-                        "/catalog/card_services/review",
-                        headers={HEADER_IDENTITY: dana_tok},
-                        json={
-                            "decision": "approve",
-                            "data_scopes": {"freeze_card": ["card_token"]},
-                        },
-                    )
-                    app_v1 = await cp_client.post(
-                        "/catalog/card_services/second-approval",
-                        headers={HEADER_IDENTITY: coo_tok},
-                        json={"decision": "approve"},
-                    )
-                    assert app_v1.status_code == 200
-                    assert app_v1.json()["status"] == "approved"
-
-                    # 2. Upload v2 signed card (adds replace_card) -> goes back to pending
-                    v2_card = build_python_signed_vendor_card("2")
-                    up_v2 = await cp_client.post(
-                        "/catalog/vendor-cards",
-                        headers={HEADER_IDENTITY: dana_tok},
-                        json={"card": v2_card},
-                    )
-                    assert up_v2.status_code == 200
-                    assert up_v2.json()["status"] == "pending"
-                    assert up_v2.json()["card"]["version"] == "2.0.0"
-
-                    # 3. Dana grants mailing_address across all skills (*) -> broad_personal_data
-                    rev_broad = await cp_client.post(
-                        "/catalog/card_services/review",
-                        headers={HEADER_IDENTITY: dana_tok},
-                        json={
-                            "decision": "approve",
-                            "data_scopes": {"*": ["card_token", "mailing_address"]},
-                        },
-                    )
-                    assert rev_broad.status_code == 200
-                    rev_broad_body = rev_broad.json()
-                    assert rev_broad_body["status"] == "reviewed"
-                    assert rev_broad_body["broad_personal_data"] is True
-
-                    # 4. COO attempts to send back without reason -> refused with 400
-                    sb_no_reason = await cp_client.post(
-                        "/catalog/card_services/second-approval",
-                        headers={HEADER_IDENTITY: coo_tok},
-                        json={"decision": "send_back", "reason": ""},
-                    )
-                    assert sb_no_reason.status_code == 400
-
-                    # 5. COO sends back with explicit reason -> returns to pending
-                    sb_ok = await cp_client.post(
-                        "/catalog/card_services/second-approval",
-                        headers={HEADER_IDENTITY: coo_tok},
-                        json={
-                            "decision": "send_back",
-                            "reason": "mailing_address must be scoped to replace_card only",
-                        },
-                    )
-                    assert sb_ok.status_code == 200
-                    assert sb_ok.json()["status"] == "pending"
-                    assert (
-                        sb_ok.json()["send_back_reason"]
-                        == "mailing_address must be scoped to replace_card only"
-                    )
-
-                    # 6. Dana narrows scopes per skill -> broad_personal_data is False
-                    rev_narrow = await cp_client.post(
-                        "/catalog/card_services/review",
-                        headers={HEADER_IDENTITY: dana_tok},
-                        json={
-                            "decision": "approve",
-                            "data_scopes": {
-                                "freeze_card": ["card_token"],
-                                "replace_card": ["card_token", "mailing_address"],
-                            },
-                        },
-                    )
-                    assert rev_narrow.status_code == 200
-                    assert rev_narrow.json()["status"] == "reviewed"
-                    assert rev_narrow.json()["broad_personal_data"] is False
-
-                    # 7. COO approves v2 -> status becomes approved
-                    app_v2 = await cp_client.post(
-                        "/catalog/card_services/second-approval",
-                        headers={HEADER_IDENTITY: coo_tok},
-                        json={"decision": "approve"},
-                    )
-                    assert app_v2.status_code == 200
-                    assert app_v2.json()["status"] == "approved"
-
-                    # 8. Dana suspends card_services -> keys revoked
-                    susp = await cp_client.post(
-                        "/catalog/card_services/suspend",
-                        headers={HEADER_IDENTITY: dana_tok},
-                        json={"reason": "Vendor anomaly detected during monitoring"},
-                    )
-                    assert susp.status_code == 200
-                    assert susp.json()["status"] == "suspended"
-
-                    revoked = (await cp_client.get("/catalog/revoked-keys")).json()
-                    assert "vendor:card_services" in revoked["revoked_keys"]
-
-                    # 9. John tries to freeze his card while suspended -> handoff in Priya's queue
-                    conv_id = (
-                        await chan_client.post(
-                            "/conversations", headers={HEADER_IDENTITY: john_tok}
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"
+                    ) as orch_http_client:
+                        chan_app = create_channel_app(
+                            store=chan_store,
+                            orchestrator_http_client=orch_http_client,
+                            control_plane_client=cp_client,
+                            records_client=rec_client,
                         )
-                    ).json()["conversation_id"]
+                        async with httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=chan_app), base_url="http://channel"
+                        ) as chan_client:
+                            john_tok = issue_identity_token("CUST001", "customer")
+                            dana_tok = issue_identity_token("dana", "risk")
+                            coo_tok = issue_identity_token("coo", "coo")
+                            priya_tok = issue_identity_token("priya", "ops")
+                            auditor_tok = issue_identity_token("auditor", "auditor")
 
-                    freeze_res = (
-                        await chan_client.post(
-                            f"/conversations/{conv_id}/messages",
-                            headers={HEADER_IDENTITY: john_tok},
-                            json={
-                                "mode": "form",
-                                "skill": "freeze_card",
-                                "form_data": {"card_token": "credit card ending 4821"},
-                            },
-                        )
-                    ).json()
-                    req_susp_id = freeze_res["request_id"]
-                    assert "temporarily unavailable" in freeze_res["response"]
+                            # 1. Start with v1 uploaded and approved
+                            v1_card = build_python_signed_vendor_card("1")
+                            up_v1 = await cp_client.post(
+                                "/catalog/vendor-cards",
+                                headers={HEADER_IDENTITY: dana_tok},
+                                json={"card": v1_card},
+                            )
+                            assert up_v1.status_code == 200
+                            assert up_v1.json()["status"] == "pending"
 
-                    # Check Priya's queue has the vendor_unavailable handoff
-                    q_data = (
-                        await cp_client.get("/queue", headers={HEADER_IDENTITY: priya_tok})
-                    ).json()
-                    handoffs = q_data["handoffs"]
-                    assert any(
-                        h["tag"] == "vendor_unavailable" and h["request_id"] == req_susp_id
-                        for h in handoffs
-                    )
+                            await cp_client.post(
+                                "/catalog/card_services/review",
+                                headers={HEADER_IDENTITY: dana_tok},
+                                json={
+                                    "decision": "approve",
+                                    "data_scopes": {"freeze_card": ["card_token"]},
+                                },
+                            )
+                            app_v1 = await cp_client.post(
+                                "/catalog/card_services/second-approval",
+                                headers={HEADER_IDENTITY: coo_tok},
+                                json={"decision": "approve"},
+                            )
+                            assert app_v1.status_code == 200
+                            assert app_v1.json()["status"] == "approved"
 
-                    # Check records has blocked_attempt and handoff_opened, and hash chain verifies
-                    tl = (
-                        await rec_client.get(
-                            f"/requests/{req_susp_id}",
-                            headers={HEADER_IDENTITY: auditor_tok},
-                        )
-                    ).json()
-                    ev_types = [e["type"] for e in tl["events"]]
-                    assert "blocked_attempt" in ev_types
-                    assert "handoff_opened" in ev_types
+                            # 2. Upload v2 signed card (adds replace_card) -> goes back to pending
+                            v2_card = build_python_signed_vendor_card("2")
+                            up_v2 = await cp_client.post(
+                                "/catalog/vendor-cards",
+                                headers={HEADER_IDENTITY: dana_tok},
+                                json={"card": v2_card},
+                            )
+                            assert up_v2.status_code == 200
+                            assert up_v2.json()["status"] == "pending"
+                            assert up_v2.json()["card"]["version"] == "2.0.0"
 
-                    verify_res = (await rec_client.get("/verify")).json()
-                    assert verify_res["valid"] is True
+                            # 3. Dana grants mailing_address across all skills (*) -> broad flag
+                            rev_broad = await cp_client.post(
+                                "/catalog/card_services/review",
+                                headers={HEADER_IDENTITY: dana_tok},
+                                json={
+                                    "decision": "approve",
+                                    "data_scopes": {"*": ["card_token", "mailing_address"]},
+                                },
+                            )
+                            assert rev_broad.status_code == 200
+                            rev_broad_body = rev_broad.json()
+                            assert rev_broad_body["status"] == "reviewed"
+                            assert rev_broad_body["broad_personal_data"] is True
 
-    await chan_store.close()
-    await core_store.close()
-    await cp_store.close()
+                            # 4. COO attempts to send back without reason -> refused with 400
+                            sb_no_reason = await cp_client.post(
+                                "/catalog/card_services/second-approval",
+                                headers={HEADER_IDENTITY: coo_tok},
+                                json={"decision": "send_back", "reason": ""},
+                            )
+                            assert sb_no_reason.status_code == 400
+
+                            # 5. COO sends back with explicit reason -> returns to pending
+                            sb_ok = await cp_client.post(
+                                "/catalog/card_services/second-approval",
+                                headers={HEADER_IDENTITY: coo_tok},
+                                json={
+                                    "decision": "send_back",
+                                    "reason": "mailing_address must be scoped to replace_card only",
+                                },
+                            )
+                            assert sb_ok.status_code == 200
+                            assert sb_ok.json()["status"] == "pending"
+                            assert (
+                                sb_ok.json()["send_back_reason"]
+                                == "mailing_address must be scoped to replace_card only"
+                            )
+
+                            # 6. Dana narrows scopes per skill -> broad_personal_data is False
+                            rev_narrow = await cp_client.post(
+                                "/catalog/card_services/review",
+                                headers={HEADER_IDENTITY: dana_tok},
+                                json={
+                                    "decision": "approve",
+                                    "data_scopes": {
+                                        "freeze_card": ["card_token"],
+                                        "replace_card": ["card_token", "mailing_address"],
+                                    },
+                                },
+                            )
+                            assert rev_narrow.status_code == 200
+                            assert rev_narrow.json()["status"] == "reviewed"
+                            assert rev_narrow.json()["broad_personal_data"] is False
+
+                            # 7. COO approves v2 -> status becomes approved
+                            app_v2 = await cp_client.post(
+                                "/catalog/card_services/second-approval",
+                                headers={HEADER_IDENTITY: coo_tok},
+                                json={"decision": "approve"},
+                            )
+                            assert app_v2.status_code == 200
+                            assert app_v2.json()["status"] == "approved"
+
+                            # 8. Dana suspends card_services -> key hashes published
+                            susp = await cp_client.post(
+                                "/catalog/card_services/suspend",
+                                headers={HEADER_IDENTITY: dana_tok},
+                                json={"reason": "Vendor anomaly detected during monitoring"},
+                            )
+                            assert susp.status_code == 200
+                            assert susp.json()["status"] == "suspended"
+
+                            revoked = (
+                                await cp_client.get(
+                                    "/catalog/revoked-keys",
+                                    headers={
+                                        HEADER_SERVICE_KEY: load_service_keys()["core"]
+                                    },
+                                )
+                            ).json()
+                            assert (
+                                hash_key_material("vendor:card_services")
+                                in revoked["revoked_key_hashes"]
+                            )
+
+                            # 9. John tries to freeze his card while suspended -> handoff in queue
+                            conv_id = (
+                                await chan_client.post(
+                                    "/conversations", headers={HEADER_IDENTITY: john_tok}
+                                )
+                            ).json()["conversation_id"]
+
+                            freeze_res = (
+                                await chan_client.post(
+                                    f"/conversations/{conv_id}/messages",
+                                    headers={HEADER_IDENTITY: john_tok},
+                                    json={
+                                        "mode": "form",
+                                        "skill": "freeze_card",
+                                        "form_data": {"card_token": "credit card ending 4821"},
+                                    },
+                                )
+                            ).json()
+                            req_susp_id = freeze_res["request_id"]
+                            assert "temporarily unavailable" in freeze_res["response"]
+
+                            q_data = (
+                                await cp_client.get(
+                                    "/queue", headers={HEADER_IDENTITY: priya_tok}
+                                )
+                            ).json()
+                            handoffs = q_data["handoffs"]
+                            assert any(
+                                h["tag"] == "vendor_unavailable"
+                                and h["request_id"] == req_susp_id
+                                for h in handoffs
+                            )
+
+                            tl = (
+                                await rec_client.get(
+                                    f"/requests/{req_susp_id}",
+                                    headers={HEADER_IDENTITY: auditor_tok},
+                                )
+                            ).json()
+                            ev_types = [e["type"] for e in tl["events"]]
+                            assert "blocked_attempt" in ev_types
+                            assert "handoff_opened" in ev_types
+
+                            verify_res = (await rec_client.get("/verify")).json()
+                            assert verify_res["valid"] is True
+
+            await chan_store.close()
+            await cp_store.close()
+        await core_store.close()
     await rec_store.close()

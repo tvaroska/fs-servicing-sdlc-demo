@@ -1,4 +1,4 @@
-"""Scripted model provider and ASGI proxy for offline deterministic testing (Build Plan §3.4)."""
+"""Scripted model provider for offline deterministic ADK testing (Build Plan §3.4, `ADR-012`)."""
 
 from __future__ import annotations
 
@@ -8,27 +8,17 @@ from typing import Any
 
 import httpx
 import yaml
-from fastapi import FastAPI, Header, Request
-from fastapi.responses import JSONResponse
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types as genai_types
 from pydantic import Field, PrivateAttr
 
+from bank.common.clients import ControlPlaneClient, RecordsClient
 from bank.common.keys import REPO_ROOT, load_model_keys
-from bank.control_plane.store import ControlPlaneStore
-from bank.records.store import RecordsStore
-from model_gateway.custom_auth import (
-    ModelAuthError,
-    RevokedKeyCache,
-    verify_model_caller_key,
-)
-from model_gateway.masking import mask_messages, mask_text
-from model_gateway.records_logger import (
-    log_model_call_to_records,
-    parse_litellm_metadata_header,
-)
+from model_gateway.custom_auth import RevokedKeyCache, verify_model_caller_key
+from model_gateway.masking import mask_messages
+from model_gateway.records_logger import log_model_call_to_records
 
 DEFAULT_SCRIPT_DIR = REPO_ROOT / "config" / "scripted_model"
 
@@ -63,7 +53,7 @@ def _extract_prompt_messages(llm_request: LlmRequest) -> list[dict[str, Any]]:
 
 
 class ScriptedGatewayLlm(BaseLlm):
-    """ADK `BaseLlm` enforcing Model Gateway auth, PII masking, and `records` logging."""
+    """ADK `BaseLlm` enforcing Model Gateway auth, PII masking, and `records` HTTP logging."""
 
     model: str = "fs-default"
     agent_name: str = Field(default="orchestrator")
@@ -71,11 +61,9 @@ class ScriptedGatewayLlm(BaseLlm):
 
     _handler: Callable[[LlmRequest], LlmResponse] | None = PrivateAttr(default=None)
     _turns: list[dict[str, Any]] = PrivateAttr(default_factory=list)
-    _records_store: RecordsStore | None = PrivateAttr(default=None)
-    _records_client: httpx.AsyncClient | None = PrivateAttr(default=None)
+    _records_client: RecordsClient | httpx.AsyncClient | None = PrivateAttr(default=None)
     _records_url: str | None = PrivateAttr(default=None)
     _revoked_cache: RevokedKeyCache | None = PrivateAttr(default=None)
-    _control_plane_store: ControlPlaneStore | None = PrivateAttr(default=None)
     _request_id: str = PrivateAttr(default="req_scripted")
     _conversation_id: str = PrivateAttr(default="conv_scripted")
 
@@ -86,10 +74,10 @@ class ScriptedGatewayLlm(BaseLlm):
         api_key: str | None = None,
         handler: Callable[[LlmRequest], LlmResponse] | None = None,
         script_path: Path | None = None,
-        records_store: RecordsStore | None = None,
-        records_client: httpx.AsyncClient | None = None,
+        records_client: RecordsClient | httpx.AsyncClient | None = None,
         records_url: str | None = None,
-        control_plane_store: ControlPlaneStore | None = None,
+        control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
+        control_plane_url: str | None = None,
         revoked_cache: RevokedKeyCache | None = None,
     ) -> None:
         super().__init__(model="fs-default")
@@ -97,11 +85,12 @@ class ScriptedGatewayLlm(BaseLlm):
         self.api_key = api_key
         self._handler = handler
         self._turns = load_scripted_turns(script_path)
-        self._records_store = records_store
         self._records_client = records_client
         self._records_url = records_url
-        self._control_plane_store = control_plane_store
-        self._revoked_cache = revoked_cache
+        self._revoked_cache = revoked_cache or RevokedKeyCache(
+            control_plane_client=control_plane_client,
+            control_plane_url=control_plane_url,
+        )
 
     def set_context(self, *, request_id: str, conversation_id: str) -> None:
         self._request_id = request_id
@@ -116,7 +105,6 @@ class ScriptedGatewayLlm(BaseLlm):
         self._handler = fn
 
     def _default_turn_response(self, llm_request: LlmRequest) -> LlmResponse:
-        # If the last event in contents is a FunctionResponse, summarize its result
         last_fn_resp: dict[str, Any] | None = None
         user_texts: list[str] = []
         for content in llm_request.contents or []:
@@ -128,9 +116,22 @@ class ScriptedGatewayLlm(BaseLlm):
                     user_texts.append(part.text)
                     last_fn_resp = None
 
+        last_user = user_texts[-1] if user_texts else ""
         if last_fn_resp is not None:
+            scripted_after_tool: str | None = None
+            if last_user:
+                for turn in self._turns:
+                    needle = str(turn.get("match_substring") or "")
+                    if (
+                        needle
+                        and needle.lower() in last_user.lower()
+                        and turn.get("response_text")
+                    ):
+                        scripted_after_tool = str(turn["response_text"])
+                        break
             reply_msg = str(
-                last_fn_resp.get("message")
+                scripted_after_tool
+                or last_fn_resp.get("message")
                 or last_fn_resp.get("question")
                 or last_fn_resp.get("summary")
                 or "Request processed."
@@ -142,7 +143,6 @@ class ScriptedGatewayLlm(BaseLlm):
                 )
             )
 
-        last_user = user_texts[-1] if user_texts else ""
         combined = "\n".join(user_texts)
         for candidate_text in (last_user, combined):
             if not candidate_text:
@@ -183,7 +183,6 @@ class ScriptedGatewayLlm(BaseLlm):
         verified_agent = await verify_model_caller_key(
             resolved_key,
             revoked_cache=self._revoked_cache,
-            control_plane_store=self._control_plane_store,
         )
 
         raw_messages = _extract_prompt_messages(llm_request)
@@ -214,106 +213,7 @@ class ScriptedGatewayLlm(BaseLlm):
             response_text="\n".join(resp_texts) if resp_texts else None,
             tool_calls=tool_names,
             status="success",
-            records_store=self._records_store,
             records_client=self._records_client,
             records_url=self._records_url,
         )
         yield response
-
-
-def create_model_gateway_app(
-    *,
-    records_store: RecordsStore | None = None,
-    records_client: httpx.AsyncClient | None = None,
-    records_url: str | None = None,
-    control_plane_store: ControlPlaneStore | None = None,
-    control_plane_client: httpx.AsyncClient | None = None,
-    control_plane_url: str | None = None,
-) -> FastAPI:
-    """Create an OpenAI-compatible `/v1/chat/completions` FastAPI app for the Model Gateway."""
-    app = FastAPI(title="Springfield Savings — Model Gateway", version="1.0.0")
-    revoked_cache = RevokedKeyCache(
-        control_plane_store=control_plane_store,
-        control_plane_client=control_plane_client,
-        control_plane_url=control_plane_url,
-    )
-    turns = load_scripted_turns()
-
-    @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "healthy", "service": "model_gateway"}
-
-    @app.post("/v1/chat/completions")
-    async def chat_completions(
-        request: Request,
-        authorization: str | None = Header(default=None),
-    ) -> Any:
-        try:
-            agent_name = await verify_model_caller_key(
-                authorization,
-                revoked_cache=revoked_cache,
-            )
-        except ModelAuthError as exc:
-            return JSONResponse(
-                status_code=401 if exc.code != "revoked_model_key" else 403,
-                content={"error": {"code": exc.code, "message": exc.message}},
-            )
-
-        body = await request.json()
-        raw_messages = list(body.get("messages") or [])
-        masked_msgs = mask_messages(raw_messages)
-        meta_hdr = parse_litellm_metadata_header(dict(request.headers))
-        req_id = meta_hdr.get("request_id", "req_gw")
-        conv_id = meta_hdr.get("conversation_id", "conv_gw")
-
-        combined_text = "\n".join(str(m.get("content") or "") for m in masked_msgs)
-        reply_text = "How can I help with your accounts today?"
-        tool_calls_out: list[dict[str, Any]] = []
-        tool_names: list[str] = []
-        for turn in turns:
-            needle = str(turn.get("match_substring") or "")
-            if needle and needle.lower() in combined_text.lower():
-                if turn.get("response_text"):
-                    reply_text = mask_text(str(turn["response_text"]))
-                for idx, tc in enumerate(turn.get("tool_calls") or []):
-                    tool_names.append(str(tc["name"]))
-                    import json
-
-                    tool_calls_out.append(
-                        {
-                            "id": f"call_{idx + 1}",
-                            "type": "function",
-                            "function": {
-                                "name": str(tc["name"]),
-                                "arguments": json.dumps(tc.get("args") or {}),
-                            },
-                        }
-                    )
-                break
-
-        await log_model_call_to_records(
-            request_id=req_id,
-            conversation_id=conv_id,
-            agent=agent_name,
-            model_alias=str(body.get("model") or "fs-default"),
-            model_upstream="scripted",
-            prompt_messages=masked_msgs,
-            response_text=reply_text if not tool_calls_out else None,
-            tool_calls=tool_names,
-            status="success",
-            records_store=records_store,
-            records_client=records_client,
-            records_url=records_url,
-        )
-        msg_obj: dict[str, Any] = {"role": "assistant", "content": reply_text}
-        if tool_calls_out:
-            msg_obj["content"] = None
-            msg_obj["tool_calls"] = tool_calls_out
-        return {
-            "id": "chatcmpl_scripted",
-            "object": "chat.completion",
-            "model": str(body.get("model") or "fs-default"),
-            "choices": [{"index": 0, "message": msg_obj, "finish_reason": "stop"}],
-        }
-
-    return app

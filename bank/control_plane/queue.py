@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from bank.common.ids import new_handoff_id
-from bank.control_plane.approvals import _finalize_approval_if_ready
+from bank.control_plane.approvals import _finalize_approval_if_ready, sanitize_approval_row
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
 
 CALLBACK_WINDOW_SECONDS = 30 * 60
@@ -26,7 +26,7 @@ VALID_HANDOFF_TAGS: frozenset[str] = frozenset(
 
 
 async def list_staff_queue(store: ControlPlaneStore) -> dict[str, Any]:
-    """Return pending staff approvals (with call-back status) and open handoffs (`GET /queue`)."""
+    """Return pending staff approvals (redacting tokens/OTP) and open handoffs (`GET /queue`)."""
     all_approvals = await store.backend.select_rows("approvals", order_by="created_at")
     staff_approvals: list[dict[str, Any]] = []
     for appr in all_approvals:
@@ -38,7 +38,8 @@ async def list_staff_queue(store: ControlPlaneStore) -> dict[str, Any]:
             where={"approval_id": appr["approval_id"]},
             order_by="id",
         )
-        staff_approvals.append({**appr, "callbacks": callbacks})
+        safe_appr = sanitize_approval_row(appr, include_token=False)
+        staff_approvals.append({**safe_appr, "callbacks": callbacks})
 
     handoffs = await store.backend.select_rows("handoffs", order_by="created_at")
     return {
@@ -54,6 +55,7 @@ async def log_staff_callback(
     staff_id: str,
     outcome: str,
     notes: str | None = None,
+    identity_token: str | None = None,
     now_epoch: int | None = None,
 ) -> dict[str, Any]:
     """Record a staff phone call-back for `approval_id` (`POST /queue/{id}/callback`)."""
@@ -81,6 +83,7 @@ async def log_staff_callback(
         event_type="staff_callback_logged",
         actor_kind="staff",
         actor_id=staff_id,
+        identity_token=identity_token,
         data={
             "approval_id": approval_id,
             "outcome": outcome,
@@ -96,6 +99,7 @@ async def record_staff_decision(
     staff_id: str,
     decision: str,
     reason: str | None = None,
+    identity_token: str | None = None,
     now_epoch: int | None = None,
 ) -> dict[str, Any]:
     """Record a staff approval/rejection, enforcing the 30-minute `reached` call-back gate (§5)."""
@@ -129,6 +133,7 @@ async def record_staff_decision(
                 event_type="blocked_attempt",
                 actor_kind="staff",
                 actor_id=staff_id,
+                identity_token=identity_token,
                 data={
                     "approval_id": approval_id,
                     "reason": "approve_before_callback",
@@ -150,6 +155,7 @@ async def record_staff_decision(
             event_type="staff_decision",
             actor_kind="staff",
             actor_id=staff_id,
+            identity_token=identity_token,
             data={
                 "approval_id": approval_id,
                 "decision": "reject",
@@ -157,7 +163,7 @@ async def record_staff_decision(
             },
         )
         updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-        return dict(updated or appr)
+        return sanitize_approval_row(updated or appr, include_token=False)
 
     if decision != "approve":
         msg = f"Unsupported staff decision: {decision!r}"
@@ -185,13 +191,15 @@ async def record_staff_decision(
         event_type="staff_decision",
         actor_kind="staff",
         actor_id=staff_id,
+        identity_token=identity_token,
         data={
             "approval_id": approval_id,
             "decision": "approve",
             "callback": callback_outcome,
         },
     )
-    return await _finalize_approval_if_ready(store, approval_id)
+    finalized = await _finalize_approval_if_ready(store, approval_id)
+    return sanitize_approval_row(finalized, include_token=False)
 
 
 async def create_handoff(
@@ -229,8 +237,6 @@ async def create_handoff(
         request_id=request_id,
         conversation_id=conversation_id,
         event_type=event_type,
-        actor_kind="service",
-        actor_id="control_plane",
         data={
             "handoff_id": handoff_id,
             "tag": tag,

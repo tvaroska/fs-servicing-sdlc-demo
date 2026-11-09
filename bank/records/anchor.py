@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from bank.common.canonical import canonical_json
 from bank.common.keys import REPO_ROOT
+from bank.records.chain import verify_event_signature
+
+ANCHOR_MAX_UNANCHORED_AGE = timedelta(days=1)
 
 
 def get_anchor_log_path(anchor_path: Path | None = None) -> Path:
@@ -58,19 +61,53 @@ def read_anchors(anchor_path: Path | None = None) -> list[dict[str, Any]]:
     return anchors
 
 
+def _parse_iso_utc(raw: str) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def verify_anchors_against_events(
     events: list[dict[str, Any]],
     *,
     anchor_path: Path | None = None,
+    public_key_pem: bytes | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Verify that every recorded anchor matches the corresponding event in the ledger."""
+    """Verify anchor signatures, event matches, and <= 24h anchor freshness."""
     anchors = read_anchors(anchor_path)
     events_by_seq = {int(ev["seq"]): ev for ev in events if "seq" in ev}
     errors: list[str] = []
+    reference_now = now or datetime.now(UTC)
+
+    if not anchors and events:
+        oldest = min(
+            (_parse_iso_utc(str(ev.get("at") or "")) for ev in events),
+            key=lambda d: d or reference_now,
+            default=None,
+        )
+        if oldest is not None and (reference_now - oldest) > ANCHOR_MAX_UNANCHORED_AGE:
+            errors.append(
+                "Zero daily anchors recorded while audit events are older than 24 hours"
+            )
+
     for anchor in anchors:
         seq = int(anchor.get("seq", -1))
         expected_hash = str(anchor.get("hash") or "")
         expected_sig = str(anchor.get("sig") or "")
+        if not verify_event_signature(
+            expected_hash, expected_sig, public_key_pem=public_key_pem
+        ):
+            errors.append(
+                f"Anchor at seq={seq} failed Ed25519 signature verification"
+            )
+            continue
         if seq == 0:
             continue
         ev = events_by_seq.get(seq)
@@ -90,4 +127,5 @@ def verify_anchors_against_events(
         "anchors_checked": len(anchors),
         "anchors_valid": len(errors) == 0,
         "anchor_errors": errors,
+        "error": "; ".join(errors) if errors else None,
     }

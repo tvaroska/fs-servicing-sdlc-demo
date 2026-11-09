@@ -1,8 +1,9 @@
-"""A2A v1.0 Starlette server for the Close Account specialist (`:8204`)."""
+"""A2A v1.0 Starlette server for the Close Account specialist (`:8204`, Pass E1)."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -10,6 +11,7 @@ from a2a.types import AgentCard, AgentSkill
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.clients import CoreClient, RecordsClient
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from specialists.close_account.workflow import build_close_account_workflow
 
@@ -77,16 +79,18 @@ AGENT_CARD: AgentCard = build_close_account_card()
 
 def create_close_account_app(
     *,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
-    records_client: httpx.AsyncClient | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
     agent_url: str | None = None,
+    fail_in_close_hook: Callable[[], None] | None = None,
 ) -> Starlette:
     card = build_close_account_card(agent_url) if agent_url else AGENT_CARD
     workflow = build_close_account_workflow(
         core_client=core_client,
         core_url=core_url,
+        fail_in_close_hook=fail_in_close_hook,
     )
     executor = ServicingAgentExecutor(
         AGENT_NAME,
@@ -109,4 +113,3 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", str(PORT)))
     uvicorn.run(create_close_account_app(), host="0.0.0.0", port=port)
-

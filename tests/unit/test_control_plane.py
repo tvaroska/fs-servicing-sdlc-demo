@@ -10,8 +10,8 @@ from a2a.types import AgentSkill
 
 from bank.common.approval import verify_approval_token
 from bank.common.identity import issue_identity_token
-from bank.common.ids import HEADER_IDENTITY
-from bank.common.keys import load_private_key_pem
+from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
+from bank.common.keys import hash_key_material, load_private_key_pem, load_service_keys
 from bank.common.servicing import (
     SkillExtensionSpec,
     agent_card_to_dict,
@@ -22,30 +22,67 @@ from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.policy import PolicyEngine
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.core.server import create_core_app
+from bank.core.store import CORE_METADATA, CoreStore
+from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
+
+
+def _svc_headers(service_name: str = "orchestrator") -> dict[str, str]:
+    return {HEADER_SERVICE_KEY: load_service_keys()[service_name]}
 
 
 @pytest.fixture(params=["memory", "sqlite"])
 async def cp_env(request: pytest.FixtureRequest, tmp_path: Path):
     rec_backend: StorageBackend
     cp_backend: StorageBackend
+    core_backend: StorageBackend
     if request.param == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)
+        core_backend = InMemoryBackend(CORE_METADATA)
     else:
         rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}")
         cp_backend = SqlBackend(CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}")
+        core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
 
+    otp_state = {"next": "123456"}
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(backend=cp_backend, records_store=rec_store)
-    await cp_store.initialize()
+    rec_app = create_records_app(store=rec_store)
 
-    app = create_control_plane_app(store=cp_store)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://control-plane") as client:
-        yield {"cp_store": cp_store, "rec_store": rec_store, "client": client}
-    await cp_store.close()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        core_store = CoreStore(backend=core_backend, records_client=rec_client)
+        await core_store.initialize(seed=True)
+        core_app = create_core_app(store=core_store)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+        ) as core_client:
+            cp_store = ControlPlaneStore(
+                backend=cp_backend,
+                records_client=rec_client,
+                core_client=core_client,
+                otp_generator=lambda: otp_state["next"],
+            )
+            await cp_store.initialize()
+            cp_app = create_control_plane_app(store=cp_store)
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+            ) as client:
+                core_store.control_plane_client = client
+                yield {
+                    "cp_store": cp_store,
+                    "rec_store": rec_store,
+                    "core_store": core_store,
+                    "client": client,
+                    "otp_state": otp_state,
+                }
+            await cp_store.close()
+        await core_store.close()
     await rec_store.close()
 
 
@@ -61,6 +98,10 @@ def test_policy_engine_decision_table_and_plan_order() -> None:
     assert d_freeze.required_steps == []
     assert d_freeze.stopped is False
 
+    d_replace = engine.decide("replace_card")
+    assert d_replace.required_steps == ["consent", "otp"]
+    assert d_replace.stopped is False
+
     d_hold = engine.decide("mail_hold")
     assert d_hold.required_steps == []
 
@@ -69,11 +110,11 @@ def test_policy_engine_decision_table_and_plan_order() -> None:
     assert d_addr.confirm_if_corrected is True
     assert d_addr.notify_old_address is True
 
-    d_open_low = engine.decide("open_account", {"deposit": "750.00"})
+    d_open_low = engine.decide("open_account", {"deposit": "750.00", "sanctions_hit": False})
     assert d_open_low.required_steps == ["consent"]
     assert d_open_low.disclosure == "savings-v1"
 
-    d_open_high = engine.decide("open_account", {"deposit": "25000.00"})
+    d_open_high = engine.decide("open_account", {"deposit": "25000.00", "sanctions_hit": False})
     assert d_open_high.required_steps == ["consent", "staff"]
     assert "deposit $25,000 is $25,000 or more" in d_open_high.reasons
 
@@ -101,11 +142,16 @@ def test_policy_engine_decision_table_and_plan_order() -> None:
 async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     client: httpx.AsyncClient = cp_env["client"]
     rec_store: RecordsStore = cp_env["rec_store"]
+    otp_state: dict[str, str] = cp_env["otp_state"]
     cust_token = issue_identity_token("CUST001", "customer")
+    cust_hdrs = {HEADER_IDENTITY: cust_token}
+    orch_hdrs = _svc_headers("orchestrator")
 
     # 1. Create an address_change approval and test 1 wrong OTP try followed by success
+    otp_state["next"] = "123456"
     create_resp = await client.post(
         "/approvals",
+        headers=orch_hdrs,
         json={
             "request_id": "req_uc3",
             "conversation_id": "conv_uc3",
@@ -123,26 +169,34 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     assert create_resp.status_code == 200
     appr_id = create_resp.json()["approval_id"]
 
-    await client.post(
-        f"/approvals/{appr_id}/consent",
-        headers={HEADER_IDENTITY: cust_token},
-    )
-    await client.post(f"/approvals/{appr_id}/otp/send", json={"fixed_code": "123456"})
+    await client.post(f"/approvals/{appr_id}/consent", headers=cust_hdrs)
+    await client.post(f"/approvals/{appr_id}/otp/send", headers=orch_hdrs, json={})
 
     # Wrong try 1 -> "That code didn't match. 2 tries left."
-    miss1 = (await client.post(f"/approvals/{appr_id}/otp/verify", json={"code": "000000"})).json()
+    miss1 = (
+        await client.post(
+            f"/approvals/{appr_id}/otp/verify", headers=cust_hdrs, json={"code": "000000"}
+        )
+    ).json()
     assert miss1["verified"] is False
     assert miss1["tries_left"] == 2
     assert miss1["message"] == "That code didn't match. 2 tries left."
 
-    # Correct try 2 -> token issued!
-    hit = (await client.post(f"/approvals/{appr_id}/otp/verify", json={"code": "123456"})).json()
+    # Correct try 2 -> approved (token retrieved by orchestrator service key only)
+    hit = (
+        await client.post(
+            f"/approvals/{appr_id}/otp/verify", headers=cust_hdrs, json={"code": "123456"}
+        )
+    ).json()
     assert hit["verified"] is True
     assert hit["approval_status"] == "approved"
-    assert hit["token"] is not None
+    assert "token" not in hit
+
+    orch_appr = (await client.get(f"/approvals/{appr_id}", headers=orch_hdrs)).json()
+    assert orch_appr["token"] is not None
 
     verified_claims = verify_approval_token(
-        hit["token"],
+        orch_appr["token"],
         expected_aud="address_change",
         expected_sub="CUST001",
         expected_act="address_change",
@@ -153,14 +207,18 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     close_appr = (
         await client.post(
             "/approvals",
+            headers=orch_hdrs,
             json={
                 "request_id": "req_uc3",
                 "conversation_id": "conv_uc3",
                 "customer_id": "CUST001",
                 "specialist": "close_account",
                 "action": "close_account",
-                "values": {"account_id": "ACC-1001", "payout_account_id": "ACC-1002"},
-                "facts": {"balance": "5200.00", "address_changed_days": 0},
+                "values": {
+                    "account_id": "ACC-1001",
+                    "payout_account_id": "ACC-1002",
+                    "reason": "voluntary",
+                },
             },
         )
     ).json()
@@ -168,9 +226,11 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     assert "otp" in completed_types
 
     # 3. Test 3 wrong OTP tries -> lockout + notices + possible_takeover handoff
+    otp_state["next"] = "654321"
     attack_appr = (
         await client.post(
             "/approvals",
+            headers=orch_hdrs,
             json={
                 "request_id": "req_attack",
                 "conversation_id": "conv_attack",
@@ -187,20 +247,26 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
         )
     ).json()
     attack_id = attack_appr["approval_id"]
-    await client.post(f"/approvals/{attack_id}/otp/send", json={"fixed_code": "654321"})
+    await client.post(f"/approvals/{attack_id}/otp/send", headers=orch_hdrs, json={})
 
     r_try1 = (
-        await client.post(f"/approvals/{attack_id}/otp/verify", json={"code": "111111"})
+        await client.post(
+            f"/approvals/{attack_id}/otp/verify", headers=cust_hdrs, json={"code": "111111"}
+        )
     ).json()
     assert r_try1["message"] == "That code didn't match. 2 tries left."
 
     r_try2 = (
-        await client.post(f"/approvals/{attack_id}/otp/verify", json={"code": "222222"})
+        await client.post(
+            f"/approvals/{attack_id}/otp/verify", headers=cust_hdrs, json={"code": "222222"}
+        )
     ).json()
     assert r_try2["message"] == "That code didn't match. 1 try left."
 
     r_try3 = (
-        await client.post(f"/approvals/{attack_id}/otp/verify", json={"code": "333333"})
+        await client.post(
+            f"/approvals/{attack_id}/otp/verify", headers=cust_hdrs, json={"code": "333333"}
+        )
     ).json()
     assert r_try3["status"] == "locked"
     assert r_try3["tries_left"] == 0
@@ -214,12 +280,16 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
 @pytest.mark.asyncio
 async def test_staff_queue_callback_gate_enforced(cp_env: dict) -> None:
     client: httpx.AsyncClient = cp_env["client"]
+    otp_state: dict[str, str] = cp_env["otp_state"]
+    otp_state["next"] = "999888"
     cust_token = issue_identity_token("CUST001", "customer")
     priya_token = issue_identity_token("priya", "ops")
+    orch_hdrs = _svc_headers("orchestrator")
 
     appr = (
         await client.post(
             "/approvals",
+            headers=orch_hdrs,
             json={
                 "request_id": "req_close_cb",
                 "conversation_id": "conv_close_cb",
@@ -231,26 +301,29 @@ async def test_staff_queue_callback_gate_enforced(cp_env: dict) -> None:
                     "payout_account_id": "ACC-1002",
                     "reason": "voluntary",
                 },
-                "facts": {"balance": "5200.00", "address_changed_days": 0},
             },
         )
     ).json()
     appr_id = appr["approval_id"]
 
     await client.post(f"/approvals/{appr_id}/consent", headers={HEADER_IDENTITY: cust_token})
-    await client.post(f"/approvals/{appr_id}/otp/send", json={"fixed_code": "999888"})
-    await client.post(f"/approvals/{appr_id}/otp/verify", json={"code": "999888"})
+    await client.post(f"/approvals/{appr_id}/otp/send", headers=orch_hdrs, json={})
+    await client.post(
+        f"/approvals/{appr_id}/otp/verify",
+        headers={HEADER_IDENTITY: cust_token},
+        json={"code": "999888"},
+    )
 
     # Priya tries to approve BEFORE logging a call-back -> refused with "Log the call-back first."
     early_resp = await client.post(
-        f"/queue/{appr_id}/decide",
+        f"/queue/{appr_id}/decision",
         headers={HEADER_IDENTITY: priya_token},
         json={"decision": "approve"},
     )
-    assert early_resp.status_code == 400
-    assert early_resp.json()["detail"] == "Log the call-back first."
+    assert early_resp.status_code == 409
+    assert early_resp.json()["message"] == "Log the call-back first."
 
-    # Priya logs call-back with outcome "reached", then approves -> token issued!
+    # Priya logs call-back with outcome "reached", then approves -> approved (token hidden)
     cb_resp = await client.post(
         f"/queue/{appr_id}/callback",
         headers={HEADER_IDENTITY: priya_token},
@@ -259,14 +332,17 @@ async def test_staff_queue_callback_gate_enforced(cp_env: dict) -> None:
     assert cb_resp.status_code == 200
 
     decide_resp = await client.post(
-        f"/queue/{appr_id}/decide",
+        f"/queue/{appr_id}/decision",
         headers={HEADER_IDENTITY: priya_token},
         json={"decision": "approve"},
     )
     assert decide_resp.status_code == 200
     final_appr = decide_resp.json()
     assert final_appr["status"] == "approved"
-    assert final_appr["token"] is not None
+    assert "token" not in final_appr
+
+    orch_appr = (await client.get(f"/approvals/{appr_id}", headers=orch_hdrs)).json()
+    assert orch_appr["token"] is not None
 
 
 @pytest.mark.asyncio
@@ -274,8 +350,8 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     client: httpx.AsyncClient = cp_env["client"]
     dana_token = issue_identity_token("dana", "risk")
     coo_token = issue_identity_token("coo", "coo")
+    reg_hdrs = _svc_headers("registrar")
 
-    # 1. Internal deploy-time registration (fixes C2 persistent catalog & Fix 3 no auto-approve)
     addr_card = build_servicing_agent_card(
         name="address_change",
         description="Address specialist",
@@ -299,10 +375,10 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
             )
         },
     )
-    # Unreviewed registration always starts in 'pending' (no auto-approval)
     reg_pending = (
         await client.post(
             "/catalog/register",
+            headers=reg_hdrs,
             json={
                 "card": agent_card_to_dict(addr_card),
                 "image_digest": "sha256:addr_v1",
@@ -313,7 +389,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert reg_pending["reviewed_by"] is None
     assert reg_pending["second_approved_by"] is None
 
-    # Seeded / explicit review by Dana (risk) + second approval by COO writes card_sha & digest
     rev_addr = (
         await client.post(
             "/catalog/address_change/review",
@@ -352,10 +427,10 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert sec_ev["data"]["card_sha"] == reg1["card_sha"]
     assert sec_ev["data"]["image_digest"] == "sha256:addr_v1"
 
-    # Re-registering with unchanged card & image digest keeps it approved
     reg_same = (
         await client.post(
             "/catalog/register",
+            headers=reg_hdrs,
             json={
                 "card": agent_card_to_dict(addr_card),
                 "image_digest": "sha256:addr_v1",
@@ -366,10 +441,10 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert reg_same["reviewed_by"] == "dana"
     assert reg_same["second_approved_by"] == "coo"
 
-    # Changing image digest resets status to pending and clears prior approvals
     reg_changed = (
         await client.post(
             "/catalog/register",
+            headers=reg_hdrs,
             json={
                 "card": agent_card_to_dict(addr_card),
                 "image_digest": "sha256:addr_v2",
@@ -380,7 +455,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert reg_changed["reviewed_by"] is None
     assert reg_changed["second_approved_by"] is None
 
-    # 2. Vendor v2 card upload + broad review + COO send-back + narrow + approve + suspend
     vendor_v2 = build_servicing_agent_card(
         name="card_services",
         description="Card Services v2",
@@ -424,7 +498,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert up_resp.status_code == 200
     assert up_resp.json()["status"] == "pending"
 
-    # Dana mistakenly grants mailing_address to ALL skills -> flagged broad_personal_data
     rev_broad = (
         await client.post(
             "/catalog/card_services/review",
@@ -438,7 +511,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert rev_broad["status"] == "reviewed"
     assert rev_broad["broad_personal_data"] is True
 
-    # COO sends it back (requires a reason)
     no_reason = await client.post(
         "/catalog/card_services/second-approval",
         headers={HEADER_IDENTITY: coo_token},
@@ -458,7 +530,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     ).json()
     assert sent_back["status"] == "pending"
 
-    # Dana narrows scope to replace_card only -> broad_personal_data is False
     rev_narrow = (
         await client.post(
             "/catalog/card_services/review",
@@ -474,7 +545,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     ).json()
     assert rev_narrow["broad_personal_data"] is False
 
-    # COO approves
     approved = (
         await client.post(
             "/catalog/card_services/second-approval",
@@ -484,7 +554,6 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     ).json()
     assert approved["status"] == "approved"
 
-    # Dana suspends card_services -> keys revoked
     suspended = (
         await client.post(
             "/catalog/card_services/suspend",
@@ -494,5 +563,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     ).json()
     assert suspended["status"] == "suspended"
 
-    revoked_list = (await client.get("/catalog/revoked-keys")).json()["revoked_keys"]
-    assert "vendor:card_services" in revoked_list
+    revoked_hashes = (
+        await client.get("/catalog/revoked-keys", headers=_svc_headers("core"))
+    ).json()["revoked_key_hashes"]
+    assert hash_key_material("vendor:card_services") in revoked_hashes

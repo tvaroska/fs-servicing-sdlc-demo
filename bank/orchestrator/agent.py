@@ -9,6 +9,7 @@ from google.adk.models.base_llm import BaseLlm
 
 from bank.common.llm import build_litellm_model
 from bank.orchestrator.toolset import ServicingToolset
+from model_gateway.custom_auth import RevokedKeyCache
 from model_gateway.scripted import ScriptedGatewayLlm
 
 ORCHESTRATOR_INSTRUCTION = (
@@ -37,8 +38,8 @@ def build_orchestrator_agent(
     else:
         active_llm = ScriptedGatewayLlm(
             agent_name="orchestrator",
-            records_store=toolset.records_store,
-            control_plane_store=toolset.control_plane_store,
+            records_client=toolset.records_client,
+            revoked_cache=RevokedKeyCache(control_plane_client=toolset.cp_client),
         )
 
     return LlmAgent(

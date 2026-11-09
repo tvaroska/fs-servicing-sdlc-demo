@@ -12,10 +12,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 from bank.common.approval import ApprovalStepRecord, issue_approval_token
 from bank.common.identity import issue_identity_token
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
+from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.rules import get_customer_facts
 from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
+from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from specialists.open_account.graph import build_open_account_graph
 
@@ -38,26 +40,36 @@ async def open_account_env(request: pytest.FixtureRequest, tmp_path: Path):
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(backend=cp_backend, records_store=rec_store)
-    await cp_store.initialize()
-    core_store = CoreStore(
-        backend=core_backend,
-        records_store=rec_store,
-        control_plane_store=cp_store,
-    )
-    await core_store.initialize(seed=True)
-    core_app = create_core_app(store=core_store)
+    rec_app = create_records_app(store=rec_store)
+
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-    ) as core_client:
-        yield {
-            "core_store": core_store,
-            "core_client": core_client,
-            "rec_store": rec_store,
-            "cp_store": cp_store,
-        }
-    await core_store.close()
-    await cp_store.close()
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        cp_store = ControlPlaneStore(backend=cp_backend, records_client=rec_client)
+        await cp_store.initialize()
+        cp_app = create_control_plane_app(store=cp_store)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client:
+            core_store = CoreStore(
+                backend=core_backend,
+                records_client=rec_client,
+                control_plane_client=cp_client,
+            )
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                yield {
+                    "core_store": core_store,
+                    "core_client": core_client,
+                    "rec_store": rec_store,
+                    "cp_store": cp_store,
+                }
+            await core_store.close()
+        await cp_store.close()
     await rec_store.close()
 
 
@@ -90,6 +102,12 @@ async def test_open_account_prepare_typo_insufficient_funds(open_account_env: di
 
 
 async def test_open_account_prepare_sanctions_hit_and_disclosure(open_account_env: dict) -> None:
+    core_store: CoreStore = open_account_env["core_store"]
+    await core_store.backend.update_rows(
+        "customers",
+        where={"customer_id": "CUST002"},
+        values={"full_name": "Viktor Dragunov"},
+    )
     graph = build_open_account_graph(core_client=open_account_env["core_client"])
     maria_tok = issue_identity_token("CUST002", "customer")
     config = {"configurable": {"thread_id": "prep_sanc_1"}}
@@ -101,7 +119,7 @@ async def test_open_account_prepare_sanctions_hit_and_disclosure(open_account_en
                 "account_type": "savings",
                 "initial_deposit": 750,
                 "funding_account": "checking ending 2001",
-                "applicant_name": "Viktor Dragunov",
+                "applicant_name": "Jane Unrelated",
             },
             "identity_token": maria_tok,
             "request_id": "req_sanc_1",
@@ -176,8 +194,8 @@ async def test_open_account_execute_failure_in_open_and_resume_moves_money_once(
     mid_facts = await get_customer_facts(core_store, "CUST002")
     assert mid_facts["balances"] == {"ACC-2001": "2650.00"}
 
-    # 2. Resume from checkpoint with `graph.invoke(None, config)` (Build Plan §3.8)
-    resumed_state = graph.invoke(None, config)
+    # 2. Resume from checkpoint with `await graph.ainvoke(None, config)`
+    resumed_state = await graph.ainvoke(None, config)
     res = resumed_state["service_result"]
     assert res["status"] == "completed"
     assert res["receipt"]["action"] == "open_account"

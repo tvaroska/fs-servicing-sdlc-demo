@@ -1,9 +1,9 @@
-"""Hash-chain computation and Ed25519 signing/verification for audit events (Build Plan §3.1)."""
+"""Hash-chain computation and Ed25519 signing/verification across Records tables (§3.1)."""
 
 from __future__ import annotations
 
 import base64
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -28,6 +28,68 @@ HASHED_EVENT_FIELDS: tuple[str, ...] = (
     "prev_hash",
 )
 
+TABLE_SIGNED_FIELDS: dict[str, tuple[str, ...]] = {
+    "model_calls": (
+        "id",
+        "at",
+        "request_id",
+        "conversation_id",
+        "trace_id",
+        "agent",
+        "model_alias",
+        "model_upstream",
+        "tool_calls",
+        "status",
+        "prompt_hash",
+    ),
+    "outside_calls": (
+        "id",
+        "at",
+        "request_id",
+        "conversation_id",
+        "trace_id",
+        "source_agent",
+        "destination",
+        "vendor_call_id",
+        "field_names",
+        "status_code",
+    ),
+    "agent_outbound": (
+        "id",
+        "at",
+        "request_id",
+        "conversation_id",
+        "trace_id",
+        "agent",
+        "task_id",
+        "mode",
+        "skill",
+        "status",
+    ),
+    "agent_inbound": (
+        "id",
+        "at",
+        "request_id",
+        "conversation_id",
+        "agent",
+        "task_id",
+        "mode",
+        "skill",
+        "status",
+    ),
+    "notices": (
+        "id",
+        "notice_id",
+        "at",
+        "request_id",
+        "customer_id",
+        "channel",
+        "destination",
+        "subject",
+        "body_hash",
+    ),
+}
+
 
 def event_signing_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     """Extract the canonical dictionary of fields covered by `hash` and `sig`."""
@@ -37,6 +99,34 @@ def event_signing_payload(event: Mapping[str, Any]) -> dict[str, Any]:
 def compute_event_hash(event: Mapping[str, Any]) -> str:
     """Compute SHA-256 hex digest over the canonical JSON of `event` (excluding `hash`/`sig`)."""
     return sha256_canonical(event_signing_payload(event))
+
+
+def compute_prompt_hash(
+    prompt_messages: Any,
+    response_text: str | None,
+) -> str:
+    """Compute SHA-256 hex digest over `prompt_messages` and `response_text` at insert time."""
+    return sha256_canonical(
+        {
+            "prompt_messages": prompt_messages,
+            "response_text": response_text,
+        }
+    )
+
+
+def compute_notice_body_hash(body: str) -> str:
+    """Compute SHA-256 hex digest over a notice body at insert time."""
+    return sha256_canonical({"body": body})
+
+
+def compute_table_row_hash(table_name: str, row: Mapping[str, Any]) -> str:
+    """Compute SHA-256 hex digest over a non-event ledger table row."""
+    fields = TABLE_SIGNED_FIELDS[table_name]
+    payload = {
+        "table": table_name,
+        **{field: row.get(field) for field in fields},
+    }
+    return sha256_canonical(payload)
 
 
 def sign_event_hash(event_hash: str, private_key_pem: bytes | None = None) -> str:
@@ -69,6 +159,56 @@ def verify_event_signature(
     except (InvalidSignature, ValueError):
         return False
     return True
+
+
+def verify_signed_table_rows(
+    table_name: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    public_key_pem: bytes | None = None,
+    allow_redacted_prompts: bool = False,
+) -> list[str]:
+    """Verify `row_hash` and Ed25519 `sig` across every row of a signed ledger table."""
+    errors: list[str] = []
+    for row in rows:
+        row_id = row.get("id")
+        stored_hash = str(row.get("row_hash") or "")
+        sig = str(row.get("sig") or "")
+        if not stored_hash or not sig:
+            errors.append(f"{table_name} id={row_id} missing row_hash or sig")
+            continue
+        recomputed = compute_table_row_hash(table_name, row)
+        if recomputed != stored_hash:
+            errors.append(
+                f"{table_name} id={row_id} row_hash mismatch: "
+                f"stored {stored_hash!r} != recomputed {recomputed!r}"
+            )
+        if not verify_event_signature(stored_hash, sig, public_key_pem=public_key_pem):
+            errors.append(f"{table_name} id={row_id} Ed25519 signature verification failed")
+
+        if (
+            table_name == "model_calls"
+            and not row.get("purged")
+            and not (
+                allow_redacted_prompts
+                and row.get("prompt_messages") is None
+                and row.get("response_text") is None
+            )
+        ):
+            actual_phash = compute_prompt_hash(
+                row.get("prompt_messages"),
+                row.get("response_text"),
+            )
+            if actual_phash != str(row.get("prompt_hash") or ""):
+                errors.append(f"model_calls id={row_id} prompt_hash mismatch")
+
+        if table_name == "notices":
+            body_val = str(row.get("body") or "")
+            if "[REDACTED]" not in body_val:
+                actual_bhash = compute_notice_body_hash(body_val)
+                if actual_bhash != str(row.get("body_hash") or ""):
+                    errors.append(f"notices id={row_id} body_hash mismatch")
+    return errors
 
 
 def verify_event_chain(

@@ -1,4 +1,4 @@
-"""A2A v1.0 Starlette server for the Mail Hold specialist (`:8202`)."""
+"""A2A v1.0 Starlette server for the Mail Hold specialist (`:8202`, Pass E1)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from a2a.types import AgentCard, AgentSkill
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.clients import CoreClient, RecordsClient
 from bank.common.servicing import (
     ServiceResult,
     ServicingPayload,
@@ -71,20 +72,20 @@ AGENT_CARD: AgentCard = build_mail_hold_card()
 
 def create_mail_hold_app(
     *,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
-    records_client: httpx.AsyncClient | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
     agent_url: str | None = None,
 ) -> Starlette:
     card = build_mail_hold_card(agent_url) if agent_url else AGENT_CARD
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
 
     async def _bound_handler(payload: ServicingPayload, meta: dict[str, Any]) -> ServiceResult:
         return await handle_mail_hold(
             payload,
             meta,
-            core_client=core_client,
-            core_url=core_url,
+            core_client=core_typed,
         )
 
     executor = ServicingAgentExecutor(
@@ -108,4 +109,3 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", str(PORT)))
     uvicorn.run(create_mail_hold_app(), host="0.0.0.0", port=port)
-

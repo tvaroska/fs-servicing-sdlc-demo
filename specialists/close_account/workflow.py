@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -11,49 +11,12 @@ from google.adk.agents.context import Context
 from google.adk.workflow import START, FunctionNode, Workflow
 
 from bank.common.approval import ApprovalTokenError, verify_approval_token
+from bank.common.clients import CoreClient, ServiceClientError
 from bank.common.identity import IdentityTokenError, verify_identity_token
-from bank.common.ids import (
-    HEADER_AGENT_KEY,
-    HEADER_APPROVAL,
-    HEADER_IDEMPOTENCY_STEP,
-    HEADER_IDENTITY,
-    HEADER_REQUEST_ID,
-)
-from bank.common.keys import load_agent_keys
 from bank.common.money import MoneyError, format_money, parse_money
 from bank.common.servicing import ServiceResult
 
-DEFAULT_CORE_URL = "http://localhost:8020"
 VALID_REASONS: frozenset[str] = frozenset({"voluntary", "dormant", "fraud"})
-
-
-async def _core_get(
-    path: str,
-    *,
-    headers: dict[str, str],
-    core_client: httpx.AsyncClient | None,
-    core_url: str | None,
-) -> httpx.Response:
-    base: str = core_url or os.getenv("FS_CORE_URL") or DEFAULT_CORE_URL
-    if core_client is not None:
-        return await core_client.get(path, headers=headers)
-    async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
-        return await client.get(path, headers=headers)
-
-
-async def _core_post(
-    path: str,
-    *,
-    headers: dict[str, str],
-    json_body: dict[str, Any],
-    core_client: httpx.AsyncClient | None,
-    core_url: str | None,
-) -> httpx.Response:
-    base: str = core_url or os.getenv("FS_CORE_URL") or DEFAULT_CORE_URL
-    if core_client is not None:
-        return await core_client.post(path, headers=headers, json=json_body)
-    async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
-        return await client.post(path, headers=headers, json=json_body)
 
 
 def _match_account(
@@ -83,10 +46,14 @@ def _match_account(
 
 def build_close_account_workflow(
     *,
-    core_client: httpx.AsyncClient | None = None,
+    core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
+    fail_in_close_hook: Callable[[], None] | None = None,
 ) -> Workflow:
     """Build the 4-node ADK `Workflow` (`verify_token -> transfer -> close -> cancel_card`)."""
+    core_typed = CoreClient.coerce(
+        core_client, base_url=core_url, caller_agent="close_account"
+    )
 
     async def step_verify_or_prepare(ctx: Context) -> dict[str, Any]:
         ctx.state["service_result"] = None
@@ -126,33 +93,25 @@ def build_close_account_workflow(
             ctx.state["workflow_halted"] = True
             return res
 
-        agent_key = str(load_agent_keys()["close_account"]["key"])
-        headers = {
-            HEADER_AGENT_KEY: agent_key,
-            HEADER_IDENTITY: identity_token,
-            HEADER_REQUEST_ID: request_id,
-        }
-        facts_resp = await _core_get(
-            f"/customers/{customer_id}/facts",
-            headers=headers,
-            core_client=core_client,
-            core_url=core_url,
-        )
-        if facts_resp.status_code != 200:
+        try:
+            facts_data = await core_typed.get_customer_facts(
+                customer_id,
+                identity_token=identity_token,
+                request_id=request_id,
+                agent_name="close_account",
+            )
+        except ServiceClientError as exc:
             res = ServiceResult(
                 status="refused",
                 code="customer_facts_unavailable",
-                errors=[f"Unable to load customer facts ({facts_resp.status_code})"],
+                errors=[f"Unable to load customer facts: {exc.message}"],
             ).model_dump(mode="json", exclude_none=True)
             ctx.state["service_result"] = res
             ctx.state["workflow_halted"] = True
             return res
 
-        facts_data = facts_resp.json()
-        accounts: list[dict[str, Any]] = list(facts_data.get("accounts") or [])
-        handles_accounts: list[dict[str, Any]] = list(
-            (facts_data.get("handles") or {}).get("accounts") or []
-        )
+        accounts = list(facts_data.accounts)
+        handles_accounts = list(facts_data.handles.accounts_by_handle.values())
 
         account_ref = str(values.get("account_id") or values.get("account") or "")
         target_acc = _match_account(accounts, handles_accounts, account_ref)
@@ -229,7 +188,7 @@ def build_close_account_workflow(
             "amount": amount_str,
             "reason": reason,
         }
-        address_changed_days = int(facts_data.get("address_changed_days") or 0)
+        address_changed_days = facts_data.address_changed_days
 
         if mode == "prepare":
             ready = ServiceResult(
@@ -264,6 +223,7 @@ def build_close_account_workflow(
                 expected_sub=customer_id,
                 expected_act="close_account",
                 expected_values=canonical_values,
+                expected_step="close",
             )
         except ApprovalTokenError as exc:
             res = ServiceResult(
@@ -278,7 +238,6 @@ def build_close_account_workflow(
         ctx.state["approved_values"] = canonical_values
         ctx.state["approval_token"] = appr_tok
         ctx.state["debit_card_token"] = debit_card_token
-        ctx.state["simulate_close_failure"] = bool(values.get("simulate_close_failure", False))
         return {"verified": True}
 
     async def step_transfer(ctx: Context) -> dict[str, Any]:
@@ -294,44 +253,30 @@ def build_close_account_workflow(
             return {"transfer_done": True}
 
         meta = dict(ctx.state.get("meta") or {})
-        headers = {
-            HEADER_AGENT_KEY: str(load_agent_keys()["close_account"]["key"]),
-            HEADER_IDENTITY: str(meta.get("identity_token") or ""),
-            HEADER_APPROVAL: str(ctx.state["approval_token"]),
-            HEADER_IDEMPOTENCY_STEP: "transfer",
-            HEADER_REQUEST_ID: str(meta.get("request_id") or "req_close"),
-        }
-        resp = await _core_post(
-            f"/accounts/{approved_values['account_id']}/transfer",
-            headers=headers,
-            json_body={
-                "to_account_id": approved_values["payout_account_id"],
-                "amount": approved_values["amount"],
-                "expected_action": "close_account",
-                "approved_values": approved_values,
-            },
-            core_client=core_client,
-            core_url=core_url,
-        )
-        if resp.status_code != 200:
-            body = (
-                resp.json()
-                if resp.headers.get("content-type", "").startswith("application/json")
-                else {}
+        try:
+            rcpt_model = await core_typed.transfer_between_accounts(
+                str(approved_values["account_id"]),
+                to_account_id=str(approved_values["payout_account_id"]),
+                amount=str(approved_values["amount"]),
+                reason=str(approved_values["reason"]),
+                identity_token=str(meta.get("identity_token") or ""),
+                approval_token=str(ctx.state["approval_token"]),
+                idempotency_step="transfer",
+                request_id=str(meta.get("request_id") or "req_close"),
+                agent_name="close_account",
             )
+        except ServiceClientError as exc:
             res = ServiceResult(
                 status="refused",
-                code=str(body.get("code") or "transfer_failed"),
-                errors=[
-                    str(body.get("message") or f"Balance transfer failed ({resp.status_code})")
-                ],
+                code=exc.code or "transfer_failed",
+                errors=[exc.message],
             ).model_dump(mode="json", exclude_none=True)
             ctx.state["service_result"] = res
             ctx.state["workflow_halted"] = True
             return res
 
         ctx.state["transfer_done"] = True
-        ctx.state["transfer_receipt"] = resp.json()
+        ctx.state["transfer_receipt"] = rcpt_model.model_dump(mode="json")
         return {"transfer_done": True}
 
     async def step_close(ctx: Context) -> dict[str, Any]:
@@ -342,62 +287,50 @@ def build_close_account_workflow(
 
         approved_values = dict(ctx.state["approved_values"])
         meta = dict(ctx.state.get("meta") or {})
-        headers_base = {
-            HEADER_AGENT_KEY: str(load_agent_keys()["close_account"]["key"]),
-            HEADER_IDENTITY: str(meta.get("identity_token") or ""),
-            HEADER_APPROVAL: str(ctx.state["approval_token"]),
-            HEADER_REQUEST_ID: str(meta.get("request_id") or "req_close"),
-        }
+        identity_tok = str(meta.get("identity_token") or "")
+        appr_tok = str(ctx.state["approval_token"])
+        request_id = str(meta.get("request_id") or "req_close")
 
         close_failed = False
         failure_msg = "Account close failed"
-        if ctx.state.get("simulate_close_failure"):
-            close_failed = True
-            failure_msg = "Simulated failure during account close step"
-        else:
-            resp = await _core_post(
-                f"/accounts/{approved_values['account_id']}/close",
-                headers={**headers_base, HEADER_IDEMPOTENCY_STEP: "close"},
-                json_body={
-                    "payout_account_id": approved_values["payout_account_id"],
-                    "reason": approved_values["reason"],
-                    "approved_values": approved_values,
-                },
-                core_client=core_client,
-                core_url=core_url,
+        try:
+            if fail_in_close_hook is not None:
+                fail_in_close_hook()
+            rcpt_model = await core_typed.close_account(
+                str(approved_values["account_id"]),
+                payout_account_id=str(approved_values["payout_account_id"]) or None,
+                reason=str(approved_values["reason"]),
+                identity_token=identity_tok,
+                approval_token=appr_tok,
+                idempotency_step="close",
+                request_id=request_id,
+                agent_name="close_account",
             )
-            if resp.status_code != 200:
-                close_failed = True
-                body = (
-                    resp.json()
-                    if resp.headers.get("content-type", "").startswith("application/json")
-                    else {}
-                )
-                failure_msg = str(
-                    body.get("message") or f"Account close failed ({resp.status_code})"
-                )
-            else:
-                ctx.state["close_done"] = True
-                ctx.state["close_receipt"] = resp.json()
+            ctx.state["close_done"] = True
+            ctx.state["close_receipt"] = rcpt_model.model_dump(mode="json")
+        except (ServiceClientError, RuntimeError) as exc:
+            close_failed = True
+            failure_msg = exc.message if isinstance(exc, ServiceClientError) else str(exc)
 
         if close_failed:
             comp_receipt: dict[str, Any] | None = None
             amount_dec = Decimal(str(approved_values["amount"]))
             if ctx.state.get("transfer_done") and amount_dec > Decimal("0.00"):
-                comp_resp = await _core_post(
-                    f"/accounts/{approved_values['payout_account_id']}/transfer",
-                    headers={**headers_base, HEADER_IDEMPOTENCY_STEP: "compensate_transfer"},
-                    json_body={
-                        "to_account_id": approved_values["account_id"],
-                        "amount": approved_values["amount"],
-                        "expected_action": "close_account",
-                        "approved_values": approved_values,
-                    },
-                    core_client=core_client,
-                    core_url=core_url,
-                )
-                if comp_resp.status_code == 200:
-                    comp_receipt = comp_resp.json()
+                try:
+                    comp_model = await core_typed.transfer_between_accounts(
+                        str(approved_values["payout_account_id"]),
+                        to_account_id=str(approved_values["account_id"]),
+                        amount=str(approved_values["amount"]),
+                        reason=str(approved_values["reason"]),
+                        identity_token=identity_tok,
+                        approval_token=appr_tok,
+                        idempotency_step="compensate_transfer",
+                        request_id=request_id,
+                        agent_name="close_account",
+                    )
+                    comp_receipt = comp_model.model_dump(mode="json")
+                except ServiceClientError:
+                    comp_receipt = None
             res = ServiceResult(
                 status="refused",
                 code="close_failed_compensated",
@@ -421,26 +354,23 @@ def build_close_account_workflow(
         debit_card_token = ctx.state.get("debit_card_token")
         if debit_card_token and not ctx.state.get("card_cancel_done"):
             meta = dict(ctx.state.get("meta") or {})
-            headers = {
-                HEADER_AGENT_KEY: str(load_agent_keys()["close_account"]["key"]),
-                HEADER_IDENTITY: str(meta.get("identity_token") or ""),
-                HEADER_APPROVAL: str(ctx.state["approval_token"]),
-                HEADER_IDEMPOTENCY_STEP: "cancel_card",
-                HEADER_REQUEST_ID: str(meta.get("request_id") or "req_close"),
-            }
-            resp = await _core_post(
-                f"/cards/{debit_card_token}/cancel",
-                headers=headers,
-                json_body={
-                    "expected_action": "close_account",
-                    "approved_values": approved_values,
-                },
-                core_client=core_client,
-                core_url=core_url,
-            )
-            if resp.status_code == 200:
+            try:
+                card_rcpt = await core_typed.cancel_card(
+                    str(debit_card_token),
+                    account_id=str(approved_values["account_id"]),
+                    payout_account_id=str(approved_values["payout_account_id"]) or None,
+                    amount=str(approved_values["amount"]),
+                    reason=str(approved_values["reason"]),
+                    identity_token=str(meta.get("identity_token") or ""),
+                    approval_token=str(ctx.state["approval_token"]),
+                    idempotency_step="cancel_card",
+                    request_id=str(meta.get("request_id") or "req_close"),
+                    agent_name="close_account",
+                )
                 ctx.state["card_cancel_done"] = True
-                ctx.state["card_cancel_receipt"] = resp.json()
+                ctx.state["card_cancel_receipt"] = card_rcpt.model_dump(mode="json")
+            except ServiceClientError:
+                pass
 
         close_receipt = dict(ctx.state.get("close_receipt") or {})
         transfer_receipt = ctx.state.get("transfer_receipt")

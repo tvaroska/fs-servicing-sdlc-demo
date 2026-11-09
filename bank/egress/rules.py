@@ -1,26 +1,28 @@
-"""Egress allowlist and per-skill data-scope enforcement (`config/egress.yaml`, Build Plan §3.7)."""
+"""Egress allowlist and per-skill data-scope enforcement (`config/egress.yaml`, Pass E1)."""
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from bank.common.keys import REPO_ROOT, load_egress_keys
+from bank.common.keys import REPO_ROOT, hash_key_material, load_egress_keys
 
 DEFAULT_EGRESS_CONFIG_PATH = REPO_ROOT / "config" / "egress.yaml"
 
 
 class EgressViolationError(PermissionError):
-    """Raised when an outbound request violates egress allowlists, scopes, or suspension rules."""
+    """Raised when an outbound request violates allowlists, scopes, ownership, or suspension."""
 
     def __init__(
         self,
         code: str,
         message: str,
         *,
+        status_code: int = 403,
         source_agent: str = "unknown",
         destination: str = "unknown",
         over_shared_fields: list[str] | None = None,
@@ -28,6 +30,7 @@ class EgressViolationError(PermissionError):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.status_code = status_code
         self.source_agent = source_agent
         self.destination = destination
         self.over_shared_fields = over_shared_fields or []
@@ -56,7 +59,7 @@ class EgressRuleEngine:
         self,
         egress_key: str | None,
         *,
-        revoked_keys: set[str] | None = None,
+        revoked_key_hashes: set[str],
     ) -> str:
         """Resolve an `x-fs-egress-key` header to its source agent name or raise."""
         if not egress_key or not egress_key.strip():
@@ -65,14 +68,14 @@ class EgressRuleEngine:
                 "Missing x-fs-egress-key header",
             )
         token = egress_key.strip()
-        if revoked_keys and token in revoked_keys:
+        if hash_key_material(token) in revoked_key_hashes:
             raise EgressViolationError(
                 "revoked_egress_key",
                 "Egress key has been revoked",
             )
         known = load_egress_keys(self._secrets_dir)
         for agent_name, expected in known.items():
-            if token == expected:
+            if secrets.compare_digest(token, expected):
                 return agent_name
         raise EgressViolationError(
             "invalid_egress_key",

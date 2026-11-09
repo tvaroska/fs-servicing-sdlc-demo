@@ -1,8 +1,9 @@
-"""FastAPI server for the Channel Service (`:8300`, Build Plan §3.6)."""
+"""FastAPI server for the Channel Service (`:8300`, Build Plan §3.6, `ADR-012`)."""
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -18,20 +19,74 @@ from bank.channel.conversations import (
     ConversationStore,
 )
 from bank.channel.orchestrator_client import OrchestratorClient
+from bank.common.clients import ControlPlaneClient, RecordsClient, ServiceClientError
 from bank.common.identity import IdentityClaims, IdentityTokenError, verify_identity_token
-from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY, new_request_id
-from bank.common.keys import load_service_keys
+from bank.common.ids import HEADER_IDENTITY, new_request_id
 from bank.common.store import SqlBackend
-from bank.control_plane.approvals import get_approval, record_consent
-from bank.control_plane.otp import verify_otp_for_approval
-from bank.control_plane.queue import open_handoff
-from bank.control_plane.store import ControlPlaneStore
 from bank.orchestrator.templates import format_otp_lockout, format_otp_retry
-from bank.records.store import RecordsStore
 
-DEFAULT_CONTROL_PLANE_URL = "http://localhost:8000"
-DEFAULT_RECORDS_URL = "http://localhost:8010"
+_CONTROL_PLANE_ROLE_ALLOWLIST: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "ops": (
+        ("GET", re.compile(r"^queue$")),
+        ("POST", re.compile(r"^queue/[^/]+/callback$")),
+        ("POST", re.compile(r"^queue/[^/]+/decision$")),
+    ),
+    "risk": (
+        ("GET", re.compile(r"^catalog$")),
+        ("POST", re.compile(r"^catalog/vendor-cards$")),
+        ("POST", re.compile(r"^catalog/[^/]+/review$")),
+        ("POST", re.compile(r"^catalog/[^/]+/second-approval$")),
+        ("POST", re.compile(r"^catalog/[^/]+/suspend$")),
+    ),
+    "coo": (
+        ("GET", re.compile(r"^catalog$")),
+        ("POST", re.compile(r"^catalog/vendor-cards$")),
+        ("POST", re.compile(r"^catalog/[^/]+/review$")),
+        ("POST", re.compile(r"^catalog/[^/]+/second-approval$")),
+        ("POST", re.compile(r"^catalog/[^/]+/suspend$")),
+    ),
+    "auditor": (),
+}
 
+_RECORDS_ROLE_ALLOWLIST: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "ops": (
+        ("GET", re.compile(r"^requests/[^/]+$")),
+    ),
+    "risk": (
+        ("GET", re.compile(r"^auditor-check$")),
+        ("GET", re.compile(r"^audit-export$")),
+        ("GET", re.compile(r"^verify$")),
+        ("GET", re.compile(r"^notices$")),
+        ("GET", re.compile(r"^requests/[^/]+$")),
+    ),
+    "coo": (
+        ("GET", re.compile(r"^auditor-check$")),
+        ("GET", re.compile(r"^audit-export$")),
+        ("GET", re.compile(r"^verify$")),
+        ("GET", re.compile(r"^notices$")),
+        ("GET", re.compile(r"^requests/[^/]+$")),
+    ),
+    "auditor": (
+        ("GET", re.compile(r"^auditor-check$")),
+        ("GET", re.compile(r"^audit-export$")),
+        ("GET", re.compile(r"^verify$")),
+        ("GET", re.compile(r"^notices$")),
+        ("GET", re.compile(r"^requests/[^/]+$")),
+    ),
+}
+
+
+def _is_proxy_route_allowed(
+    allowlist: dict[str, tuple[tuple[str, re.Pattern[str]], ...]],
+    *,
+    role: str,
+    method: str,
+    subpath: str,
+) -> bool:
+    clean_path = subpath.strip("/")
+    rules = allowlist.get(role, ())
+    upper_method = method.upper()
+    return any(m == upper_method and pat.match(clean_path) is not None for m, pat in rules)
 
 
 class MessagePostRequest(BaseModel):
@@ -71,14 +126,11 @@ def create_channel_app(
     orchestrator_client: OrchestratorClient | None = None,
     orchestrator_http_client: httpx.AsyncClient | None = None,
     orchestrator_url: str | None = None,
-    control_plane_store: ControlPlaneStore | None = None,
-    control_plane_client: httpx.AsyncClient | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
     control_plane_url: str | None = None,
-    records_store: RecordsStore | None = None,
-    records_client: httpx.AsyncClient | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
 ) -> FastAPI:
-
     """Create the Channel Service FastAPI application (`:8300`)."""
     if store is None:
         db_url = database_url or os.getenv("FS_CHANNEL_DB_URL")
@@ -91,11 +143,24 @@ def create_channel_app(
         http_client=orchestrator_http_client,
         orchestrator_url=orchestrator_url,
     )
+    cp_typed = ControlPlaneClient.coerce(
+        control_plane_client,
+        base_url=control_plane_url,
+        caller_service="channel",
+    )
+    rec_typed = RecordsClient.coerce(
+        records_client,
+        base_url=records_url,
+        caller_service="channel",
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await conv_store.initialize()
         yield
+        await orch_client.aclose()
+        await cp_typed.aclose()
+        await rec_typed.aclose()
         await conv_store.close()
 
     app = FastAPI(
@@ -107,19 +172,11 @@ def create_channel_app(
     app.state.orchestrator_client = orch_client
 
     async def _fetch_cp_approval(approval_id: str) -> dict[str, Any] | None:
-        if control_plane_store is not None:
-            return await get_approval(control_plane_store, approval_id)
-        if control_plane_client is not None:
-            resp = await control_plane_client.get(f"/approvals/{approval_id}")
-            return resp.json() if resp.status_code == 200 else None
-        base: str = (
-            control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
-        )
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.get(f"/approvals/{approval_id}")
-            return resp.json() if resp.status_code == 200 else None
+        try:
+            appr = await cp_typed.get_approval(approval_id, caller_service="channel")
+            return appr.model_dump(mode="json")
+        except ServiceClientError:
+            return None
 
     async def _resume_if_approval_ready(
         conv: dict[str, Any],
@@ -127,7 +184,7 @@ def create_channel_app(
         identity_token: str,
     ) -> dict[str, Any] | None:
         appr = await _fetch_cp_approval(approval_id)
-        if appr is None or appr.get("status") != "approved" or not appr.get("token"):
+        if appr is None or appr.get("status") != "approved":
             return None
 
         req_id = str(appr.get("request_id") or conv["latest_request_id"])
@@ -163,8 +220,7 @@ def create_channel_app(
     ) -> Any:
         try:
             claims, _ = _require_customer(identity_token)
-            row = await conv_store.create_conversation(claims.sub)
-            return row
+            return await conv_store.create_conversation(claims.sub)
         except IdentityTokenError as exc:
             return JSONResponse(status_code=401, content={"detail": str(exc)})
 
@@ -185,7 +241,6 @@ def create_channel_app(
                 content={"code": exc.code, "detail": exc.message},
             )
 
-        # Reuse the active request_id while a multi-step plan/follow-up is in progress
         has_active_plan = bool(conv.get("active_task_id"))
         request_id = str(conv["latest_request_id"]) if has_active_plan else new_request_id()
 
@@ -275,39 +330,17 @@ def create_channel_app(
             )
 
         try:
-            if control_plane_store is not None:
-                appr = await record_consent(
-                    control_plane_store,
-                    approval_id=req.approval_id,
-                    customer_id=claims.sub,
-                    decision=req.decision,
-                )
-            elif control_plane_client is not None:
-                resp = await control_plane_client.post(
-                    f"/approvals/{req.approval_id}/consent",
-                    headers={HEADER_IDENTITY: token_str},
-                    json={"decision": req.decision},
-                )
-                if resp.status_code != 200:
-                    return JSONResponse(status_code=resp.status_code, content=resp.json())
-                appr = resp.json()
-            else:
-                base: str = (
-                    control_plane_url
-                    or os.getenv("FS_CONTROL_PLANE_URL")
-                    or DEFAULT_CONTROL_PLANE_URL
-                )
-                async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                    resp = await client.post(
-                        f"/approvals/{req.approval_id}/consent",
-                        headers={HEADER_IDENTITY: token_str},
-                        json={"decision": req.decision},
-                    )
-                    if resp.status_code != 200:
-                        return JSONResponse(status_code=resp.status_code, content=resp.json())
-                    appr = resp.json()
-        except (KeyError, ValueError, PermissionError) as exc:
-            return JSONResponse(status_code=400, content={"detail": str(exc)})
+            appr_model = await cp_typed.record_consent(
+                req.approval_id,
+                identity_token=token_str,
+                decision=req.decision,
+            )
+            appr = appr_model.model_dump(mode="json", exclude_none=True)
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
+            )
 
         orch_res: dict[str, Any] | None = None
         if appr.get("status") == "approved":
@@ -337,39 +370,17 @@ def create_channel_app(
             )
 
         try:
-            if control_plane_store is not None:
-                otp_res = await verify_otp_for_approval(
-                    control_plane_store,
-                    approval_id=req.approval_id,
-                    customer_id=claims.sub,
-                    code=req.code,
-                )
-            elif control_plane_client is not None:
-                resp = await control_plane_client.post(
-                    f"/approvals/{req.approval_id}/otp/verify",
-                    headers={HEADER_IDENTITY: token_str},
-                    json={"code": req.code},
-                )
-                if resp.status_code != 200:
-                    return JSONResponse(status_code=resp.status_code, content=resp.json())
-                otp_res = resp.json()
-            else:
-                base = (
-                    control_plane_url
-                    or os.getenv("FS_CONTROL_PLANE_URL")
-                    or DEFAULT_CONTROL_PLANE_URL
-                )
-                async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                    resp = await client.post(
-                        f"/approvals/{req.approval_id}/otp/verify",
-                        headers={HEADER_IDENTITY: token_str},
-                        json={"code": req.code},
-                    )
-                    if resp.status_code != 200:
-                        return JSONResponse(status_code=resp.status_code, content=resp.json())
-                    otp_res = resp.json()
-        except (KeyError, ValueError, PermissionError) as exc:
-            return JSONResponse(status_code=400, content={"detail": str(exc)})
+            otp_model = await cp_typed.verify_otp(
+                req.approval_id,
+                code=req.code,
+                identity_token=token_str,
+            )
+            otp_res = otp_model.model_dump(mode="json", exclude_none=True)
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
+            )
 
         is_locked = bool(otp_res.get("locked") or otp_res.get("status") == "locked")
         rem = int(otp_res.get("remaining_attempts") or otp_res.get("tries_left") or 0)
@@ -380,18 +391,14 @@ def create_channel_app(
                     otp_res.get("approval") or await _fetch_cp_approval(req.approval_id) or {}
                 )
                 req_id = str(appr_locked.get("request_id") or conv.get("latest_request_id") or "")
-                try:
-                    orch_locked = await orch_client.send_message(
-                        conversation_id=conversation_id,
-                        identity_token=token_str,
-                        request_id=req_id,
-                        data={"event": "approval_locked", "approval_id": req.approval_id},
-                        task_id=conv.get("active_task_id"),
-                    )
-                    next_task_id = orch_locked.get("task_id") or conv.get("active_task_id")
-                except (httpx.HTTPError, RuntimeError, ValueError, KeyError):
-                    orch_locked = None
-                    next_task_id = conv.get("active_task_id")
+                orch_locked = await orch_client.send_message(
+                    conversation_id=conversation_id,
+                    identity_token=token_str,
+                    request_id=req_id,
+                    data={"event": "approval_locked", "approval_id": req.approval_id},
+                    task_id=conv.get("active_task_id"),
+                )
+                next_task_id = orch_locked.get("task_id") or conv.get("active_task_id")
                 await conv_store.touch_conversation(
                     conversation_id,
                     active_task_id=next_task_id,
@@ -454,39 +461,22 @@ def create_channel_app(
             )
 
         req_id = str(conv["latest_request_id"])
-        if control_plane_store is not None:
-            handoff = await open_handoff(
-                control_plane_store,
+        try:
+            handoff_model = await cp_typed.create_handoff(
                 request_id=req_id,
                 conversation_id=conversation_id,
                 customer_id=claims.sub,
                 tag="customer_requested",
                 summary=req.summary,
                 details=req.details,
+                caller_service="channel",
             )
-        else:
-            svc_key = load_service_keys()["channel"]
-            headers = {HEADER_SERVICE_KEY: svc_key}
-            body = {
-                "request_id": req_id,
-                "conversation_id": conversation_id,
-                "customer_id": claims.sub,
-                "tag": "customer_requested",
-                "summary": req.summary,
-                "details": req.details,
-            }
-            if control_plane_client is not None:
-                resp = await control_plane_client.post("/handoffs", json=body, headers=headers)
-                handoff = resp.json()
-            else:
-                base = (
-                    control_plane_url
-                    or os.getenv("FS_CONTROL_PLANE_URL")
-                    or DEFAULT_CONTROL_PLANE_URL
-                )
-                async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                    resp = await client.post("/handoffs", json=body, headers=headers)
-                    handoff = resp.json()
+            handoff = handoff_model.model_dump(mode="json")
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
+            )
 
         return {
             "conversation_id": conversation_id,
@@ -498,28 +488,18 @@ def create_channel_app(
         identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
     ) -> Any:
         try:
-            _require_customer(identity_token)
+            _, token_str = _require_customer(identity_token)
         except IdentityTokenError as exc:
             return JSONResponse(status_code=401, content={"detail": str(exc)})
 
-        if control_plane_store is not None:
-            entries = await control_plane_store.backend.select_rows(
-                "catalog",
-                where={"status": "approved"},
-                order_by="name",
+        try:
+            entries = await cp_typed.list_approved_catalog(identity_token=token_str)
+            return {"agents": [e.model_dump(mode="json") for e in entries]}
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
             )
-            return {"agents": entries}
-        if control_plane_client is not None:
-            resp = await control_plane_client.get("/catalog/approved")
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
-        base: str = (
-            control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
-        )
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.get("/catalog/approved")
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
 
     @app.get("/notices")
     async def get_customer_notices(
@@ -530,21 +510,14 @@ def create_channel_app(
         except IdentityTokenError as exc:
             return JSONResponse(status_code=401, content={"detail": str(exc)})
 
-        if records_store is not None:
-            notices = await records_store.list_notices(customer_id=claims.sub)
-            return {"notices": notices}
-        headers = {HEADER_IDENTITY: token_str}
-        if records_client is not None:
-            resp = await records_client.get(
-                "/notices", params={"customer": claims.sub}, headers=headers
+        try:
+            res = await rec_typed.list_notices(identity_token=token_str, customer_id=claims.sub)
+            return res.model_dump(mode="json")
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
             )
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
-        base: str = records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
-        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-            resp = await client.get(
-                "/notices", params={"customer": claims.sub}, headers=headers
-            )
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
 
     @app.api_route("/proxy/control-plane/{subpath:path}", methods=["GET", "POST"])
     async def proxy_control_plane(
@@ -560,35 +533,33 @@ def create_channel_app(
             return JSONResponse(status_code=401, content={"detail": str(exc)})
         if claims.role == "customer":
             return JSONResponse(status_code=403, content={"detail": "Staff role required"})
+        if not _is_proxy_route_allowed(
+            _CONTROL_PLANE_ROLE_ALLOWLIST,
+            role=claims.role,
+            method=request.method,
+            subpath=subpath,
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": f"Role {claims.role!r} is not permitted on /{subpath}"},
+            )
 
-        base: str = (
-            control_plane_url
-            or os.getenv("FS_CONTROL_PLANE_URL")
-            or DEFAULT_CONTROL_PLANE_URL
-        )
-        headers = {HEADER_IDENTITY: identity_token}
         body_bytes = await request.body()
-        if body_bytes:
-            headers["content-type"] = request.headers.get("content-type", "application/json")
-        target_client = control_plane_client
-        if target_client is not None:
-            resp = await target_client.request(
+        try:
+            resp = await cp_typed.proxy_request(
                 request.method,
-                f"/{subpath}",
+                subpath,
+                identity_token=identity_token,
                 params=dict(request.query_params),
                 content=body_bytes if body_bytes else None,
-                headers=headers,
+                content_type=request.headers.get("content-type", "application/json"),
             )
             return JSONResponse(status_code=resp.status_code, content=resp.json())
-        async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
-            resp = await client.request(
-                request.method,
-                f"/{subpath}",
-                params=dict(request.query_params),
-                content=body_bytes if body_bytes else None,
-                headers=headers,
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
             )
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
 
     @app.api_route("/proxy/records/{subpath:path}", methods=["GET", "POST"])
     async def proxy_records(
@@ -604,31 +575,33 @@ def create_channel_app(
             return JSONResponse(status_code=401, content={"detail": str(exc)})
         if claims.role == "customer":
             return JSONResponse(status_code=403, content={"detail": "Staff role required"})
+        if not _is_proxy_route_allowed(
+            _RECORDS_ROLE_ALLOWLIST,
+            role=claims.role,
+            method=request.method,
+            subpath=subpath,
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": f"Role {claims.role!r} is not permitted on /{subpath}"},
+            )
 
-        base: str = records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
-        headers = {HEADER_IDENTITY: identity_token}
         body_bytes = await request.body()
-        if body_bytes:
-            headers["content-type"] = request.headers.get("content-type", "application/json")
-        target_client = records_client
-        if target_client is not None:
-            resp = await target_client.request(
+        try:
+            resp = await rec_typed.proxy_request(
                 request.method,
-                f"/{subpath}",
+                subpath,
+                identity_token=identity_token,
                 params=dict(request.query_params),
                 content=body_bytes if body_bytes else None,
-                headers=headers,
+                content_type=request.headers.get("content-type", "application/json"),
             )
             return JSONResponse(status_code=resp.status_code, content=resp.json())
-        async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
-            resp = await client.request(
-                request.method,
-                f"/{subpath}",
-                params=dict(request.query_params),
-                content=body_bytes if body_bytes else None,
-                headers=headers,
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
             )
-            return JSONResponse(status_code=resp.status_code, content=resp.json())
 
     return app
 
@@ -641,4 +614,3 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", "8300"))
     uvicorn.run(create_channel_app(), host="0.0.0.0", port=port)
-

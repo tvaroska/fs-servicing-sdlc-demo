@@ -13,9 +13,13 @@ from typing import Any
 
 import httpx
 
-from bank.common.identity import issue_identity_token
-from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY
-from bank.common.keys import load_agent_keys, load_egress_keys
+from bank.common.clients import (
+    ControlPlaneClient,
+    CoreClient,
+    RecordsClient,
+    ServiceClientError,
+)
+from bank.common.keys import load_egress_keys, load_public_key_pem
 from bank.common.store import SqlBackend
 from bank.control_plane.store import CONTROL_PLANE_METADATA
 from bank.core.store import CORE_METADATA
@@ -33,7 +37,7 @@ async def _run_against_db_dir(db_dir: Path, anchor_path: Path | None) -> dict[st
         anchor_path=resolved_anchor if resolved_anchor.is_file() else None,
     )
     await rec_store.initialize()
-    export_data = await rec_store.export_all()
+    export_data = await rec_store.export_all(viewer_role="auditor")
     await rec_store.close()
 
     catalog_entries: list[dict[str, Any]] | None = None
@@ -54,11 +58,19 @@ async def _run_against_db_dir(db_dir: Path, anchor_path: Path | None) -> dict[st
         core_receipts = await core_backend.select_rows("receipts", order_by="at")
         await core_backend.close()
 
+    vendor_recon: dict[str, Any] | None = None
+    vendor_json = db_dir / "vendor_reconciliation.json"
+    if vendor_json.is_file():
+        vendor_recon = json.loads(vendor_json.read_text(encoding="utf-8"))
+
+    pub_pem = load_public_key_pem("records_signing")
     return evaluate_audit_bundle(
         export_data,
-        anchor_path=resolved_anchor if resolved_anchor.is_file() else None,
+        anchor_path=resolved_anchor,
+        public_key_pem=pub_pem,
         catalog_entries=catalog_entries,
         core_receipts=core_receipts,
+        vendor_reconciliation=vendor_recon,
     )
 
 
@@ -67,52 +79,90 @@ async def _run_against_http(
     control_plane_url: str | None,
     core_url: str | None,
     vendor_url: str | None,
+    *,
+    anchor_path: Path | None = None,
+    records_client: httpx.AsyncClient | None = None,
+    control_plane_client: httpx.AsyncClient | None = None,
+    core_client: httpx.AsyncClient | None = None,
+    vendor_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    auditor_tok = issue_identity_token("auditor", "auditor")
-    headers = {HEADER_IDENTITY: auditor_tok}
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        exp_resp = await client.get(f"{records_url.rstrip('/')}/audit-export", headers=headers)
-        exp_resp.raise_for_status()
-        export_data = exp_resp.json()
+    rec_typed = RecordsClient(
+        http_client=records_client,
+        base_url=records_url,
+        caller_service="auditor",
+    )
+    cp_typed = (
+        ControlPlaneClient(
+            http_client=control_plane_client,
+            base_url=control_plane_url,
+            caller_service="auditor",
+        )
+        if (control_plane_url or control_plane_client is not None)
+        else None
+    )
+    core_typed = (
+        CoreClient(
+            http_client=core_client,
+            base_url=core_url,
+            caller_agent="auditor",
+        )
+        if (core_url or core_client is not None)
+        else None
+    )
+
+    try:
+        export_model = await rec_typed.export_audit(caller_service="auditor")
+        export_data = export_model.model_dump(mode="json")
 
         catalog_entries: list[dict[str, Any]] | None = None
-        if control_plane_url:
+        if cp_typed is not None:
             try:
-                cp_resp = await client.get(f"{control_plane_url.rstrip('/')}/catalog")
-                if cp_resp.status_code == 200:
-                    catalog_entries = list(cp_resp.json().get("agents") or [])
-            except httpx.HTTPError:
-                pass
+                cat_list = await cp_typed.list_catalog(caller_service="auditor")
+                catalog_entries = [c.model_dump(mode="json") for c in cat_list]
+            except ServiceClientError:
+                catalog_entries = None
 
         core_receipts: list[dict[str, Any]] | None = None
-        if core_url:
+        if core_typed is not None:
             try:
-                agent_keys = load_agent_keys()
-                rec_key = (agent_keys.get("auditor") or agent_keys["orchestrator"])["key"]
-                core_resp = await client.get(
-                    f"{core_url.rstrip('/')}/reconciliation/receipts",
-                    headers={HEADER_AGENT_KEY: str(rec_key)},
+                core_receipts = await core_typed.get_reconciliation_receipts(
+                    agent_name="auditor"
                 )
-                if core_resp.status_code == 200:
-                    core_receipts = list(core_resp.json().get("receipts") or [])
-            except (httpx.HTTPError, KeyError, FileNotFoundError):
-                pass
+            except ServiceClientError:
+                core_receipts = None
 
         vendor_recon: dict[str, Any] | None = None
-        if vendor_url:
+        if vendor_url or vendor_client is not None:
+            cred = load_egress_keys().get("card_vendor_credential", "")
+            hdrs = {"Authorization": f"Bearer {cred}"}
+            own_vclient = vendor_client is None
+            vhttp = vendor_client or httpx.AsyncClient(timeout=10.0)
             try:
-                cred = load_egress_keys().get("card_vendor_credential", "")
-                v_resp = await client.get(
-                    f"{vendor_url.rstrip('/')}/reconciliation",
-                    headers={"Authorization": f"Bearer {cred}"},
+                target_vurl = (
+                    "/reconciliation"
+                    if vendor_client is not None
+                    else f"{(vendor_url or '').rstrip('/')}/reconciliation"
                 )
+                v_resp = await vhttp.get(target_vurl, headers=hdrs)
                 if v_resp.status_code == 200:
                     vendor_recon = v_resp.json()
-            except (httpx.HTTPError, FileNotFoundError):
-                pass
+            except httpx.HTTPError:
+                vendor_recon = None
+            finally:
+                if own_vclient:
+                    await vhttp.aclose()
+    finally:
+        await rec_typed.aclose()
+        if cp_typed is not None:
+            await cp_typed.aclose()
+        if core_typed is not None:
+            await core_typed.aclose()
 
+    pub_pem = load_public_key_pem("records_signing")
     return evaluate_audit_bundle(
         export_data,
+        anchor_path=anchor_path,
+        public_key_pem=pub_pem,
         catalog_entries=catalog_entries,
         core_receipts=core_receipts,
         vendor_reconciliation=vendor_recon,
@@ -171,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         "--anchor-path",
         type=Path,
         default=None,
-        help="Optional explicit path to anchors.log when running with --db-dir.",
+        help="Optional explicit path to anchors.log.",
     )
     parser.add_argument(
         "--records-url",
@@ -216,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.control_plane_url,
                 args.core_url,
                 args.vendor_url,
+                anchor_path=args.anchor_path,
             )
         )
 
