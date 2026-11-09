@@ -34,7 +34,7 @@ from bank.common.ids import (
     HEADER_SERVICE_KEY,
 )
 from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
-from scripts.auditor_check import main as auditor_check_main
+from scripts.auditor_check import main_async as auditor_check_async
 from scripts.register_agents import DEMO_STAFF_PASSWORD, register_all_via_http
 
 
@@ -377,7 +377,7 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
         )
         anc_resp.raise_for_status()
 
-    rc = auditor_check_main(
+    rc = await auditor_check_async(
         [
             "--records-url",
             urls["records"],

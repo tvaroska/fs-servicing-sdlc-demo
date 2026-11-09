@@ -187,3 +187,49 @@ def test_e2_p3_6_docker_compose_live_yaml_and_single_fs_model_upstream_var() -> 
         assert "FS_UPSTREAM_MODEL" not in txt, (
             f"{rel} must use FS_MODEL_UPSTREAM, not FS_UPSTREAM_MODEL"
         )
+
+
+@pytest.mark.asyncio
+async def test_e2_p3_7_compose_e2e_auditor_check_runs_inside_active_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cloud Build Run 3 regression: `compose_e2e_check` awaits `auditor_check.main_async`."""
+    from scripts import auditor_check, compose_e2e_check
+
+    async def _fake_run_against_http(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        del args, kwargs
+        return {
+            "passed": True,
+            "compliance_rate": 1.0,
+            "summary": {
+                "requests_checked": 2,
+                "events_verified": 8,
+                "model_calls_reconciled": 1,
+                "outside_calls_reconciled": 2,
+                "agent_calls_reconciled": 2,
+            },
+            "violations": [],
+            "anchor_verified": True,
+        }
+
+    monkeypatch.setattr(auditor_check, "_run_against_http", _fake_run_against_http)
+
+    e2e_src = (REPO_ROOT / "scripts" / "compose_e2e_check.py").read_text(encoding="utf-8")
+    assert "await auditor_check_async(" in e2e_src
+
+    assert hasattr(compose_e2e_check, "auditor_check_async")
+    rc = await compose_e2e_check.auditor_check_async(
+        [
+            "--records-url",
+            "http://records:8010",
+            "--control-plane-url",
+            "http://control-plane:8000",
+            "--core-url",
+            "http://core:8020",
+            "--egress-url",
+            "http://egress:8030",
+            "--vendor-url",
+            "http://card-vendor:8401",
+        ]
+    )
+    assert rc == 0

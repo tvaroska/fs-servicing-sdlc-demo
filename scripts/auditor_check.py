@@ -232,7 +232,7 @@ def _format_text_summary(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Verify Springfield Savings audit invariants.")
     parser.add_argument(
         "--db-dir",
@@ -283,20 +283,22 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Write standalone HTML compliance scorecard to this file.",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+async def main_async(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
 
     if args.db_dir is not None:
-        report = asyncio.run(_run_against_db_dir(args.db_dir, args.anchor_path))
+        report = await _run_against_db_dir(args.db_dir, args.anchor_path)
     else:
-        report = asyncio.run(
-            _run_against_http(
-                args.records_url,
-                args.control_plane_url,
-                args.core_url,
-                args.vendor_url,
-                egress_url=args.egress_url,
-                anchor_path=args.anchor_path,
-            )
+        report = await _run_against_http(
+            args.records_url,
+            args.control_plane_url,
+            args.core_url,
+            args.vendor_url,
+            egress_url=args.egress_url,
+            anchor_path=args.anchor_path,
         )
 
     if args.html is not None:
@@ -309,6 +311,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(_format_text_summary(report) + "\n")
 
     return 0 if report.get("passed") else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(main_async(argv))
 
 
 if __name__ == "__main__":
