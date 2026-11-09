@@ -400,3 +400,11 @@ def create_core_app(
 
 
 app = create_core_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8020"))
+    uvicorn.run(create_core_app(), host="0.0.0.0", port=port)
+

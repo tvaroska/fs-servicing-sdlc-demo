@@ -106,4 +106,6 @@ def __getattr__(name: str) -> Any:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(create_mail_hold_app(), host="0.0.0.0", port=PORT)
+    port = int(os.getenv("PORT", str(PORT)))
+    uvicorn.run(create_mail_hold_app(), host="0.0.0.0", port=port)
+

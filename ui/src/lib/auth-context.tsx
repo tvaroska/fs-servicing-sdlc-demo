@@ -7,51 +7,72 @@ import {
   useEffect,
   type ReactNode,
 } from "react";
-import type { Customer } from "./types";
+import { getSession, logoutSession } from "./api";
+import type { Customer, SessionInfo, StaffMember } from "./types";
 
 interface AuthContextValue {
+  session: SessionInfo | null;
   customer: Customer | null;
+  staff: StaffMember | null;
+  setSession: (s: SessionInfo | null) => void;
   setCustomer: (c: Customer | null) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const STORAGE_KEY = "fs_customer";
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [customer, setCustomerState] = useState<Customer | null>(null);
+  const [session, setSessionState] = useState<SessionInfo | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
-      try {
-        setCustomerState(JSON.parse(stored));
-      } catch {
-        localStorage.removeItem(STORAGE_KEY);
-      }
-    }
-    setLoaded(true);
+    getSession()
+      .then((s) => setSessionState(s))
+      .catch(() => setSessionState(null))
+      .finally(() => setLoaded(true));
   }, []);
 
-  function setCustomer(c: Customer | null) {
-    setCustomerState(c);
-    if (c) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(c));
-    } else {
-      localStorage.removeItem(STORAGE_KEY);
-    }
+  function setSession(s: SessionInfo | null) {
+    setSessionState(s);
   }
 
-  function logout() {
-    setCustomer(null);
+  function setCustomer(c: Customer | null) {
+    if (!c) {
+      setSessionState(null);
+      return;
+    }
+    setSessionState({
+      sub: c.customer_id,
+      role: "customer",
+      kind: "customer",
+      username: c.username,
+      fullName: c.full_name,
+      email: c.email,
+      customer: c,
+    });
+  }
+
+  async function logout() {
+    await logoutSession();
+    setSessionState(null);
   }
 
   if (!loaded) return null;
 
+  const customer = session?.customer ?? null;
+  const staff = session?.staff ?? null;
+
   return (
-    <AuthContext.Provider value={{ customer, setCustomer, logout }}>
+    <AuthContext.Provider
+      value={{
+        session,
+        customer,
+        staff,
+        setSession,
+        setCustomer,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

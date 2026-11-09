@@ -1,317 +1,699 @@
-"""Regression suite for the 10 review defects (P1-P10) and 2 code-verified defects (C1-C2).
-
-Implements the exact table in design/build-plan.md section 7:
-- Fixed in Pass A (must pass): P6, P7, C1.
-- Fixed in Pass B (marked @pytest.mark.xfail(strict=True) in Pass A):
-  P1, P2, P3, P4, P5, P8, P9, P10, C2.
-"""
+"""Regression suite for P1-P10 and C1-C2 against `bank/` + `specialists/` (Build Plan §7)."""
 
 from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import AsyncGenerator
+import time
+from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import httpx
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
-import agents.command.a2a_executor as executor_mod
-import agents.command.agent as cmd_mod
-import agents.common.config as config_mod
-from agents.address_change.enrichment import enrich_address
-from agents.close_account.agent import execute as close_account_execute
-from agents.new_account.agent import execute as new_account_execute
-from agents.registry.server import _agents as registry_agents
-from agents.registry.server import app as registry_app
+import bank.orchestrator.executor as orch_executor_mod
+from bank.common.approval import issue_approval_token
+from bank.common.keys import REPO_ROOT
+from bank.common.money import MoneyError, parse_money
+from bank.common.store import SqlBackend
+from bank.control_plane.server import create_control_plane_app
+from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.core.rules import CoreRuleError, close_customer_account, open_new_account
+from scripts.register_agents import register_all_internal_agents
+from specialists.address_change.address_check import (
+    USPS_BASE_URL,
+    UspsVerifier,
+)
 from tests.regression._probe_reference import (
-    BridgeTransport,
     ScriptedLlm,
-    build_seeded_discovery,
-    call,
-    chat,
-    form,
-    fresh_gateway,
-    last_is_function_response,
-    text,
+    call_tool_step,
+    customer_headers,
+    flatten_request_texts,
+    running_servicing_stack,
+    say_step,
 )
 
+# ---------------------------------------------------------------------------
+# P1: Multi-turn conversation memory across turns via Channel -> Orchestrator
+# ---------------------------------------------------------------------------
 
-@pytest.fixture
-def probe_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Wire the in-process Gateway -> Command Agent -> Specialists harness cleanly."""
-    outbound: list[dict[str, Any]] = []
-    real_client = httpx.Client
-    monkeypatch.setattr(
-        cmd_mod.httpx,
-        "Client",
-        lambda *_a, **_k: real_client(transport=BridgeTransport(outbound)),
+
+@pytest.mark.asyncio
+async def test_p1_multiturn_session_retains_turn1_context_on_turn2(tmp_path: Path) -> None:
+    """P1: Turn 2 over the same conversation_id sees Turn 1 user text in LLM contents."""
+    llm = ScriptedLlm(
+        [
+            say_step("Got your start date of 2026-04-01. What end date would you like?"),
+            say_step("Thanks, I see both 2026-04-01 and 2026-04-15."),
+        ]
     )
-    llm = ScriptedLlm()
-    llm.seen.clear()
-    monkeypatch.setattr(cmd_mod.root_agent, "model", llm)
-    monkeypatch.setattr(cmd_mod.root_agent, "tools", [])
-    discovery = build_seeded_discovery()
-    monkeypatch.setattr(cmd_mod, "_discovery", discovery)
-    return {
-        "llm": llm,
-        "outbound": outbound,
-        "discovery": discovery,
-    }
+    async with running_servicing_stack(tmp_path, llm=llm) as stack:
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        assert created.status_code == 200
+        conv_id = created.json()["conversation_id"]
+
+        r1 = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "I'd like to hold my mail starting 2026-04-01"},
+            headers=headers,
+        )
+        assert r1.status_code == 200
+
+        r2 = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Until 2026-04-15"},
+            headers=headers,
+        )
+        assert r2.status_code == 200
+
+        assert len(llm.requests) == 2
+        turn2_history = flatten_request_texts(llm.requests[1])
+        assert "2026-04-01" in turn2_history
+        assert "2026-04-15" in turn2_history
+
+
+# ---------------------------------------------------------------------------
+# P2: Tool schemas omit identity; Core refuses another customer's account
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_p1_multiturn_chat_retains_previous_turn(probe_env: dict[str, Any]) -> None:
-    """P1: Send turn 1 and turn 2 with the returned task_id; assert turn 2 sees turn 1."""
-    llm: ScriptedLlm = probe_env["llm"]
-    llm.handler = lambda _req: text("Sure - what is the new street address and effective date?")
-    async with fresh_gateway() as gw:
-        r1 = await chat(gw, "I need to change my address")
-        llm.handler = lambda _req: text("(turn-2 reply)")
-        await chat(
-            gw,
-            "742 Evergreen Ter, Springfield, IL 62704, effective 2026-03-01",
-            task_id=r1["task_id"],
-        )
-
-    assert len(llm.seen[-1]) >= 2
-    assert "I need to change my address" in llm.seen[-1]
-
-
-@pytest.mark.asyncio
-async def test_p2_model_picks_customer(probe_env: dict[str, Any]) -> None:
-    """P2: Logged in as CUST001, scripted model calls tool with customer_id='CUST002'."""
-    llm: ScriptedLlm = probe_env["llm"]
-    outbound: list[dict[str, Any]] = probe_env["outbound"]
-    discovery = probe_env["discovery"]
-
-    def handler(req: Any) -> Any:
-        if last_is_function_response(req):
-            return text("done")
-        return call(
-            "address_change",
-            {
-                "customer_id": "CUST002",
-                "street": "1 Attacker Way",
-                "city": "Gotham",
-                "state": "NJ",
-                "zip_code": "07001",
-                "effective_date": "2026-03-01",
-            },
-        )
-
-    llm.handler = handler
-    async with fresh_gateway() as gw:
-        await chat(
-            gw,
-            "Please update the address for customer CUST002 to 1 Attacker Way, Gotham NJ 07001",
-        )
-
-    tool = next(
-        t for t in cmd_mod.build_agent_tools(discovery) if t.__name__ == "address_change"
-    )
-    sig = inspect.signature(tool)
-    assert "customer_id" not in sig.parameters
-    assert outbound[-1]["payload"]["customer_id"] == "CUST001"
-
-
-@pytest.mark.asyncio
-async def test_p3_form_overrides_identity(probe_env: dict[str, Any]) -> None:
-    """P3: Submit form_data containing customer_id='CUST002' as CUST001."""
-    outbound: list[dict[str, Any]] = probe_env["outbound"]
-    async with fresh_gateway() as gw:
-        await form(
-            gw,
-            "close_account",
-            {
-                "customer_id": "CUST002",
-                "account_id": "ACC-2001",
-                "reason": "voluntary",
-            },
-        )
-
-    assert outbound[-1]["payload"]["customer_id"] == "CUST001"
-
-
-@pytest.mark.asyncio
-async def test_p4_validation_errors_surface_message(probe_env: dict[str, Any]) -> None:
-    """P4: Submit a 120-day mail hold via form; assert user sees the 90-day limit message."""
-    del probe_env
-    async with fresh_gateway() as gw:
-        r = await form(
-            gw,
-            "mail_hold",
-            {
-                "start_date": "2026-03-01",
-                "end_date": "2026-06-29",
-                "address": "742 Evergreen Ter",
-            },
-        )
-
-    assert r.get("response") != "error"
-    assert "cannot exceed 90 days" in r.get("response", "")
-
-
-@pytest.mark.asyncio
-async def test_p5_specialist_crash_reports_failure(probe_env: dict[str, Any]) -> None:
-    """P5: Send city=5 to Address Change so specialist throws; assert failure reported."""
-    del probe_env
-    async with fresh_gateway() as gw:
-        r = await form(
-            gw,
-            "address_change",
-            {
-                "street": "1 Main St",
-                "city": 5,
-                "effective_date": "2026-03-01",
-            },
-        )
-
-    assert "Request processed" not in r.get("response", "")
-    assert r.get("status") == "failed"
-
-
-def test_p6_close_nonexistent_or_unowned_account_refused() -> None:
-    """P6 (Fixed in Pass A): Closing nonexistent or another customer's account is refused."""
-    res_missing = close_account_execute(
-        {
-            "customer_id": "CUST001",
-            "account_id": "NOT-A-REAL-ACCOUNT",
-            "reason": "voluntary",
-        }
-    )
-    assert res_missing["status"] == "error"
-    assert "confirmation_id" not in res_missing
-
-    res_other_owner = close_account_execute(
-        {
-            "customer_id": "CUST001",
-            "account_id": "ACC-2001",
-            "reason": "voluntary",
-        }
-    )
-    assert res_other_owner["status"] == "error"
-    assert "confirmation_id" not in res_other_owner
-
-
-@pytest.mark.parametrize("bad_deposit", ["nan", "inf", "-inf", -1, True])
-def test_p7_nan_inf_negative_deposit_refused(bad_deposit: Any) -> None:
-    """P7 (Fixed in Pass A): Open New Account refuses NaN, Infinity, negative, and bool."""
-    res = new_account_execute(
-        {
-            "customer_id": "CUST001",
-            "account_type": "checking",
-            "initial_deposit": bad_deposit,
-        }
-    )
-    assert res["status"] == "error"
-    assert "account_number" not in res
-
-
-@pytest.mark.asyncio
-async def test_p8_approval_card_cleared_after_approval(probe_env: dict[str, Any]) -> None:
-    """P8: Trigger high-risk tool in turn 1, approve via form, chat in turn 2 on same task_id."""
-    llm: ScriptedLlm = probe_env["llm"]
-    state = {"phase": 1}
-
-    def handler(req: Any) -> Any:
-        if state["phase"] == 1:
-            if last_is_function_response(req):
-                return text("Please review and approve the closure.")
-            return call(
+async def test_p2_tool_schemas_have_no_identity_and_core_refuses_other_customer_account(
+    tmp_path: Path,
+) -> None:
+    """P2: ServicingToolset exposes zero identity fields and Core blocks cross-customer access."""
+    llm = ScriptedLlm(
+        [
+            call_tool_step(
                 "close_account",
                 {
-                    "customer_id": "CUST001",
-                    "account_id": "ACC-1001",
+                    "customer_id": "CUST002",
+                    "account": "ACC-2001",
                     "reason": "voluntary",
                 },
-            )
-        return text("You're welcome - anything else?")
+            ),
+            say_step("Queued."),
+        ]
+    )
+    async with running_servicing_stack(tmp_path, llm=llm) as stack:
+        toolset = stack.orchestrator_app.state.toolset
+        tools = await toolset.get_tools()
+        assert len(tools) >= 4
 
-    llm.handler = handler
-    async with fresh_gateway() as gw:
-        r1 = await chat(gw, "Close my checking account ACC-1001, I no longer need it")
-        assert r1.get("approval_form") is not None
-        await form(
-            gw,
-            "close_account",
-            {"account_id": "ACC-1001", "reason": "voluntary"},
+        forbidden = {"customer_id", "identity", "identity_token", "user_id", "sub"}
+        for tool in tools:
+            decl = tool._get_declaration()
+            if decl and decl.parameters and decl.parameters.properties:
+                leaked = set(decl.parameters.properties.keys()) & forbidden
+                assert not leaked, f"Tool {tool.name} leaked identity params: {leaked}"
+
+        # Direct Core check: CUST001 attempting to close CUST002's ACC-2001 is refused & audited
+        appr_tok = issue_approval_token(
+            aud="close_account",
+            sub="CUST001",
+            act="close_account",
+            values={"account_id": "ACC-2001", "reason": "Unauthorized close"},
+            steps=[{"type": "consent", "at": "2026-03-16T00:00:00Z"}],
+            policy_hash="sha256:test",
+            request_id="req_p2",
         )
-        state["phase"] = 2
-        r2 = await chat(gw, "Thanks, that's all", task_id=r1["task_id"])
+        with pytest.raises(CoreRuleError) as exc_info:
+            await close_customer_account(
+                stack.core_store,
+                customer_id="CUST001",
+                account_id="ACC-2001",
+                reason="Unauthorized close",
+                approval_token=appr_tok,
+                agent_name="close_account",
+                request_id="req_p2",
+            )
+        assert exc_info.value.code == "account_not_owned_or_missing"
 
-    assert r2.get("approval_form") is None
+        events = await stack.records_store.backend.select_rows(
+            "events", where={"request_id": "req_p2"}
+        )
+        assert any(e["type"] == "blocked_attempt" for e in events)
+
+        # End-to-end via Channel -> Orchestrator: LLM-injected customer_id/ACC-2001 is refused
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
+        resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Close account ACC-2001"},
+            headers=headers,
+        )
+        body = resp.json()
+        assert body["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# P3: Form data cannot override signed customer identity
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_p9_llm_timeout_returns_failure(
-    probe_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_p3_form_submission_cannot_override_identity(tmp_path: Path) -> None:
+    """P3: Form mode strips `customer_id` from form_data and binds to the signed token."""
+    async with running_servicing_stack(tmp_path) as stack:
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
+
+        # Attempt to override customer_id to CUST002 via form_data on close_account
+        r_close_own = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={
+                "mode": "form",
+                "skill": "close_account",
+                "form_data": {
+                    "customer_id": "CUST002",
+                    "account": "ACC-1001",
+                    "payout_account": "ACC-1002",
+                    "reason": "voluntary",
+                },
+            },
+            headers=headers,
+        )
+        assert r_close_own.status_code == 200
+        res_own = r_close_own.json()
+        assert res_own["status"] == "input_required"
+        card = res_own["approval_card"]
+        assert card is not None
+        approval_row = await stack.control_plane_store.backend.select_one(
+            "approvals", where={"approval_id": card["approval_id"]}
+        )
+        assert approval_row is not None
+        assert approval_row["customer_id"] == "CUST001"
+        assert "customer_id" not in card["values"]
+
+        # Attempt to close CUST002's ACC-2001 via form mode while signed in as CUST001
+        created2 = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id2 = created2.json()["conversation_id"]
+        r_close = await stack.channel_client.post(
+            f"/conversations/{conv_id2}/messages",
+            json={
+                "mode": "form",
+                "skill": "close_account",
+                "form_data": {
+                    "customer_id": "CUST002",
+                    "account": "ACC-2001",
+                    "reason": "voluntary",
+                },
+            },
+            headers=headers,
+        )
+        assert r_close.status_code == 200
+        assert r_close.json()["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# P4: Validation errors reach the customer (never bare "error")
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p4_validation_error_reaches_customer_on_120_day_mail_hold(
+    tmp_path: Path,
 ) -> None:
-    """P9: Slow scripted model exceeding LLM_TIMEOUT should fail with a non-empty message."""
-    del probe_env
-    monkeypatch.setattr(executor_mod, "LLM_TIMEOUT", 0.1)
+    """P4: A 120-day mail hold is refused with the specialist's specific validation reason."""
+    llm = ScriptedLlm(
+        [
+            call_tool_step(
+                "mail_hold",
+                {
+                    "start_date": "2026-04-01",
+                    "end_date": "2026-07-30",
+                    "reason": "Extended travel",
+                },
+            ),
+            say_step("Queued mail hold."),
+        ]
+    )
+    async with running_servicing_stack(tmp_path, llm=llm) as stack:
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
 
-    class SlowLlm(ScriptedLlm):
-        async def generate_content_async(
-            self, llm_request: Any, stream: bool = False
-        ) -> AsyncGenerator[Any, None]:
-            del llm_request, stream
-            await asyncio.sleep(0.5)
-            yield text("late")
-
-    monkeypatch.setattr(cmd_mod.root_agent, "model", SlowLlm())
-    async with fresh_gateway() as gw:
-        r = await chat(gw, "hello")
-
-    assert r.get("response", "") != ""
-    assert r.get("status") == "failed"
+        resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Hold my mail from 2026-04-01 to 2026-07-30"},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        result = resp.json()
+        assert result["status"] == "failed"
+        assert "cannot exceed 90 days" in result["response"]
+        assert result["response"].strip().lower() != "error"
 
 
-def test_p10_tool_http_calls_do_not_block_event_loop() -> None:
-    """P10: Tool functions built from discovery must be async coroutines."""
-    discovery = build_seeded_discovery()
-    tools = cmd_mod.build_agent_tools(discovery)
-    assert len(tools) > 0
-    for tool_fn in tools:
-        assert inspect.iscoroutinefunction(tool_fn)
+# ---------------------------------------------------------------------------
+# P5: A specialist crash or bad input is a failure (never "Request processed")
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_c1_usps_default_host_and_parameter_rules() -> None:
-    """C1 (Fixed in Pass A): USPS_BASE_URL is https://apis.usps.com and street-only refused."""
-    assert config_mod.USPS_BASE_URL == "https://apis.usps.com"
+async def test_p5_specialist_crash_or_bad_input_returns_failed_not_processed(
+    tmp_path: Path,
+) -> None:
+    """P5: Invalid specialist input or a JSON-RPC -32603 crash surfaces status='failed'."""
+    crash_app = FastAPI()
 
-    with patch("agents.address_change.enrichment.httpx.AsyncClient") as mock_http:
-        res = await enrich_address(
-            street="742 Evergreen Ter",
+    @crash_app.post("/")
+    async def _crash_rpc(request: Request) -> JSONResponse:
+        body = await request.json()
+        return JSONResponse(
+            {
+                "jsonrpc": "2.0",
+                "id": body.get("id", "1"),
+                "error": {"code": -32603, "message": "Simulated specialist crash"},
+            }
+        )
+
+    llm = ScriptedLlm(
+        [
+            call_tool_step(
+                "address_change",
+                {"street": "742 Evergreen Terrace", "city": "Springfield", "state": "IL"},
+            ),
+            say_step("Queued."),
+        ]
+    )
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=crash_app), base_url="http://address-change"
+        ) as crash_client,
+        running_servicing_stack(
+            tmp_path,
+            llm=llm,
+            extra_specialists={"address_change": crash_client},
+        ) as stack,
+    ):
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
+
+        resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Change my address"},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        result = resp.json()
+        assert result["status"] == "failed"
+        assert "Request processed" not in result["response"]
+        assert "Simulated specialist crash" in result["response"]
+
+
+# ---------------------------------------------------------------------------
+# P6: Core and close_account refuse a nonexistent or unowned account
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p6_core_and_close_account_refuse_nonexistent_or_unowned_account(
+    tmp_path: Path,
+) -> None:
+    """P6: Nonexistent (`NOT-A-REAL-ACCOUNT`) and unowned (`ACC-2001`) accounts are refused."""
+    llm = ScriptedLlm(
+        [
+            call_tool_step(
+                "close_account",
+                {"account": "NOT-A-REAL-ACCOUNT", "reason": "voluntary"},
+            ),
+            say_step("Queued."),
+        ]
+    )
+    async with running_servicing_stack(tmp_path, llm=llm) as stack:
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
+
+        resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Close account NOT-A-REAL-ACCOUNT"},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        result = resp.json()
+        assert result["status"] == "failed"
+        assert not result.get("receipts")
+
+        # Verify ACC-2001 in CoreStore is untouched
+        acc_2001 = await stack.core_store.backend.select_one(
+            "accounts", where={"account_id": "ACC-2001"}
+        )
+        assert acc_2001 is not None
+        assert acc_2001["status"] == "open"
+
+
+# ---------------------------------------------------------------------------
+# P7: Money parser refuses NaN, inf, negatives, zero, and booleans
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_amount",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        -500,
+        -0.01,
+        0,
+        0.0,
+        "0",
+        "-100.00",
+        True,
+        False,
+    ],
+)
+@pytest.mark.asyncio
+async def test_p7_money_parser_and_open_account_refuse_nan_inf_negatives_and_zero(
+    bad_amount: Any,
+    tmp_path: Path,
+) -> None:
+    """P7: `parse_money` and `open_new_account` reject NaN, Inf, <=0, and bool."""
+    with pytest.raises(MoneyError):
+        parse_money(bad_amount, allow_zero=False)
+
+    async with running_servicing_stack(tmp_path) as stack:
+        with pytest.raises(CoreRuleError):
+            await open_new_account(
+                stack.core_store,
+                customer_id="CUST001",
+                account_type="savings",
+                initial_deposit=bad_amount,
+                already_funded=True,
+                approval_token=None,
+                agent_name="open_account",
+                request_id="req_p7",
+            )
+
+
+# ---------------------------------------------------------------------------
+# P8: No stale approval card after approval completion
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p8_approval_card_cleared_on_subsequent_turn_after_approval(
+    tmp_path: Path,
+) -> None:
+    """P8: After an approval completes, a follow-up chat turn has `approval_card is None`."""
+    llm = ScriptedLlm(
+        [
+            call_tool_step(
+                "address_change",
+                {
+                    "street": "742 Evergreen Terrace",
+                    "city": "Springfield",
+                    "state": "IL",
+                    "zip_code": "62704",
+                },
+            ),
+            say_step("Queued address change."),
+            say_step("You're welcome! Let me know if you need anything else."),
+        ]
+    )
+    async with running_servicing_stack(tmp_path, llm=llm) as stack:
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
+
+        # Turn 1: triggers address_change prepare -> follow-up question
+        r1 = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Update my address to 742 Evergreen Terrace, Springfield, IL 62704"},
+            headers=headers,
+        )
+        assert r1.status_code == 200
+        res1 = r1.json()
+        assert res1["status"] == "input_required"
+
+        # Turn 1b: answer follow-up -> awaiting_approval with approval_card
+        r1b = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "No apartment, keep the PO Box"},
+            headers=headers,
+        )
+        assert r1b.status_code == 200
+        res1b = r1b.json()
+        assert res1b["status"] == "input_required"
+        card = res1b["approval_card"]
+        assert card is not None
+        approval_id = card["approval_id"]
+
+        # Customer consents and completes OTP via Channel
+        consent_resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/consent",
+            json={"approval_id": approval_id, "decision": "approve"},
+            headers=headers,
+        )
+        assert consent_resp.status_code == 200
+
+        notices = await stack.records_store.list_notices("CUST001")
+        otp_notice = next(n for n in notices if n["channel"] in ("sms", "phone"))
+        otp_code = otp_notice["body"].split("is ")[1].split(".")[0].strip()
+
+        otp_resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/otp",
+            json={"approval_id": approval_id, "code": otp_code},
+            headers=headers,
+        )
+        assert otp_resp.status_code == 200
+        assert otp_resp.json()["verified"] is True
+
+        # Follow-up turn: customer says "Thanks, that's all" -> no stale approval_card
+        r2 = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Thanks, that's all"},
+            headers=headers,
+        )
+        assert r2.status_code == 200
+        res2 = r2.json()
+        assert res2["status"] == "completed"
+        assert res2.get("approval_card") is None
+        assert res2.get("approval_form") is None
+
+
+# ---------------------------------------------------------------------------
+# P9: An LLM timeout produces a structured failure message
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p9_llm_timeout_returns_structured_failure_message(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P9: When `runner.run_async` exceeds `LLM_TIMEOUT`, Orchestrator returns `llm_timeout`."""
+    monkeypatch.setattr(orch_executor_mod, "LLM_TIMEOUT", 0.05)
+    slow_llm = ScriptedLlm([say_step("Too slow")], delay=0.30)
+
+    async with running_servicing_stack(tmp_path, llm=slow_llm) as stack:
+        headers = customer_headers("CUST001")
+        created = await stack.channel_client.post("/conversations", headers=headers)
+        conv_id = created.json()["conversation_id"]
+
+        resp = await stack.channel_client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"message": "Hello"},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        result = resp.json()
+        assert result["status"] == "failed"
+        assert result["code"] == "llm_timeout"
+        assert "timed out" in result["response"].lower()
+
+
+# ---------------------------------------------------------------------------
+# P10: Tools are async coroutines and overlap concurrently
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p10_servicing_tools_are_async_and_overlap_concurrently(
+    tmp_path: Path,
+) -> None:
+    """P10: `ServicingToolset` tools are async and concurrent specialist calls overlap."""
+    for py_file in (REPO_ROOT / "bank" / "orchestrator").rglob("*.py"):
+        source = py_file.read_text(encoding="utf-8")
+        assert "httpx.Client(" not in source, f"Sync httpx.Client in {py_file}"
+
+    slow_app = FastAPI()
+
+    @slow_app.post("/")
+    async def _slow_specialist(request: Request) -> JSONResponse:
+        body = await request.json()
+        await asyncio.sleep(0.25)
+        return JSONResponse(
+            {
+                "jsonrpc": "2.0",
+                "id": body.get("id", "1"),
+                "result": {
+                    "task": {
+                        "id": "task_slow",
+                        "contextId": "ctx_slow",
+                        "status": {"state": "TASK_STATE_COMPLETED"},
+                        "artifacts": [
+                            {
+                                "artifactId": "art_slow",
+                                "name": "service_result",
+                                "parts": [
+                                    {
+                                        "data": {
+                                            "status": "prepared",
+                                            "values": {
+                                                "start_date": "2026-05-01",
+                                                "end_date": "2026-05-10",
+                                                "reason": "Trip",
+                                            },
+                                            "facts": {"duration_days": 9},
+                                        }
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+            }
+        )
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=slow_app), base_url="http://mail-hold"
+        ) as slow_client,
+        running_servicing_stack(
+            tmp_path,
+            extra_specialists={"mail_hold": slow_client},
+        ) as stack,
+    ):
+        toolset = stack.orchestrator_app.state.toolset
+        tools = await toolset.get_tools()
+        for tool in tools:
+            assert inspect.iscoroutinefunction(tool.run_async)
+            func = getattr(tool, "func", None)
+            if func is not None:
+                assert inspect.iscoroutinefunction(func)
+
+        headers = customer_headers("CUST001")
+        c1 = (await stack.channel_client.post("/conversations", headers=headers)).json()[
+            "conversation_id"
+        ]
+        c2 = (await stack.channel_client.post("/conversations", headers=headers)).json()[
+            "conversation_id"
+        ]
+        payload = {
+            "mode": "form",
+            "skill": "mail_hold",
+            "form_data": {
+                "start_date": "2026-05-01",
+                "end_date": "2026-05-10",
+                "reason": "Overlap check",
+            },
+        }
+        t0 = time.perf_counter()
+        r1, r2 = await asyncio.gather(
+            stack.channel_client.post(
+                f"/conversations/{c1}/messages", json=payload, headers=headers
+            ),
+            stack.channel_client.post(
+                f"/conversations/{c2}/messages", json=payload, headers=headers
+            ),
+        )
+        elapsed = time.perf_counter() - t0
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert elapsed < 0.45, f"Expected concurrent overlap (<0.45s), got {elapsed:.3f}s"
+
+
+# ---------------------------------------------------------------------------
+# C1: USPS host (`https://apis.usps.com`) and parameter rules in address_change
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_c1_usps_base_url_and_city_state_or_zip_parameter_rule() -> None:
+    """C1: `USPS_BASE_URL` is `https://apis.usps.com` and street-only lookup is refused locally."""
+    assert USPS_BASE_URL == "https://apis.usps.com"
+
+    # Street-only (missing both city+state and zip_code) must fail locally without HTTP call
+    called = False
+
+    async def _forbidden_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, json={"address": {"streetAddress": "742 EVERGREEN TER"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_forbidden_handler)) as mock_http:
+        verifier = UspsVerifier(http_client=mock_http)
+        res_street_only = await verifier.verify(
+            street="742 Evergreen Terrace",
             city="",
             state="",
             zip_code="",
         )
-        assert res["enriched"] is False
-        reason_lower = res.get("reason", "").lower()
-        assert "city and state" in reason_lower or "zip_code" in reason_lower
-        mock_http.assert_not_called()
+        assert res_street_only.valid is False
+        assert called is False
+
+        res_city_only = await verifier.verify(
+            street="742 Evergreen Terrace",
+            city="Springfield",
+            state="",
+            zip_code="",
+        )
+        assert res_city_only.valid is False
+        assert called is False
+
+        # Providing zip_code alone with street satisfies `(city and state) or zip_code`
+        res_with_zip = await verifier.verify(
+            street="742 Evergreen Terrace",
+            city="",
+            state="",
+            zip_code="62704",
+        )
+        assert res_with_zip.valid is True
+        assert called is True
+
+
+# ---------------------------------------------------------------------------
+# C2: Catalog survives a Control Plane restart (SqlBackend + deploy registration)
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_c2_agent_re_registers_after_registry_restart() -> None:
-    """C2: Clear registry map, send heartbeat, and assert specialist is listed again."""
-    from agents.address_change.server import AGENT_CARD as ADDR_CARD
+async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: Path) -> None:
+    """C2: Specialists registered via `register_agents.py` persist across Control Plane restarts."""
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'control_plane.db'}"
 
-    registry_agents.clear()
-    transport = httpx.ASGITransport(app=registry_app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://registry") as client:
-        reg_resp = await client.post("/agents/register", json=ADDR_CARD)
-        assert reg_resp.status_code == 200
+    # Instance 1: initialize SQLite backend, run deploy-time registration, then shut down
+    store1 = ControlPlaneStore(backend=SqlBackend(CONTROL_PLANE_METADATA, db_url))
+    await store1.initialize()
+    registered = await register_all_internal_agents(store1, auto_approve=True)
+    assert len(registered) == 3
+    await store1.close()
 
-        # Simulate registry restart wiping in-memory state
-        registry_agents.clear()
-
-        # Specialist sends its periodic heartbeat
-        await client.post(f"/agents/{ADDR_CARD['name']}/heartbeat")
-
-        list_resp = await client.get("/agents")
-        names = [a["name"] for a in list_resp.json()]
-        assert ADDR_CARD["name"] in names
+    # Instance 2: brand-new ControlPlaneStore + FastAPI app over the same SQLite file
+    store2 = ControlPlaneStore(backend=SqlBackend(CONTROL_PLANE_METADATA, db_url))
+    await store2.initialize()
+    try:
+        app2 = create_control_plane_app(store=store2)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app2), base_url="http://control-plane"
+        ) as client2:
+            resp = await client2.get("/catalog/approved")
+            assert resp.status_code == 200
+            agents = resp.json()["agents"]
+            names = {a["name"] for a in agents}
+            assert names == {"address_change", "mail_hold", "close_account"}
+            assert all(a["status"] == "approved" for a in agents)
+    finally:
+        await store2.close()

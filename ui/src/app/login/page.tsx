@@ -6,14 +6,16 @@ import { useAuth } from "@/lib/auth-context";
 import { LoginForm } from "@/components/login-form";
 
 export default function LoginPage() {
-  const { customer } = useAuth();
+  const { session } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (customer) router.push("/");
-  }, [customer, router]);
+    if (session) {
+      router.push(session.kind === "staff" ? "/staff/queue" : "/");
+    }
+  }, [session, router]);
 
-  if (customer) return null;
+  if (session) return null;
 
   return (
     <main className="flex-1 flex items-center justify-center p-4">

@@ -187,3 +187,11 @@ def create_records_app(
 
 
 app = create_records_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8010"))
+    uvicorn.run(create_records_app(), host="0.0.0.0", port=port)
+

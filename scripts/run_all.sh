@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start all services in the correct order with health-check waits.
+# Start all Pass B services in the correct order with health-check waits.
 # Usage: bash scripts/run_all.sh
 
 set -e
@@ -10,8 +10,8 @@ cd "$PROJECT_DIR"
 
 cleanup() {
     echo "Shutting down all services..."
-    kill $(jobs -p) 2>/dev/null
-    wait
+    kill $(jobs -p) 2>/dev/null || true
+    wait 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -35,35 +35,47 @@ wait_for_health() {
 # Clear logs from previous run
 rm -f "$PROJECT_DIR/logs/app.jsonl"
 
-echo "Starting Agent Registry (port 8000)..."
-uv run python -m agents.registry.server &
-wait_for_health "http://localhost:8000/health" "Agent Registry"
+# Generate fresh Ed25519 and service keys if not present
+if [ ! -f "$PROJECT_DIR/secrets/service_keys.yaml" ]; then
+    echo "Generating cryptographic keys in secrets/..."
+    uv run python -m scripts.gen_keys
+fi
 
-echo "Starting Address Change Agent (port 8201)..."
-uv run python -m agents.address_change.server &
+echo "Starting Records Service (port 8400)..."
+uv run python -m bank.records.server &
+wait_for_health "http://localhost:8400/health" "Records Service"
 
-echo "Starting Mail Hold Agent (port 8202)..."
-uv run python -m agents.mail_hold.server &
+echo "Starting Control Plane (port 8000)..."
+uv run python -m bank.control_plane.server &
+wait_for_health "http://localhost:8000/health" "Control Plane"
 
-echo "Starting New Account Agent (port 8203)..."
-uv run python -m agents.new_account.server &
+echo "Starting Core Banking Service (port 8500)..."
+uv run python -m bank.core.server &
+wait_for_health "http://localhost:8500/health" "Core Banking Service"
 
-echo "Starting Close Account Agent (port 8204)..."
-uv run python -m agents.close_account.server &
+echo "Registering and approving internal specialists in Control Plane..."
+uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --auto-approve
 
-# Wait for all execution agents to be healthy
-wait_for_health "http://localhost:8201/health" "Address Change Agent"
-wait_for_health "http://localhost:8202/health" "Mail Hold Agent"
-wait_for_health "http://localhost:8203/health" "New Account Agent"
-wait_for_health "http://localhost:8204/health" "Close Account Agent"
+echo "Starting Address Change Specialist (port 8201)..."
+uv run python -m specialists.address_change.server &
 
-echo "Starting Command Agent (port 8100)..."
-uv run python -m agents.command.server &
-wait_for_health "http://localhost:8100/health" "Command Agent"
+echo "Starting Mail Hold Specialist (port 8202)..."
+uv run python -m specialists.mail_hold.server &
 
-echo "Starting Channel Gateway (port 8300)..."
-uv run python -m agents.gateway.server &
-wait_for_health "http://localhost:8300/health" "Channel Gateway"
+echo "Starting Close Account Specialist (port 8204)..."
+uv run python -m specialists.close_account.server &
+
+wait_for_health "http://localhost:8201/health" "Address Change Specialist"
+wait_for_health "http://localhost:8202/health" "Mail Hold Specialist"
+wait_for_health "http://localhost:8204/health" "Close Account Specialist"
+
+echo "Starting Orchestrator (port 8100)..."
+uv run python -m bank.orchestrator.server &
+wait_for_health "http://localhost:8100/health" "Orchestrator"
+
+echo "Starting Channel Service (port 8300)..."
+uv run python -m bank.channel.server &
+wait_for_health "http://localhost:8300/health" "Channel Service"
 
 echo "Starting UI (port 3000)..."
 (cd "$PROJECT_DIR/ui" && npm run dev -- --port 3000) &
@@ -73,12 +85,13 @@ echo ""
 echo "All services started. Press Ctrl+C to stop."
 echo ""
 echo "Services:"
-echo "  Agent Registry:       http://localhost:8000"
-echo "  Channel Gateway:      http://localhost:8300"
-echo "  Command Agent:        http://localhost:8100"
-echo "  Address Change Agent: http://localhost:8201"
-echo "  Mail Hold Agent:      http://localhost:8202"
-echo "  New Account Agent:    http://localhost:8203"
-echo "  Close Account Agent:  http://localhost:8204"
-echo "  UI:                   http://localhost:3000"
+echo "  Records Service:           http://localhost:8400"
+echo "  Control Plane:             http://localhost:8000"
+echo "  Core Banking:              http://localhost:8500"
+echo "  Address Change Specialist: http://localhost:8201"
+echo "  Mail Hold Specialist:      http://localhost:8202"
+echo "  Close Account Specialist:  http://localhost:8204"
+echo "  Orchestrator:              http://localhost:8100"
+echo "  Channel Service:           http://localhost:8300"
+echo "  UI (Next.js BFF):          http://localhost:3000"
 wait

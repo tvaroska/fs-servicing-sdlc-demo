@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 import struct
 import subprocess
 from pathlib import Path
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -211,3 +214,82 @@ def test_demo_screenshots_exist_and_have_valid_dimensions() -> None:
         )
         assert b"Pel" + b"ham" not in raw, f"Metadata leak in {png.name}"
         assert b"Col" + b"onial" not in raw, f"Metadata leak in {png.name}"
+
+
+def test_no_legacy_agents_package_or_imports() -> None:
+    assert not (REPO_ROOT / "agents").exists(), "Legacy agents/ directory must be removed"
+    legacy_import_re = re.compile(r"^\s*(?:from\s+agents\b|import\s+agents\b)", re.MULTILINE)
+    offenders: list[str] = []
+    for path in _iter_repo_files():
+        if path.suffix != ".py":
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if legacy_import_re.search(text):
+            offenders.append(path.relative_to(REPO_ROOT).as_posix())
+    assert not offenders, f"Legacy agents.* imports found in: {offenders}"
+
+
+def test_compose_networks_v1_and_ui_bff_hygiene() -> None:
+    compose_data = yaml.safe_load(
+        (REPO_ROOT / "docker-compose.yaml").read_text(encoding="utf-8")
+    )
+    networks = compose_data.get("networks", {})
+    expected_internal = {
+        "internet": False,
+        "front": True,
+        "core": True,
+        "sp_address": True,
+        "sp_mailhold": True,
+        "sp_open": True,
+        "sp_close": True,
+    }
+    for net_name, is_internal in expected_internal.items():
+        assert net_name in networks, f"Missing network {net_name} in docker-compose.yaml"
+        assert bool(networks[net_name].get("internal", False)) is is_internal
+
+    services = compose_data.get("services", {})
+    expected_service_nets = {
+        "ui": {"internet", "front"},
+        "channel": {"front", "core"},
+        "orchestrator": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
+        "control-plane": {"core"},
+        "records": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
+        "core": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
+        "model-gateway": {"internet", "core", "sp_address"},
+        "address-change": {"sp_address"},
+        "mail-hold": {"sp_mailhold"},
+        "close-account": {"sp_close"},
+    }
+    for svc_name, expected_nets in expected_service_nets.items():
+        assert svc_name in services, f"Missing service {svc_name} in docker-compose.yaml"
+        actual_nets = set(services[svc_name].get("networks", []))
+        assert actual_nets == expected_nets, (
+            f"Service {svc_name} networks {actual_nets} != {expected_nets}"
+        )
+        cmd = str(services[svc_name].get("command", ""))
+        assert "agents." not in cmd, f"Legacy agents.* command in {svc_name}: {cmd}"
+
+    run_all_text = (REPO_ROOT / "scripts" / "run_all.sh").read_text(encoding="utf-8")
+    assert "agents." not in run_all_text
+    assert "bank.records.server" in run_all_text
+    assert "bank.control_plane.server" in run_all_text
+    assert "bank.core.server" in run_all_text
+    assert "bank.orchestrator.server" in run_all_text
+    assert "bank.channel.server" in run_all_text
+
+    pkg = json.loads((REPO_ROOT / "ui" / "package.json").read_text(encoding="utf-8"))
+    deps = pkg.get("dependencies", {})
+    assert "jose" in deps and "bcryptjs" in deps
+    assert (REPO_ROOT / "ui" / "src" / "app" / "api" / "session" / "route.ts").is_file()
+    assert (
+        REPO_ROOT / "ui" / "src" / "app" / "api" / "channel" / "[...path]" / "route.ts"
+    ).is_file()
+    assert (
+        REPO_ROOT / "ui" / "src" / "app" / "api" / "staff" / "[...path]" / "route.ts"
+    ).is_file()
+    queue_page = (
+        REPO_ROOT / "ui" / "src" / "app" / "staff" / "queue" / "page.tsx"
+    ).read_text(encoding="utf-8")
+    assert "Log the call-back first." in queue_page
+
+

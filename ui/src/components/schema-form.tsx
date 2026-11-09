@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useAuth } from "@/lib/auth-context";
-import { submitForm } from "@/lib/api";
+import { submitServiceForm } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -13,15 +13,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { isInternalSchemaField, type AgentCard } from "@/lib/types";
+import {
+  isInternalSchemaField,
+  type ConversationTurnResponse,
+} from "@/lib/types";
+import type { ServiceOption } from "./service-picker";
 
 interface SchemaFormProps {
-  agent: AgentCard;
-  onResult: (response: string) => void;
+  service: ServiceOption;
+  ensureConvId: () => Promise<string>;
+  onResult: (response: ConversationTurnResponse) => void;
 }
 
-export function SchemaForm({ agent, onResult }: SchemaFormProps) {
-  const schema = agent.extensions.input_schema;
+export function SchemaForm({
+  service,
+  ensureConvId,
+  onResult,
+}: SchemaFormProps) {
+  const schema = service.inputSchema;
   const { customer } = useAuth();
   const [values, setValues] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
@@ -65,10 +74,14 @@ export function SchemaForm({ agent, onResult }: SchemaFormProps) {
     }
 
     try {
-      const response = await submitForm(customer.username, agent.name, data);
+      const convId = await ensureConvId();
+      const response = await submitServiceForm(convId, service.skillId, data);
       onResult(response);
     } catch {
-      onResult("Sorry, something went wrong. Please try again.");
+      onResult({
+        status: "failed",
+        response: "Sorry, something went wrong. Please try again.",
+      });
     } finally {
       setSubmitting(false);
     }
@@ -76,6 +89,11 @@ export function SchemaForm({ agent, onResult }: SchemaFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
+      {service.disclosure && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-foreground">
+          {service.disclosure}
+        </div>
+      )}
       {fields.map(([key, prop]) => {
         const required = schema.required?.includes(key) ?? false;
         const label = prop.description || key;

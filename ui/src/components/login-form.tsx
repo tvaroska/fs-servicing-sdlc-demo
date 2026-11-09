@@ -20,7 +20,7 @@ export function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const { setCustomer } = useAuth();
+  const { setSession } = useAuth();
   const router = useRouter();
 
   async function handleSubmit(e: React.FormEvent) {
@@ -28,9 +28,13 @@ export function LoginForm() {
     setError("");
     setLoading(true);
     try {
-      const customer = await login(username, password);
-      setCustomer(customer);
-      router.push("/");
+      const session = await login(username, password);
+      setSession(session);
+      if (session.kind === "staff") {
+        router.push("/staff/queue");
+      } else {
+        router.push("/");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally {
@@ -43,7 +47,7 @@ export function LoginForm() {
       <CardHeader>
         <CardTitle>Sign in</CardTitle>
         <CardDescription>
-          Enter your credentials to access your account
+          Enter your Springfield Bank customer or staff credentials
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -54,7 +58,7 @@ export function LoginForm() {
               id="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="jsmith"
+              placeholder="jsmith or priya"
               required
             />
           </div>
@@ -68,16 +72,15 @@ export function LoginForm() {
               required
             />
           </div>
-          {error && (
-            <p className="text-sm text-destructive">{error}</p>
-          )}
+          {error && <p className="text-sm text-destructive">{error}</p>}
           <Button type="submit" className="w-full" disabled={loading}>
             {loading ? "Signing in..." : "Sign in"}
           </Button>
         </form>
-        <p className="mt-4 text-xs text-muted-foreground text-center">
-          Try: jsmith / password123
-        </p>
+        <div className="mt-4 space-y-1 text-xs text-muted-foreground text-center">
+          <p>Customer demo: jsmith / password123</p>
+          <p>Staff queue demo: priya / password123</p>
+        </div>
       </CardContent>
     </Card>
   );

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import httpx
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -27,8 +27,11 @@ from bank.control_plane.otp import verify_otp_for_approval
 from bank.control_plane.queue import open_handoff
 from bank.control_plane.store import ControlPlaneStore
 from bank.orchestrator.templates import format_otp_lockout, format_otp_retry
+from bank.records.store import RecordsStore
 
 DEFAULT_CONTROL_PLANE_URL = "http://localhost:8000"
+DEFAULT_RECORDS_URL = "http://localhost:8010"
+
 
 
 class MessagePostRequest(BaseModel):
@@ -71,7 +74,11 @@ def create_channel_app(
     control_plane_store: ControlPlaneStore | None = None,
     control_plane_client: httpx.AsyncClient | None = None,
     control_plane_url: str | None = None,
+    records_store: RecordsStore | None = None,
+    records_client: httpx.AsyncClient | None = None,
+    records_url: str | None = None,
 ) -> FastAPI:
+
     """Create the Channel Service FastAPI application (`:8300`)."""
     if store is None:
         db_url = database_url or os.getenv("FS_CHANNEL_DB_URL")
@@ -458,7 +465,152 @@ def create_channel_app(
             "handoff": handoff,
         }
 
+    @app.get("/catalog/approved")
+    async def get_catalog_approved(
+        identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+    ) -> Any:
+        try:
+            _require_customer(identity_token)
+        except IdentityTokenError as exc:
+            return JSONResponse(status_code=401, content={"detail": str(exc)})
+
+        if control_plane_store is not None:
+            entries = await control_plane_store.backend.select_rows(
+                "catalog",
+                where={"status": "approved"},
+                order_by="name",
+            )
+            return {"agents": entries}
+        if control_plane_client is not None:
+            resp = await control_plane_client.get("/catalog/approved")
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        base: str = (
+            control_plane_url
+            or os.getenv("FS_CONTROL_PLANE_URL")
+            or DEFAULT_CONTROL_PLANE_URL
+        )
+        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
+            resp = await client.get("/catalog/approved")
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+
+    @app.get("/notices")
+    async def get_customer_notices(
+        identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+    ) -> Any:
+        try:
+            claims, token_str = _require_customer(identity_token)
+        except IdentityTokenError as exc:
+            return JSONResponse(status_code=401, content={"detail": str(exc)})
+
+        if records_store is not None:
+            notices = await records_store.list_notices(customer_id=claims.sub)
+            return {"notices": notices}
+        headers = {HEADER_IDENTITY: token_str}
+        if records_client is not None:
+            resp = await records_client.get(
+                "/notices", params={"customer": claims.sub}, headers=headers
+            )
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        base: str = records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
+        async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
+            resp = await client.get(
+                "/notices", params={"customer": claims.sub}, headers=headers
+            )
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+
+    @app.api_route("/proxy/control-plane/{subpath:path}", methods=["GET", "POST"])
+    async def proxy_control_plane(
+        subpath: str,
+        request: Request,
+        identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+    ) -> Any:
+        if not identity_token:
+            return JSONResponse(status_code=401, content={"detail": "Missing x-fs-identity"})
+        try:
+            claims = verify_identity_token(identity_token)
+        except IdentityTokenError as exc:
+            return JSONResponse(status_code=401, content={"detail": str(exc)})
+        if claims.role == "customer":
+            return JSONResponse(status_code=403, content={"detail": "Staff role required"})
+
+        base: str = (
+            control_plane_url
+            or os.getenv("FS_CONTROL_PLANE_URL")
+            or DEFAULT_CONTROL_PLANE_URL
+        )
+        headers = {HEADER_IDENTITY: identity_token}
+        body_bytes = await request.body()
+        if body_bytes:
+            headers["content-type"] = request.headers.get("content-type", "application/json")
+        target_client = control_plane_client
+        if target_client is not None:
+            resp = await target_client.request(
+                request.method,
+                f"/{subpath}",
+                params=dict(request.query_params),
+                content=body_bytes if body_bytes else None,
+                headers=headers,
+            )
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
+            resp = await client.request(
+                request.method,
+                f"/{subpath}",
+                params=dict(request.query_params),
+                content=body_bytes if body_bytes else None,
+                headers=headers,
+            )
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+
+    @app.api_route("/proxy/records/{subpath:path}", methods=["GET", "POST"])
+    async def proxy_records(
+        subpath: str,
+        request: Request,
+        identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+    ) -> Any:
+        if not identity_token:
+            return JSONResponse(status_code=401, content={"detail": "Missing x-fs-identity"})
+        try:
+            claims = verify_identity_token(identity_token)
+        except IdentityTokenError as exc:
+            return JSONResponse(status_code=401, content={"detail": str(exc)})
+        if claims.role == "customer":
+            return JSONResponse(status_code=403, content={"detail": "Staff role required"})
+
+        base: str = records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
+        headers = {HEADER_IDENTITY: identity_token}
+        body_bytes = await request.body()
+        if body_bytes:
+            headers["content-type"] = request.headers.get("content-type", "application/json")
+        target_client = records_client
+        if target_client is not None:
+            resp = await target_client.request(
+                request.method,
+                f"/{subpath}",
+                params=dict(request.query_params),
+                content=body_bytes if body_bytes else None,
+                headers=headers,
+            )
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+        async with httpx.AsyncClient(base_url=base, timeout=10.0) as client:
+            resp = await client.request(
+                request.method,
+                f"/{subpath}",
+                params=dict(request.query_params),
+                content=body_bytes if body_bytes else None,
+                headers=headers,
+            )
+            return JSONResponse(status_code=resp.status_code, content=resp.json())
+
     return app
 
 
 app = create_channel_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8300"))
+    uvicorn.run(create_channel_app(), host="0.0.0.0", port=port)
+

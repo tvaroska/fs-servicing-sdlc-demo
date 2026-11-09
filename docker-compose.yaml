@@ -1,90 +1,182 @@
 services:
-  registry:
+  records:
     build: .
-    command: uv run --no-sync python -m agents.registry.server
+    command: uv run --no-sync python -m bank.records.server
+    ports:
+      - "8400:8400"
+    env_file:
+      - docker/common.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - core
+      - sp_address
+      - sp_mailhold
+      - sp_open
+      - sp_close
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8400/health')"]
+      interval: 5s
+      retries: 10
+
+  control-plane:
+    build: .
+    command: uv run --no-sync python -m bank.control_plane.server
     ports:
       - "8000:8000"
     env_file:
       - docker/common.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - core
+    depends_on:
+      records:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s
       retries: 10
 
+  core:
+    build: .
+    command: uv run --no-sync python -m bank.core.server
+    ports:
+      - "8500:8500"
+    env_file:
+      - docker/common.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - core
+      - sp_address
+      - sp_mailhold
+      - sp_open
+      - sp_close
+    depends_on:
+      records:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8500/health')"]
+      interval: 5s
+      retries: 10
+
+  model-gateway:
+    build: ./model_gateway
+    ports:
+      - "4000:4000"
+    env_file:
+      - docker/common.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+      - ./config:/app/config:ro
+    networks:
+      - internet
+      - core
+      - sp_address
+    depends_on:
+      records:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+
   address-change:
     build: .
-    command: uv run --no-sync python -m agents.address_change.server
+    command: uv run --no-sync python -m specialists.address_change.server
     ports:
       - "8201:8201"
     env_file:
       - docker/common.env
       - docker/address-change.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - sp_address
     depends_on:
-      registry:
+      records:
+        condition: service_healthy
+      core:
         condition: service_healthy
 
   mail-hold:
     build: .
-    command: uv run --no-sync python -m agents.mail_hold.server
+    command: uv run --no-sync python -m specialists.mail_hold.server
     ports:
       - "8202:8202"
     env_file:
       - docker/common.env
       - docker/mail-hold.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - sp_mailhold
     depends_on:
-      registry:
+      records:
         condition: service_healthy
-
-  new-account:
-    build: .
-    command: uv run --no-sync python -m agents.new_account.server
-    ports:
-      - "8203:8203"
-    env_file:
-      - docker/common.env
-      - docker/new-account.env
-    depends_on:
-      registry:
+      core:
         condition: service_healthy
 
   close-account:
     build: .
-    command: uv run --no-sync python -m agents.close_account.server
+    command: uv run --no-sync python -m specialists.close_account.server
     ports:
       - "8204:8204"
     env_file:
       - docker/common.env
       - docker/close-account.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - sp_close
     depends_on:
-      registry:
+      records:
+        condition: service_healthy
+      core:
         condition: service_healthy
 
-  command:
+  orchestrator:
     build: .
-    command: uv run --no-sync python -m agents.command.server
+    command: uv run --no-sync python -m bank.orchestrator.server
     ports:
       - "8100:8100"
     env_file:
       - docker/common.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - core
+      - sp_address
+      - sp_mailhold
+      - sp_open
+      - sp_close
     depends_on:
+      control-plane:
+        condition: service_healthy
+      core:
+        condition: service_healthy
       address-change:
         condition: service_started
       mail-hold:
         condition: service_started
-      new-account:
-        condition: service_started
       close-account:
         condition: service_started
 
-  gateway:
+  channel:
     build: .
-    command: uv run --no-sync python -m agents.gateway.server
+    command: uv run --no-sync python -m bank.channel.server
     ports:
       - "8300:8300"
     env_file:
       - docker/common.env
+    volumes:
+      - ./secrets:/app/secrets:ro
+    networks:
+      - front
+      - core
     depends_on:
-      command:
+      orchestrator:
         condition: service_started
 
   ui:
@@ -95,5 +187,25 @@ services:
       - docker/ui.env
     volumes:
       - ./config:/config:ro
+      - ./secrets:/secrets:ro
+    networks:
+      - internet
+      - front
     depends_on:
-      - gateway
+      - channel
+
+networks:
+  internet:
+    internal: false
+  front:
+    internal: true
+  core:
+    internal: true
+  sp_address:
+    internal: true
+  sp_mailhold:
+    internal: true
+  sp_open:
+    internal: true
+  sp_close:
+    internal: true

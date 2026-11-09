@@ -1,8 +1,7 @@
 customers:
   - customer_id: "CUST001"
     username: "jsmith"
-    password: "password123"
-    password_hash: "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+    password_hash: "$2b$10$lZKG6DsJ3bhlDYFQ8Tk7GOUEp01ZVk0RPqQgeYO8QeZXeKEZhVnbK"
     full_name: "John Smith"
     email: "john.smith@example.com"
     phone: "555-0101"
@@ -40,8 +39,7 @@ customers:
 
   - customer_id: "CUST002"
     username: "mjones"
-    password: "password123"
-    password_hash: "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+    password_hash: "$2b$10$lZKG6DsJ3bhlDYFQ8Tk7GOUEp01ZVk0RPqQgeYO8QeZXeKEZhVnbK"
     full_name: "Maria Jones"
     email: "maria.jones@example.com"
     phone: "555-0102"
@@ -60,8 +58,7 @@ customers:
 
   - customer_id: "CUST003"
     username: "bwilson"
-    password: "password123"
-    password_hash: "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+    password_hash: "$2b$10$lZKG6DsJ3bhlDYFQ8Tk7GOUEp01ZVk0RPqQgeYO8QeZXeKEZhVnbK"
     full_name: "Bob Wilson"
     email: "bob.wilson@example.com"
     phone: "555-0103"

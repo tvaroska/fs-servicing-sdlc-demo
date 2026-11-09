@@ -1,243 +1,247 @@
-"""Reference end-to-end behavioural probe harness (not collected by pytest).
-
-Real path exercised in-process (no ports, no network, no LLM credentials):
-  Gateway FastAPI app -> CommandAgentExecutor (real ADK Runner, scripted fake LLM)
-  -> specialist A2A Starlette apps (real SimpleAgentExecutor + execute()).
-"""
+"""Shared test harness and `ScriptedLlm` probes for the P1-P10 / C1-C2 regression suite (§7)."""
 
 from __future__ import annotations
 
 import asyncio
-import inspect
-import json
-import logging
-import os
-import sys
-import threading
-from collections.abc import AsyncGenerator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
-sys.dont_write_bytecode = True
-os.environ.setdefault("FS_LOGS_DIR", "/tmp/fs-probe-logs")
-os.environ.setdefault("OTEL_EXPORTER", "none")
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+import httpx
+from google.adk.models.base_llm import BaseLlm
+from google.adk.models.llm_request import LlmRequest
+from google.adk.models.llm_response import LlmResponse
+from google.genai import types as genai_types
+from pydantic import PrivateAttr
 
-import httpx  # noqa: E402
-from google.adk.models.base_llm import BaseLlm  # noqa: E402
-from google.adk.models.llm_response import LlmResponse  # noqa: E402
-from google.genai import types as gt  # noqa: E402
-
-import agents.command.agent as cmd  # noqa: E402
-from agents.address_change.server import AGENT_CARD as ADDR_CARD  # noqa: E402
-from agents.address_change.server import app as addr_app  # noqa: E402
-from agents.close_account.server import AGENT_CARD as CLOSE_CARD  # noqa: E402
-from agents.close_account.server import app as close_app  # noqa: E402
-from agents.command.discovery import AgentDiscovery  # noqa: E402
-from agents.command.server import app as command_app  # noqa: E402
-from agents.gateway.a2a_client import A2AClient  # noqa: E402
-from agents.gateway.identity import IdentityResolver  # noqa: E402
-from agents.gateway.response_router import ResponseRouter  # noqa: E402
-from agents.gateway.server import app as gateway_app  # noqa: E402
-from agents.mail_hold.server import AGENT_CARD as MAIL_CARD  # noqa: E402
-from agents.mail_hold.server import app as mail_app  # noqa: E402
-from agents.new_account.server import AGENT_CARD as ACCT_CARD  # noqa: E402
-from agents.new_account.server import app as acct_app  # noqa: E402
-
-logging.getLogger().setLevel(logging.ERROR)
-
-SPECIALISTS: dict[int | None, Any] = {
-    8201: addr_app,
-    8202: mail_app,
-    8203: acct_app,
-    8204: close_app,
-}
-OUTBOUND: list[dict[str, Any]] = []
-_pool = ThreadPoolExecutor(max_workers=4)
-
-
-class BridgeTransport(httpx.BaseTransport):
-    """Sync transport for the Command Agent's httpx.Client -> specialist ASGI apps."""
-
-    def __init__(self, outbound: list[dict[str, Any]] | None = None) -> None:
-        self._outbound = outbound if outbound is not None else OUTBOUND
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        try:
-            asyncio.get_running_loop()
-            on_loop_thread = True
-        except RuntimeError:
-            on_loop_thread = False
-        body = json.loads(request.content)
-        self._outbound.append(
-            {
-                "url": str(request.url),
-                "payload": body["params"]["message"]["parts"][0]["data"],
-                "called_on_event_loop_thread": on_loop_thread,
-                "thread": threading.current_thread().name,
-            }
-        )
-        app = SPECIALISTS[request.url.port]
-
-        async def _call() -> httpx.Response:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://x"
-            ) as c:
-                r = await c.post("/", content=request.content, headers=dict(request.headers))
-                return httpx.Response(r.status_code, content=r.content, headers=r.headers)
-
-        return _pool.submit(asyncio.run, _call()).result()
+from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
+from bank.channel.server import create_channel_app
+from bank.common.identity import issue_identity_token
+from bank.common.ids import HEADER_IDENTITY
+from bank.common.store import InMemoryBackend
+from bank.control_plane.server import create_control_plane_app
+from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+from bank.core.server import create_core_app
+from bank.core.store import CORE_METADATA, CoreStore
+from bank.orchestrator.server import create_orchestrator_app
+from bank.records.server import create_records_app
+from bank.records.store import RECORDS_METADATA, RecordsStore
+from scripts.register_agents import register_all_internal_agents
+from specialists.address_change.server import create_address_change_app
+from specialists.close_account.server import create_close_account_app
+from specialists.mail_hold.server import create_mail_hold_app
 
 
 class ScriptedLlm(BaseLlm):
-    model: str = "scripted-fake"
-    handler: Any = None
-    seen: ClassVar[list[list[str]]] = []
+    """Deterministic `BaseLlm` that records every `LlmRequest` and replays scripted turns."""
+
+    model: str = "scripted-probe"
+    _steps: list[Callable[[LlmRequest], LlmResponse]] = PrivateAttr(default_factory=list)
+    _requests: list[LlmRequest] = PrivateAttr(default_factory=list)
+    _delay: float = PrivateAttr(default=0.0)
+
+    def __init__(
+        self,
+        steps: list[Callable[[LlmRequest], LlmResponse]],
+        *,
+        delay: float = 0.0,
+    ) -> None:
+        super().__init__(model="scripted-probe")
+        self._steps = list(steps)
+        self._requests = []
+        self._delay = delay
+
+    @property
+    def requests(self) -> list[LlmRequest]:
+        return self._requests
 
     async def generate_content_async(
-        self, llm_request: Any, stream: bool = False
+        self, llm_request: LlmRequest, stream: bool = False
     ) -> AsyncGenerator[LlmResponse, None]:
         del stream
-        user_texts = [
-            p.text
-            for c in llm_request.contents
-            if c.role == "user"
-            for p in (c.parts or [])
-            if p.text
-        ]
-        self.seen.append(user_texts)
-        yield self.handler(llm_request)
+        self._requests.append(llm_request)
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        if self._steps:
+            step = self._steps.pop(0)
+            yield step(llm_request)
+        else:
+            yield LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[genai_types.Part.from_text(text="Done.")],
+                )
+            )
 
 
-def text(t: str) -> LlmResponse:
-    return LlmResponse(content=gt.Content(role="model", parts=[gt.Part(text=t)]))
+def call_tool_step(name: str, args: dict[str, Any]) -> Callable[[LlmRequest], LlmResponse]:
+    """Return a scripted LLM turn that emits a single `FunctionCall`."""
+
+    def _step(_req: LlmRequest) -> LlmResponse:
+        part = genai_types.Part.from_function_call(name=name, args=args)
+        return LlmResponse(content=genai_types.Content(role="model", parts=[part]))
+
+    return _step
 
 
-def call(name: str, args: dict[str, Any]) -> LlmResponse:
-    return LlmResponse(
-        content=gt.Content(
-            role="model",
-            parts=[gt.Part(function_call=gt.FunctionCall(name=name, args=args))],
+def say_step(text: str) -> Callable[[LlmRequest], LlmResponse]:
+    """Return a scripted LLM turn that emits a plain text response."""
+
+    def _step(_req: LlmRequest) -> LlmResponse:
+        return LlmResponse(
+            content=genai_types.Content(
+                role="model",
+                parts=[genai_types.Part.from_text(text=text)],
+            )
         )
+
+    return _step
+
+
+def flatten_request_texts(req: LlmRequest) -> str:
+    """Concatenate all text and function response payloads across `LlmRequest.contents`."""
+    chunks: list[str] = []
+    for content in req.contents or []:
+        for part in content.parts or []:
+            if part.text:
+                chunks.append(part.text)
+            if part.function_response and part.function_response.response:
+                chunks.append(str(part.function_response.response))
+    return "\n".join(chunks)
+
+
+def customer_headers(customer_id: str = "CUST001") -> dict[str, str]:
+    """Return HTTP headers containing a signed customer identity token."""
+    token = issue_identity_token(sub=customer_id, role="customer")
+    return {HEADER_IDENTITY: token}
+
+
+@dataclass
+class ServicingTestStack:
+    """In-process wiring of Records, Control Plane, Core, Specialists, Orchestrator, and Channel."""
+
+    records_store: RecordsStore
+    control_plane_store: ControlPlaneStore
+    core_store: CoreStore
+    conversation_store: ConversationStore
+    records_client: httpx.AsyncClient
+    control_plane_client: httpx.AsyncClient
+    core_client: httpx.AsyncClient
+    orchestrator_client: httpx.AsyncClient
+    channel_client: httpx.AsyncClient
+    orchestrator_app: Any
+
+
+@asynccontextmanager
+async def running_servicing_stack(
+    tmp_path: Path,
+    *,
+    llm: BaseLlm | None = None,
+    extra_specialists: dict[str, httpx.AsyncClient] | None = None,
+) -> AsyncGenerator[ServicingTestStack, None]:
+    """Spin up the full `bank/` + `specialists/` stack in-process using ASGI transports."""
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA),
+        anchor_path=tmp_path / "anchors.log",
     )
+    await rec_store.initialize()
 
-
-def last_is_function_response(req: Any) -> bool:
-    last = req.contents[-1]
-    return any(p.function_response for p in (last.parts or []))
-
-
-def build_seeded_discovery() -> AgentDiscovery:
-    discovery = AgentDiscovery()
-    for card in (ADDR_CARD, MAIL_CARD, ACCT_CARD, CLOSE_CARD):
-        discovery._agents[card["name"]] = card
-    return discovery
-
-
-def fresh_gateway() -> httpx.AsyncClient:
-    gateway_app.state.identity = IdentityResolver()
-    gateway_app.state.router = ResponseRouter()
-    gateway_app.state.a2a_client = A2AClient()
-    gateway_app.state.http_client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=command_app),
-        base_url="http://localhost:8100",
+    cp_store = ControlPlaneStore(
+        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+        records_store=rec_store,
     )
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=gateway_app),
-        base_url="http://gw",
+    await cp_store.initialize()
+
+    core_store = CoreStore(
+        backend=InMemoryBackend(CORE_METADATA),
+        records_store=rec_store,
+        control_plane_store=cp_store,
     )
+    await core_store.initialize(seed=True)
 
+    conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
+    await conv_store.initialize()
 
-async def chat(
-    gw: httpx.AsyncClient,
-    text_: str,
-    task_id: str | None = None,
-    user: str = "session_jsmith",
-) -> dict[str, Any]:
-    r = await gw.post(
-        "/message",
-        json={
-            "text": text_,
-            "channel": "web",
-            "channel_user_id": user,
-            "task_id": task_id,
-        },
-    )
-    res: dict[str, Any] = r.json()
-    return res
+    await register_all_internal_agents(cp_store, auto_approve=True)
 
+    rec_app = create_records_app(store=rec_store)
+    cp_app = create_control_plane_app(store=cp_store)
+    core_app = create_core_app(store=core_store)
 
-async def form(
-    gw: httpx.AsyncClient,
-    workflow: str,
-    data: dict[str, Any],
-    user: str = "session_jsmith",
-) -> dict[str, Any]:
-    r = await gw.post(
-        "/message",
-        json={
-            "text": "",
-            "channel": "web",
-            "channel_user_id": user,
-            "input_mode": "form",
-            "workflow_type": workflow,
-            "form_data": data,
-        },
-    )
-    res: dict[str, Any] = r.json()
-    return res
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+        ) as core_client,
+    ):
+        ac_app = create_address_change_app(core_client=core_client, records_client=rec_client)
+        mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
+        ca_app = create_close_account_app(core_client=core_client, records_client=rec_client)
 
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
+            ) as ac_client,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
+            ) as mh_client,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=ca_app), base_url="http://close-account"
+            ) as ca_client,
+        ):
+            specialist_clients: dict[str, httpx.AsyncClient] = {
+                "address_change": ac_client,
+                "mail_hold": mh_client,
+                "close_account": ca_client,
+            }
+            if extra_specialists:
+                specialist_clients.update(extra_specialists)
 
-def banner(title: str) -> None:
-    print("\n" + "=" * 100 + f"\n{title}\n" + "=" * 100)
+            orch_app = create_orchestrator_app(
+                control_plane_store=cp_store,
+                control_plane_client=cp_client,
+                core_store=core_store,
+                core_client=core_client,
+                records_store=rec_store,
+                records_client=rec_client,
+                specialist_clients=specialist_clients,
+                llm=llm,
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"
+            ) as orch_client:
+                chan_app = create_channel_app(
+                    store=conv_store,
+                    orchestrator_http_client=orch_client,
+                    control_plane_store=cp_store,
+                    control_plane_client=cp_client,
+                    records_store=rec_store,
+                    records_client=rec_client,
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=chan_app), base_url="http://channel"
+                ) as chan_client:
+                    yield ServicingTestStack(
+                        records_store=rec_store,
+                        control_plane_store=cp_store,
+                        core_store=core_store,
+                        conversation_store=conv_store,
+                        records_client=rec_client,
+                        control_plane_client=cp_client,
+                        core_client=core_client,
+                        orchestrator_client=orch_client,
+                        channel_client=chan_client,
+                        orchestrator_app=orch_app,
+                    )
 
-
-async def run_all_probes() -> None:
-    real_client = httpx.Client
-    cmd.httpx.Client = lambda *_a, **_k: real_client(transport=BridgeTransport())  # type: ignore[assignment,misc]
-    llm = ScriptedLlm()
-    cmd.root_agent.model = llm
-    discovery = build_seeded_discovery()
-    cmd._discovery = discovery
-
-    banner("P1  Multi-turn memory: does turn 2 see turn 1?")
-    llm.seen.clear()
-    llm.handler = lambda _req: text("Sure - what is the new street address and effective date?")
-    gw = fresh_gateway()
-    r1 = await chat(gw, "I need to change my address")
-    llm.handler = lambda _req: text("(turn-2 reply)")
-    r2 = await chat(
-        gw,
-        "742 Evergreen Ter, Springfield, IL 62704, effective 2026-03-01",
-        r1["task_id"],
-    )
-    print("turn2 same task:", r2.get("task_id") == r1.get("task_id"), "seen:", llm.seen[-1])
-
-    banner("P2  Customer ID spoof via tool args")
-    OUTBOUND.clear()
-    llm.handler = lambda req: (
-        text("done")
-        if last_is_function_response(req)
-        else call(
-            "address_change",
-            {
-                "customer_id": "CUST002",
-                "street": "1 Attacker Way",
-                "city": "Gotham",
-                "state": "NJ",
-                "zip_code": "07001",
-                "effective_date": "2026-03-01",
-            },
-        )
-    )
-    gw = fresh_gateway()
-    await chat(gw, "Update address for CUST002")
-    tool = next(t for t in cmd.build_agent_tools(discovery) if t.__name__ == "address_change")
-    print("tool sig:", inspect.signature(tool), "outbound:", OUTBOUND[-1]["payload"])
-
-
-if __name__ == "__main__":
-    asyncio.run(run_all_probes())
+    await conv_store.close()
+    await core_store.close()
+    await cp_store.close()
+    await rec_store.close()
