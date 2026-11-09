@@ -143,3 +143,20 @@ class EgressClient(BaseServiceClient):
         )
         data = resp.json()
         return dict(data) if isinstance(data, dict) else {}
+
+    async def get_vendor_reconciliation(
+        self,
+        vendor_name: str = "card_services",
+        *,
+        caller_agent: str | None = None,
+    ) -> dict[str, Any]:
+        hdrs = self._egress_headers(
+            caller_override=caller_agent or self.caller_agent or "records",
+        )
+        resp = await self.request_raw(
+            "GET",
+            f"/vendor/{vendor_name}/reconciliation",
+            headers=hdrs,
+        )
+        data = resp.json()
+        return dict(data) if isinstance(data, dict) else {}

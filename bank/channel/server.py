@@ -171,9 +171,16 @@ def create_channel_app(
     app.state.store = conv_store
     app.state.orchestrator_client = orch_client
 
-    async def _fetch_cp_approval(approval_id: str) -> dict[str, Any] | None:
+    async def _fetch_cp_approval(
+        approval_id: str,
+        identity_token: str | None = None,
+    ) -> dict[str, Any] | None:
         try:
-            appr = await cp_typed.get_approval(approval_id, caller_service="channel")
+            appr = await cp_typed.get_approval(
+                approval_id,
+                caller_service="channel",
+                identity_token=identity_token,
+            )
             return appr.model_dump(mode="json")
         except ServiceClientError:
             return None
@@ -183,7 +190,7 @@ def create_channel_app(
         approval_id: str,
         identity_token: str,
     ) -> dict[str, Any] | None:
-        appr = await _fetch_cp_approval(approval_id)
+        appr = await _fetch_cp_approval(approval_id, identity_token=identity_token)
         if appr is None or appr.get("status") != "approved":
             return None
 
@@ -388,7 +395,9 @@ def create_channel_app(
             if is_locked:
                 msg = format_otp_lockout()
                 appr_locked = (
-                    otp_res.get("approval") or await _fetch_cp_approval(req.approval_id) or {}
+                    otp_res.get("approval")
+                    or await _fetch_cp_approval(req.approval_id, identity_token=token_str)
+                    or {}
                 )
                 req_id = str(appr_locked.get("request_id") or conv.get("latest_request_id") or "")
                 orch_locked = await orch_client.send_message(
@@ -429,7 +438,11 @@ def create_channel_app(
                 "approval": otp_res.get("approval"),
             }
 
-        appr = otp_res.get("approval") or await _fetch_cp_approval(req.approval_id) or {}
+        appr = (
+            otp_res.get("approval")
+            or await _fetch_cp_approval(req.approval_id, identity_token=token_str)
+            or {}
+        )
         orch_res: dict[str, Any] | None = None
         if appr.get("status") == "approved" or otp_res.get("approval_status") == "approved":
             orch_res = await _resume_if_approval_ready(conv, req.approval_id, token_str)
@@ -512,7 +525,51 @@ def create_channel_app(
 
         try:
             res = await rec_typed.list_notices(identity_token=token_str, customer_id=claims.sub)
-            return res.model_dump(mode="json")
+            payload = res.model_dump(mode="json")
+            notices = list(payload.get("notices") or [])
+            try:
+                phone_msgs = await cp_typed.list_phone_outbox(
+                    identity_token=token_str,
+                    caller_service="channel",
+                )
+                for pm in phone_msgs:
+                    notices.append(
+                        {
+                            "notice_id": f"phone_{pm['id']}",
+                            "at": pm["at"],
+                            "request_id": pm["request_id"],
+                            "customer_id": pm["customer_id"],
+                            "channel": "sms",
+                            "destination": pm["destination"],
+                            "subject": pm["subject"],
+                            "body": pm["body"],
+                            "body_hash": "",
+                        }
+                    )
+            except ServiceClientError:
+                pass
+            return {"notices": notices}
+        except ServiceClientError as exc:
+            return JSONResponse(
+                status_code=exc.status_code or 502,
+                content={"code": exc.code, "detail": exc.message},
+            )
+
+    @app.get("/phone")
+    async def get_customer_phone(
+        identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+    ) -> Any:
+        try:
+            _, token_str = _require_customer(identity_token)
+        except IdentityTokenError as exc:
+            return JSONResponse(status_code=401, content={"detail": str(exc)})
+
+        try:
+            phone_msgs = await cp_typed.list_phone_outbox(
+                identity_token=token_str,
+                caller_service="channel",
+            )
+            return {"messages": phone_msgs}
         except ServiceClientError as exc:
             return JSONResponse(
                 status_code=exc.status_code or 502,

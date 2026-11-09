@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -338,6 +339,7 @@ def create_servicing_app(
     *,
     agent_card: AgentCard,
     executor: ServicingAgentExecutor,
+    clients: Sequence[Any] | None = None,
 ) -> Starlette:
     """Create an A2A v1.0 Starlette app serving `agent_card` and `executor`."""
     handler = DefaultRequestHandler(
@@ -345,6 +347,19 @@ def create_servicing_app(
         task_store=InMemoryTaskStore(),
         agent_card=agent_card,
     )
+
+    managed_clients: list[Any] = [c for c in (clients or []) if c is not None]
+    rec_client = getattr(executor, "_records_client", None)
+    if rec_client is not None and rec_client not in managed_clients:
+        managed_clients.append(rec_client)
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        yield
+        for client in managed_clients:
+            aclose = getattr(client, "aclose", None)
+            if callable(aclose):
+                await aclose()
 
     async def health(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "healthy", "agent": agent_card.name})
@@ -355,4 +370,6 @@ def create_servicing_app(
         *create_agent_card_routes(agent_card, card_url="/.well-known/agent.json"),
         *create_jsonrpc_routes(handler, "/", enable_v0_3_compat=True),
     ]
-    return Starlette(routes=routes)
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.state.clients = managed_clients
+    return app

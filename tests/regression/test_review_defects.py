@@ -18,10 +18,12 @@ from bank.common.approval import issue_approval_token
 from bank.common.ids import HEADER_SERVICE_KEY
 from bank.common.keys import REPO_ROOT, load_service_keys
 from bank.common.money import MoneyError, parse_money
-from bank.common.store import SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.rules import CoreRuleError, close_customer_account, open_new_account
+from bank.records.server import create_records_app
+from bank.records.store import RECORDS_METADATA, RecordsStore
 from scripts.register_agents import register_all_internal_agents
 from specialists.address_change.address_check import (
     USPS_BASE_URL,
@@ -458,9 +460,9 @@ async def test_p8_approval_card_cleared_on_subsequent_turn_after_approval(
         )
         assert consent_resp.status_code == 200
 
-        notices = await stack.records_store.list_notices("CUST001")
-        otp_notice = next(n for n in notices if n["channel"] in ("sms", "phone"))
-        otp_code = otp_notice["body"].split("is ")[1].split(".")[0].strip()
+        phone_resp = await stack.channel_client.get("/phone", headers=headers)
+        phone_msgs = phone_resp.json()["messages"]
+        otp_code = phone_msgs[-1]["body"].split("is ")[1].split(".")[0].strip()
 
         otp_resp = await stack.channel_client.post(
             f"/conversations/{conv_id}/otp",
@@ -668,45 +670,58 @@ async def test_c1_usps_base_url_and_city_state_or_zip_parameter_rule() -> None:
 async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: Path) -> None:
     """C2: Specialists registered via `register_agents.py` persist across Control Plane restarts."""
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'control_plane.db'}"
-
-    # Instance 1: unseeded registration defaults to pending (no auto-approve)
-    store1 = ControlPlaneStore(backend=SqlBackend(CONTROL_PLANE_METADATA, db_url))
-    await store1.initialize()
-    unreviewed = await register_all_internal_agents(store1)
-    assert all(r["status"] == "pending" for r in unreviewed)
-
-    # Seeded approval record (Dana + COO + card SHA + image digest) approves baseline
-    registered = await register_all_internal_agents(store1, seed_approvals=True)
-    assert len(registered) == 4
-    assert all(
-        r["status"] == "approved"
-        and r["reviewed_by"] == "dana"
-        and r["second_approved_by"] == "coo"
-        for r in registered
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
-    await store1.close()
+    await rec_store.initialize()
+    rec_app = create_records_app(store=rec_store)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        # Instance 1: unseeded registration defaults to pending (no auto-approve)
+        store1 = ControlPlaneStore(
+            backend=SqlBackend(CONTROL_PLANE_METADATA, db_url),
+            records_client=rec_client,
+        )
+        await store1.initialize()
+        unreviewed = await register_all_internal_agents(store1)
+        assert all(r["status"] == "pending" for r in unreviewed)
 
-    # Instance 2: brand-new ControlPlaneStore + FastAPI app over the same SQLite file
-    store2 = ControlPlaneStore(backend=SqlBackend(CONTROL_PLANE_METADATA, db_url))
-    await store2.initialize()
-    try:
-        app2 = create_control_plane_app(store=store2)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app2), base_url="http://control-plane"
-        ) as client2:
-            resp = await client2.get(
-                "/catalog/approved",
-                headers={HEADER_SERVICE_KEY: load_service_keys()["orchestrator"]},
-            )
-            assert resp.status_code == 200
-            agents = resp.json()["agents"]
-            names = {a["name"] for a in agents}
-            assert names == {
-                "address_change",
-                "mail_hold",
-                "open_account",
-                "close_account",
-            }
-            assert all(a["status"] == "approved" for a in agents)
-    finally:
-        await store2.close()
+        # Seeded approval record (Dana + COO + card SHA + image digest) approves baseline
+        registered = await register_all_internal_agents(store1, seed_approvals=True)
+        assert len(registered) == 4
+        assert all(
+            r["status"] == "approved"
+            and r["reviewed_by"] == "dana"
+            and r["second_approved_by"] == "coo"
+            for r in registered
+        )
+        await store1.close()
+
+        # Instance 2: brand-new ControlPlaneStore + FastAPI app over the same SQLite file
+        store2 = ControlPlaneStore(
+            backend=SqlBackend(CONTROL_PLANE_METADATA, db_url),
+            records_client=rec_client,
+        )
+        await store2.initialize()
+        try:
+            app2 = create_control_plane_app(store=store2)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app2), base_url="http://control-plane"
+            ) as client2:
+                resp = await client2.get(
+                    "/catalog/approved",
+                    headers={HEADER_SERVICE_KEY: load_service_keys()["orchestrator"]},
+                )
+                assert resp.status_code == 200
+                agents = resp.json()["agents"]
+                names = {a["name"] for a in agents}
+                assert names == {
+                    "address_change",
+                    "mail_hold",
+                    "open_account",
+                    "close_account",
+                }
+                assert all(a["status"] == "approved" for a in agents)
+        finally:
+            await store2.close()

@@ -51,14 +51,20 @@ async def has_valid_plan_otp_window(
     store: ControlPlaneStore,
     *,
     customer_id: str,
-    conversation_id: str,
+    conversation_id: str | None = None,
+    request_id: str | None = None,
     now_epoch: int | None = None,
 ) -> dict[str, Any] | None:
-    """Return the active step-up OTP record if `customer_id` verified an OTP within 10 minutes."""
+    """Return active step-up OTP record if `customer_id` verified an OTP in the same request."""
     now = now_epoch if now_epoch is not None else int(time.time())
+    where: dict[str, Any] = {"customer_id": customer_id}
+    if request_id is not None:
+        where["request_id"] = request_id
+    elif conversation_id is not None:
+        where["conversation_id"] = conversation_id
     rows = await store.backend.select_rows(
         "plan_otp_windows",
-        where={"customer_id": customer_id, "conversation_id": conversation_id},
+        where=where,
         order_by="id",
         descending=True,
     )
@@ -113,13 +119,22 @@ async def send_approval_otp(
         rem = max(0, max_attempts - int(fresh.get("otp_attempts") or 0))
 
     contact = _lookup_customer_contact(str(row["customer_id"]), store.customers_path)
+    phone_str = str(contact["phone"])
+    last4_phone = phone_str[-4:] if len(phone_str) >= 4 else phone_str
+    await store.add_phone_message(
+        request_id=str(row["request_id"]),
+        customer_id=str(row["customer_id"]),
+        destination=phone_str,
+        subject="Springfield Savings Verification Code",
+        body=f"Your Springfield Savings verification code for {row['action']} is {code}.",
+    )
     await store.send_notice(
         request_id=str(row["request_id"]),
         customer_id=str(row["customer_id"]),
         channel="sms",
-        destination=contact["phone"],
+        destination=phone_str,
         subject="Springfield Savings Verification Code",
-        body=f"Your Springfield Savings verification code for {row['action']} is {code}.",
+        body=f"Verification code sent to phone ending {last4_phone} for {row['action']}.",
     )
     await store.record_event(
         request_id=str(row["request_id"]),
@@ -193,6 +208,7 @@ async def verify_approval_otp(
                         {
                             "customer_id": row["customer_id"],
                             "conversation_id": row["conversation_id"],
+                            "request_id": row["request_id"],
                             "verified_at_epoch": now,
                             "expires_at_epoch": now + window_minutes * 60,
                             "step_record": step_rec,

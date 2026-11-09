@@ -94,7 +94,11 @@ def create_mail_hold_app(
         records_url=records_url or os.getenv("FS_RECORDS_URL"),
         records_client=records_client,
     )
-    return create_servicing_app(agent_card=card, executor=executor)
+    return create_servicing_app(
+        agent_card=card,
+        executor=executor,
+        clients=[core_typed],
+    )
 
 
 def __getattr__(name: str) -> Any:

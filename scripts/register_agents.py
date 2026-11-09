@@ -10,13 +10,15 @@ from typing import Any
 import httpx
 
 from bank.common.clients import ControlPlaneClient
-from bank.common.servicing import agent_card_to_dict
+from bank.common.servicing import agent_card_to_dict, extract_servicing_extension
 from bank.control_plane.catalog import register_internal_agent, seed_catalog_approval
 from bank.control_plane.store import ControlPlaneStore
 from specialists.address_change.server import AGENT_CARD as ADDR_CARD
 from specialists.close_account.server import AGENT_CARD as CLOSE_CARD
 from specialists.mail_hold.server import AGENT_CARD as HOLD_CARD
 from specialists.open_account.server import AGENT_CARD as OPEN_CARD
+
+DEMO_STAFF_PASSWORD = "password123"
 
 DOCKER_URLS: dict[str, str] = {
     "address_change": "http://address-change:8201",
@@ -98,13 +100,86 @@ async def register_all_internal_agents(
     return results
 
 
+async def _approve_agents_via_staff_bff(
+    entries: list[dict[str, Any]],
+    *,
+    bff_url: str,
+    bff_client: httpx.AsyncClient | None = None,
+) -> list[dict[str, Any]]:
+    """Sign in through the UI BFF as `dana` (risk) and `coo` (second approver) and approve cards."""
+    own_client = bff_client is None
+    http = bff_client or httpx.AsyncClient(base_url=bff_url, timeout=15.0)
+    base_prefix = "" if bff_client is not None else bff_url.rstrip("/")
+
+    try:
+        # 1. Sign in as Dana (Risk Lead) and review each pending agent card
+        dana_login = await http.post(
+            f"{base_prefix}/api/session",
+            json={"username": "dana", "password": DEMO_STAFF_PASSWORD},
+        )
+        dana_login.raise_for_status()
+        dana_cookie_val = dana_login.cookies.get("fs_identity", "")
+        dana_headers = {"Cookie": f"fs_identity={dana_cookie_val}"} if dana_cookie_val else {}
+
+        for entry in entries:
+            if entry.get("status") == "approved":
+                continue
+            name = str(entry["name"])
+            ext = extract_servicing_extension(entry["card"])
+            default_scopes = {
+                skill: list(spec.data_scope) for skill, spec in ext.skills.items()
+            }
+            rev_resp = await http.post(
+                f"{base_prefix}/api/staff/catalog/{name}/review",
+                headers=dana_headers,
+                json={
+                    "decision": "approve",
+                    "data_scopes": default_scopes,
+                    "request_id": "req_seed_review",
+                },
+            )
+            rev_resp.raise_for_status()
+
+        # 2. Sign in as COO (second approver) and grant second approval
+        coo_login = await http.post(
+            f"{base_prefix}/api/session",
+            json={"username": "coo", "password": DEMO_STAFF_PASSWORD},
+        )
+        coo_login.raise_for_status()
+        coo_cookie_val = coo_login.cookies.get("fs_identity", "")
+        coo_headers = {"Cookie": f"fs_identity={coo_cookie_val}"} if coo_cookie_val else {}
+
+        approved_rows: list[dict[str, Any]] = []
+        for entry in entries:
+            if entry.get("status") == "approved":
+                approved_rows.append(entry)
+                continue
+            name = str(entry["name"])
+            sec_resp = await http.post(
+                f"{base_prefix}/api/staff/catalog/{name}/second-approval",
+                headers=coo_headers,
+                json={
+                    "decision": "approve",
+                    "request_id": "req_seed_second_approval",
+                },
+            )
+            sec_resp.raise_for_status()
+            approved_rows.append(sec_resp.json())
+        return approved_rows
+    finally:
+        if own_client:
+            await http.aclose()
+
+
 async def register_vendor_via_http(
     control_plane_url: str,
     vendor_url: str,
     *,
     seed_approvals: bool = False,
+    ui_url: str | None = None,
     client: httpx.AsyncClient | None = None,
     vendor_client: httpx.AsyncClient | None = None,
+    ui_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """Fetch signed vendor card from `vendor_url` and register with `registrar` key."""
     cp_client = ControlPlaneClient(
@@ -127,10 +202,20 @@ async def register_vendor_via_http(
         entry = await cp_client.upload_vendor_card(
             card=signed_card,
             request_id="req_seed_vendor",
-            seed_approval=seed_approvals,
             caller_service="registrar",
         )
-        return entry.model_dump(mode="json")
+        row = entry.model_dump(mode="json")
+        if seed_approvals and row.get("status") != "approved":
+            effective_bff = ui_url or os.getenv("FS_UI_URL") or control_plane_url
+            has_ui_url = bool(ui_url or os.getenv("FS_UI_URL"))
+            effective_client = ui_client or (client if not has_ui_url else None)
+            approved = await _approve_agents_via_staff_bff(
+                [row],
+                bff_url=effective_bff,
+                bff_client=effective_client,
+            )
+            row = approved[0]
+        return row
     finally:
         if own_vclient:
             await vhttp.aclose()
@@ -144,8 +229,10 @@ async def register_all_via_http(
     image_digest: str = "sha256:pass_b_v1",
     seed_approvals: bool = False,
     vendor_url: str | None = None,
+    ui_url: str | None = None,
     client: httpx.AsyncClient | None = None,
     vendor_client: httpx.AsyncClient | None = None,
+    ui_client: httpx.AsyncClient | None = None,
 ) -> list[dict[str, Any]]:
     """Register all internal specialists (and optional vendor) via HTTP using `registrar` key."""
     cp_client = ControlPlaneClient(
@@ -161,7 +248,6 @@ async def register_all_via_http(
                 card=card_dict,
                 image_digest=f"{image_digest}:{name}",
                 request_id="req_seed_catalog",
-                seed_approval=seed_approvals,
                 caller_service="registrar",
             )
             results.append(entry.model_dump(mode="json"))
@@ -170,11 +256,23 @@ async def register_all_via_http(
             vrow = await register_vendor_via_http(
                 control_plane_url,
                 vendor_url,
-                seed_approvals=seed_approvals,
+                seed_approvals=False,
+                ui_url=ui_url,
                 client=client,
                 vendor_client=vendor_client,
+                ui_client=ui_client,
             )
             results.append(vrow)
+
+        if seed_approvals:
+            effective_bff = ui_url or os.getenv("FS_UI_URL") or control_plane_url
+            has_ui_url = bool(ui_url or os.getenv("FS_UI_URL"))
+            effective_client = ui_client or (client if not has_ui_url else None)
+            results = await _approve_agents_via_staff_bff(
+                results,
+                bff_url=effective_bff,
+                bff_client=effective_client,
+            )
     finally:
         await cp_client.aclose()
     return results
@@ -188,10 +286,15 @@ def main() -> None:
         help="Base URL of the Control Plane service",
     )
     parser.add_argument(
+        "--ui-url",
+        default=os.getenv("FS_UI_URL"),
+        help="Base URL of the UI BFF service for Dana/COO four-eyes sign-in",
+    )
+    parser.add_argument(
         "--seed-approvals",
         action="store_true",
         default=False,
-        help="Seed baseline review (Dana) and second approval (COO) records into the audit trail",
+        help="Sign in through UI BFF as Dana and COO and approve registered catalog entries",
     )
     parser.add_argument(
         "--docker",
@@ -217,6 +320,7 @@ def main() -> None:
             image_digest=args.image_digest,
             seed_approvals=args.seed_approvals,
             vendor_url=args.vendor_url,
+            ui_url=args.ui_url,
         )
     )
     names = ", ".join(f"{r['name']} ({r['status']})" for r in rows)

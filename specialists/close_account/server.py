@@ -87,8 +87,9 @@ def create_close_account_app(
     fail_in_close_hook: Callable[[], None] | None = None,
 ) -> Starlette:
     card = build_close_account_card(agent_url) if agent_url else AGENT_CARD
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
     workflow = build_close_account_workflow(
-        core_client=core_client,
+        core_client=core_typed,
         core_url=core_url,
         fail_in_close_hook=fail_in_close_hook,
     )
@@ -98,7 +99,11 @@ def create_close_account_app(
         records_url=records_url or os.getenv("FS_RECORDS_URL"),
         records_client=records_client,
     )
-    return create_servicing_app(agent_card=card, executor=executor)
+    return create_servicing_app(
+        agent_card=card,
+        executor=executor,
+        clients=[core_typed],
+    )
 
 
 def __getattr__(name: str) -> Any:

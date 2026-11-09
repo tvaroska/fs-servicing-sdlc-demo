@@ -369,8 +369,33 @@ def build_close_account_workflow(
                 )
                 ctx.state["card_cancel_done"] = True
                 ctx.state["card_cancel_receipt"] = card_rcpt.model_dump(mode="json")
-            except ServiceClientError:
-                pass
+            except ServiceClientError as exc:
+                close_rcpt = dict(ctx.state.get("close_receipt") or {})
+                transfer_rcpt = ctx.state.get("transfer_receipt")
+                partial_res = ServiceResult(
+                    status="refused",
+                    code="card_cancel_failed_partial",
+                    errors=[
+                        f"Account closed, but linked debit card cancellation failed: {exc.message}"
+                    ],
+                    values=approved_values,
+                    receipt={
+                        **close_rcpt,
+                        "transfer_receipt": transfer_rcpt,
+                        "card_cancel_receipt": None,
+                    },
+                    facts={
+                        "partial_failure": True,
+                        "handoff_required": True,
+                        "failed_step": "cancel_card",
+                        "debit_card_token": debit_card_token,
+                        "transferred_amount": approved_values["amount"],
+                        "payout_account_id": approved_values["payout_account_id"],
+                    },
+                ).model_dump(mode="json", exclude_none=True)
+                ctx.state["service_result"] = partial_res
+                ctx.state["workflow_halted"] = True
+                return partial_res
 
         close_receipt = dict(ctx.state.get("close_receipt") or {})
         transfer_receipt = ctx.state.get("transfer_receipt")

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from sqlalchemy import (
     Column,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     asc,
     delete,
     desc,
+    event,
     func,
     insert,
     select,
@@ -28,6 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 @runtime_checkable
 class StorageTransaction(Protocol):
     """Transactional table operations bound to an open atomic unit of work."""
+
+    in_transaction: Literal[True]
 
     async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
         """Insert a row inside the active transaction."""
@@ -84,7 +88,7 @@ class StorageTransaction(Protocol):
 
 
 @runtime_checkable
-class StorageBackend(StorageTransaction, Protocol):
+class StorageBackend(Protocol):
     """Dialect-agnostic async persistence protocol over named relational tables."""
 
     async def initialize(self) -> None:
@@ -99,9 +103,64 @@ class StorageBackend(StorageTransaction, Protocol):
         """Open an atomic read-modify-write transaction that rolls back on error."""
         ...
 
+    async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Insert a row in a standalone atomic operation."""
+        ...
+
+    async def select_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+        order_by: str | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Select matching rows."""
+        ...
+
+    async def select_one(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        """Select a single matching row."""
+        ...
+
+    async def update_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+        values: Mapping[str, Any],
+    ) -> int:
+        """Update matching rows in a standalone atomic operation."""
+        ...
+
+    async def delete_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any],
+    ) -> int:
+        """Delete matching rows in a standalone atomic operation."""
+        ...
+
+    async def count_rows(
+        self,
+        table_name: str,
+        *,
+        where: Mapping[str, Any] | None = None,
+    ) -> int:
+        """Count matching rows."""
+        ...
+
 
 class _InMemoryTransaction:
     """Unlocked transactional view over an `InMemoryBackend` holding `self._lock`."""
+
+    in_transaction: Literal[True] = True
 
     def __init__(self, backend: InMemoryBackend) -> None:
         self._backend = backend
@@ -167,6 +226,9 @@ class InMemoryBackend:
     def __init__(self, metadata: MetaData) -> None:
         self._metadata = metadata
         self._lock = asyncio.Lock()
+        self._in_tx: contextvars.ContextVar[bool] = contextvars.ContextVar(
+            f"in_memory_tx_{id(self)}", default=False
+        )
         self._tables: dict[str, list[dict[str, Any]]] = {}
         self._counters: dict[str, int] = {}
 
@@ -321,16 +383,23 @@ class InMemoryBackend:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[StorageTransaction]:
-        async with self._lock:
-            snap_tables = copy.deepcopy(self._tables)
-            snap_counters = dict(self._counters)
-            tx = _InMemoryTransaction(self)
-            try:
-                yield tx
-            except Exception:
-                self._tables = snap_tables
-                self._counters = snap_counters
-                raise
+        if self._in_tx.get():
+            msg = "Nested transactions are not supported"
+            raise RuntimeError(msg)
+        token = self._in_tx.set(True)
+        try:
+            async with self._lock:
+                snap_tables = copy.deepcopy(self._tables)
+                snap_counters = dict(self._counters)
+                tx = _InMemoryTransaction(self)
+                try:
+                    yield tx
+                except BaseException:
+                    self._tables = snap_tables
+                    self._counters = snap_counters
+                    raise
+        finally:
+            self._in_tx.reset(token)
 
     async def insert_row(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
         async with self._lock:
@@ -394,6 +463,8 @@ class InMemoryBackend:
 
 class _SqlTransaction:
     """SQLAlchemy 2.0 Core transactional view bound to a single `AsyncConnection`."""
+
+    in_transaction: Literal[True] = True
 
     def __init__(self, backend: SqlBackend, conn: AsyncConnection) -> None:
         self._backend = backend
@@ -465,8 +536,34 @@ class SqlBackend:
     ) -> None:
         self._metadata = metadata
         self._database_url = self._normalize_async_url(database_url)
-        self._engine: AsyncEngine = create_async_engine(self._database_url, future=True)
+        connect_args: dict[str, Any] = (
+            {"timeout": 30.0} if self._database_url.startswith("sqlite") else {}
+        )
+        self._engine: AsyncEngine = create_async_engine(
+            self._database_url, future=True, connect_args=connect_args
+        )
+        if self._database_url.startswith("sqlite"):
+            self._configure_sqlite_engine()
         self._tx_lock = asyncio.Lock()
+        self._in_tx: contextvars.ContextVar[bool] = contextvars.ContextVar(
+            f"sql_tx_{id(self)}", default=False
+        )
+
+    def _configure_sqlite_engine(self) -> None:
+        is_file_db = ":memory:" not in self._database_url
+
+        @event.listens_for(self._engine.sync_engine, "connect")
+        def _do_connect(dbapi_connection: Any, _connection_record: Any) -> None:
+            dbapi_connection.isolation_level = None
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA busy_timeout = 30000")
+            if is_file_db:
+                cursor.execute("PRAGMA journal_mode = WAL")
+            cursor.close()
+
+        @event.listens_for(self._engine.sync_engine, "begin")
+        def _do_begin(conn: Any) -> None:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
 
     @staticmethod
     def _normalize_async_url(url: str) -> str:
@@ -499,8 +596,15 @@ class SqlBackend:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[StorageTransaction]:
-        async with self._tx_lock, self._engine.begin() as conn:
-            yield _SqlTransaction(self, conn)
+        if self._in_tx.get():
+            msg = "Nested transactions are not supported"
+            raise RuntimeError(msg)
+        token = self._in_tx.set(True)
+        try:
+            async with self._tx_lock, self._engine.begin() as conn:
+                yield _SqlTransaction(self, conn)
+        finally:
+            self._in_tx.reset(token)
 
     async def _insert_row_on_conn(
         self,

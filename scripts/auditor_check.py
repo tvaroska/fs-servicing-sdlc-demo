@@ -16,6 +16,7 @@ import httpx
 from bank.common.clients import (
     ControlPlaneClient,
     CoreClient,
+    EgressClient,
     RecordsClient,
     ServiceClientError,
 )
@@ -23,6 +24,7 @@ from bank.common.keys import load_egress_keys, load_public_key_pem
 from bank.common.store import SqlBackend
 from bank.control_plane.store import CONTROL_PLANE_METADATA
 from bank.core.store import CORE_METADATA
+from bank.records.anchor import get_anchor_log_path
 from bank.records.auditor import evaluate_audit_bundle, render_auditor_html
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
@@ -34,7 +36,7 @@ async def _run_against_db_dir(db_dir: Path, anchor_path: Path | None) -> dict[st
         rec_db = db_dir / "rec.db"
     rec_store = RecordsStore(
         backend=SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{rec_db}"),
-        anchor_path=resolved_anchor if resolved_anchor.is_file() else None,
+        anchor_path=resolved_anchor,
     )
     await rec_store.initialize()
     export_data = await rec_store.export_all(viewer_role="auditor")
@@ -80,12 +82,15 @@ async def _run_against_http(
     core_url: str | None,
     vendor_url: str | None,
     *,
+    egress_url: str | None = None,
     anchor_path: Path | None = None,
     records_client: httpx.AsyncClient | None = None,
     control_plane_client: httpx.AsyncClient | None = None,
     core_client: httpx.AsyncClient | None = None,
+    egress_client: httpx.AsyncClient | None = None,
     vendor_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
+    resolved_anchor = get_anchor_log_path(anchor_path)
     rec_typed = RecordsClient(
         http_client=records_client,
         base_url=records_url,
@@ -107,6 +112,15 @@ async def _run_against_http(
             caller_agent="auditor",
         )
         if (core_url or core_client is not None)
+        else None
+    )
+    egress_typed = (
+        EgressClient(
+            http_client=egress_client,
+            base_url=egress_url,
+            caller_agent="auditor",
+        )
+        if (egress_url or egress_client is not None)
         else None
     )
 
@@ -132,7 +146,14 @@ async def _run_against_http(
                 core_receipts = None
 
         vendor_recon: dict[str, Any] | None = None
-        if vendor_url or vendor_client is not None:
+        if egress_typed is not None:
+            try:
+                vendor_recon = await egress_typed.get_vendor_reconciliation(
+                    "card_services", caller_agent="auditor"
+                )
+            except (ServiceClientError, KeyError, FileNotFoundError):
+                vendor_recon = None
+        elif vendor_url or vendor_client is not None:
             cred = load_egress_keys().get("card_vendor_credential", "")
             hdrs = {"Authorization": f"Bearer {cred}"}
             own_vclient = vendor_client is None
@@ -157,11 +178,13 @@ async def _run_against_http(
             await cp_typed.aclose()
         if core_typed is not None:
             await core_typed.aclose()
+        if egress_typed is not None:
+            await egress_typed.aclose()
 
     pub_pem = load_public_key_pem("records_signing")
     return evaluate_audit_bundle(
         export_data,
-        anchor_path=anchor_path,
+        anchor_path=resolved_anchor,
         public_key_pem=pub_pem,
         catalog_entries=catalog_entries,
         core_receipts=core_receipts,
@@ -239,6 +262,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Core Banking HTTP URL for receipt reconciliation.",
     )
     parser.add_argument(
+        "--egress-url",
+        default=os.getenv("FS_EGRESS_URL"),
+        help="Egress Guard HTTP URL for vendor reconciliation.",
+    )
+    parser.add_argument(
         "--vendor-url",
         default=os.getenv("FS_CARD_VENDOR_URL", "http://localhost:8401"),
         help="Card vendor HTTP URL for reconciliation.",
@@ -266,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.control_plane_url,
                 args.core_url,
                 args.vendor_url,
+                egress_url=args.egress_url,
                 anchor_path=args.anchor_path,
             )
         )

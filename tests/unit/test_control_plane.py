@@ -207,7 +207,7 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     close_appr = (
         await client.post(
             "/approvals",
-            headers=orch_hdrs,
+            headers={**orch_hdrs, **cust_hdrs},
             json={
                 "request_id": "req_uc3",
                 "conversation_id": "conv_uc3",
@@ -289,7 +289,7 @@ async def test_staff_queue_callback_gate_enforced(cp_env: dict) -> None:
     appr = (
         await client.post(
             "/approvals",
-            headers=orch_hdrs,
+            headers={**orch_hdrs, HEADER_IDENTITY: cust_token},
             json={
                 "request_id": "req_close_cb",
                 "conversation_id": "conv_close_cb",

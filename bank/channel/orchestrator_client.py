@@ -110,6 +110,19 @@ class OrchestratorClient:
             if artifact_data:
                 break
 
+        if not artifact_data:
+            return {
+                "task_id": resolved_task_id,
+                "status": "failed",
+                "code": "missing_orchestrator_artifact",
+                "response": "Orchestrator returned no servicing artifact.",
+                "question": None,
+                "approval_card": None,
+                "approval_form": None,
+                "receipts": [],
+                "handoff": None,
+            }
+
         return {
             "task_id": resolved_task_id,
             "status": str(artifact_data.get("status") or "completed"),

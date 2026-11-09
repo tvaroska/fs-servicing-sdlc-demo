@@ -121,6 +121,12 @@ async def register_internal_agent(
 
     existing = await store.backend.select_one("catalog", where={"name": card_model.name})
     if existing is not None:
+        if existing.get("kind") == "vendor":
+            msg = (
+                f"Cannot overwrite vendor catalog entry {card_model.name!r} "
+                "with unsigned internal registration"
+            )
+            raise ValueError(msg)
         unchanged = (
             existing.get("card_sha") == card_sha and existing.get("image_digest") == image_digest
         )
@@ -210,6 +216,17 @@ async def seed_catalog_approval(
 
     ext = extract_servicing_extension(reg["card"])
     default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
+    from bank.common.identity import issue_identity_token
+
+    dana_token: str | None = None
+    coo_token: str | None = None
+    try:
+        dana_token = issue_identity_token(reviewer_id, "risk")
+        coo_token = issue_identity_token(second_approver_id, "coo")
+    except (RuntimeError, ValueError, OSError):
+        dana_token = None
+        coo_token = None
+
     await review_catalog_agent(
         store,
         name=str(reg["name"]),
@@ -217,6 +234,7 @@ async def seed_catalog_approval(
         decision="approve",
         data_scopes=default_scopes,
         request_id=request_id,
+        identity_token=dana_token,
     )
     return await second_approve_catalog_agent(
         store,
@@ -224,6 +242,7 @@ async def seed_catalog_approval(
         approver_id=second_approver_id,
         decision="approve",
         request_id=request_id,
+        identity_token=coo_token,
     )
 
 

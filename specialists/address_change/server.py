@@ -90,11 +90,15 @@ def create_address_change_app(
     agent_url: str | None = None,
 ) -> Starlette:
     card = build_address_change_card(agent_url) if agent_url else AGENT_CARD
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
+    egress_typed = EgressClient.coerce(
+        egress_client, base_url=egress_url, caller_agent=AGENT_NAME
+    )
     adk_agent = build_address_change_agent(
         verifier=verifier,
-        core_client=core_client,
+        core_client=core_typed,
         core_url=core_url,
-        egress_client=egress_client,
+        egress_client=egress_typed,
         egress_url=egress_url,
         llm=llm,
     )
@@ -104,7 +108,11 @@ def create_address_change_app(
         records_url=records_url or os.getenv("FS_RECORDS_URL"),
         records_client=records_client,
     )
-    return create_servicing_app(agent_card=card, executor=executor)
+    return create_servicing_app(
+        agent_card=card,
+        executor=executor,
+        clients=[core_typed, egress_typed],
+    )
 
 
 def __getattr__(name: str) -> Any:

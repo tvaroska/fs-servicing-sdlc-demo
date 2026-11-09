@@ -118,6 +118,7 @@ async def create_approval(
         store,
         customer_id=customer_id,
         conversation_id=conversation_id,
+        request_id=request_id,
         now_epoch=now_epoch,
     )
     decision = store.policy.decide(

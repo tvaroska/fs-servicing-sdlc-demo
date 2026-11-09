@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
+from bank.records.chain import compute_table_row_hash, sign_event_hash
 from bank.records.store import RecordsStore
 
 DEFAULT_PROMPT_RETENTION_DAYS = 90
@@ -23,8 +24,6 @@ async def purge_expired_prompts(store: RecordsStore) -> int:
         if row.get("purged"):
             continue
         raw_at = str(row.get("at") or "")
-        from datetime import UTC, datetime
-
         try:
             parsed_at = datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
         except ValueError:
@@ -32,6 +31,14 @@ async def purge_expired_prompts(store: RecordsStore) -> int:
         if parsed_at.tzinfo is None:
             parsed_at = parsed_at.replace(tzinfo=UTC)
         if parsed_at <= cutoff:
+            updated_row = {
+                **row,
+                "prompt_messages": None,
+                "response_text": None,
+                "purged": True,
+            }
+            new_hash = compute_table_row_hash("model_calls", updated_row)
+            new_sig = sign_event_hash(new_hash, private_key_pem=store._private_key_pem)
             await store.backend.update_rows(
                 "model_calls",
                 where={"id": row["id"]},
@@ -39,7 +46,17 @@ async def purge_expired_prompts(store: RecordsStore) -> int:
                     "prompt_messages": None,
                     "response_text": None,
                     "purged": True,
+                    "row_hash": new_hash,
+                    "sig": new_sig,
                 },
             )
             purged_count += 1
+    await store._insert_signed_row(
+        "retention_purges",
+        {
+            "at": reference_now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "cutoff": cutoff.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "purged_count": purged_count,
+        },
+    )
     return purged_count

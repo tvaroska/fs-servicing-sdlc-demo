@@ -107,8 +107,8 @@ def create_core_app(
         backend = SqlBackend(CORE_METADATA, db_url) if db_url else None
         core_store = CoreStore(
             backend=backend,
-            records_url=os.getenv("FS_RECORDS_URL"),
-            control_plane_url=os.getenv("FS_CONTROL_PLANE_URL"),
+            records_url=os.getenv("FS_RECORDS_URL", "http://localhost:8010"),
+            control_plane_url=os.getenv("FS_CONTROL_PLANE_URL", "http://localhost:8000"),
         )
     else:
         core_store = store
@@ -146,7 +146,6 @@ def create_core_app(
                 identity_token,
                 expected_customer_id=customer_id,
                 agent_name=agent_name,
-                allow_trusted_service_read=True,
                 request_id=request_id,
             )
             return await get_customer_handles(core_store, customer_id)
@@ -169,7 +168,6 @@ def create_core_app(
                 identity_token,
                 expected_customer_id=customer_id,
                 agent_name=agent_name,
-                allow_trusted_service_read=True,
                 request_id=request_id,
             )
             return await get_customer_facts(core_store, customer_id)

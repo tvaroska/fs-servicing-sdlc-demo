@@ -255,11 +255,12 @@ async def decide_and_record(
         request_id=request_id,
     )
     reused = None
-    if customer_id and conversation_id:
+    if customer_id and (request_id or conversation_id):
         reused = await has_valid_plan_otp_window(
             store,
             customer_id=customer_id,
             conversation_id=conversation_id,
+            request_id=request_id,
         )
     decision: PolicyDecision = store.policy.decide(
         action,

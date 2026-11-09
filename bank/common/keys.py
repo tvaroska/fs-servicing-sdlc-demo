@@ -73,6 +73,8 @@ MODEL_AGENT_NAMES: tuple[str, ...] = (
 EGRESS_KEY_NAMES: tuple[str, ...] = (
     "orchestrator",
     "address_change",
+    "records",
+    "auditor",
     "card_vendor_credential",
 )
 
@@ -423,6 +425,17 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
         services_dir / "card_vendor.yaml",
         yaml.safe_dump(
             {"card_vendor_credential": egress_keys["card_vendor_credential"]},
+            sort_keys=True,
+        ),
+    )
+    _write_secret_file(
+        services_dir / "ui.yaml",
+        yaml.safe_dump(
+            {
+                "web_identity_private_pem": (target / "web_identity.ed25519").read_text(
+                    encoding="utf-8"
+                )
+            },
             sort_keys=True,
         ),
     )

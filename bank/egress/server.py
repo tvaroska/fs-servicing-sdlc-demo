@@ -29,7 +29,11 @@ from bank.common.ids import (
     HEADER_IDENTITY,
     HEADER_REQUEST_ID,
 )
-from bank.common.keys import load_public_key_pem, require_service_keys_present
+from bank.common.keys import (
+    load_egress_keys,
+    load_public_key_pem,
+    require_service_keys_present,
+)
 from bank.control_plane.policy import PolicyEngine
 from bank.egress.rules import EgressRuleEngine, EgressViolationError
 from bank.egress.usps import forward_usps_address_lookup, validate_usps_query_params
@@ -206,24 +210,21 @@ def create_egress_app(
         conversation_id: str,
         exc: EgressViolationError,
     ) -> None:
-        try:
-            await rec_typed.append_event(
-                AuditEventCreate(
-                    request_id=request_id,
-                    conversation_id=conversation_id,
-                    type="blocked_attempt",
-                    data={
-                        "code": exc.code,
-                        "message": exc.message,
-                        "source_agent": exc.source_agent,
-                        "destination": exc.destination,
-                        "over_shared_fields": exc.over_shared_fields,
-                    },
-                ),
-                caller_service="egress",
-            )
-        except ServiceClientError:
-            pass
+        await rec_typed.append_event(
+            AuditEventCreate(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                type="blocked_attempt",
+                data={
+                    "code": exc.code,
+                    "message": exc.message,
+                    "source_agent": exc.source_agent,
+                    "destination": exc.destination,
+                    "over_shared_fields": exc.over_shared_fields,
+                },
+            ),
+            caller_service="egress",
+        )
 
     async def _record_outside_call(
         *,
@@ -360,11 +361,21 @@ def create_egress_app(
                     request_id=effective_req_id,
                 )
         except EgressViolationError as exc:
-            await _record_blocked_attempt(
-                request_id=fallback_req_id,
-                conversation_id=fallback_conv_id,
-                exc=exc,
-            )
+            try:
+                await _record_blocked_attempt(
+                    request_id=fallback_req_id,
+                    conversation_id=fallback_conv_id,
+                    exc=exc,
+                )
+            except ServiceClientError as rec_exc:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "code": "audit_ledger_unavailable",
+                        "message": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                        "detail": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                    },
+                )
             return JSONResponse(
                 status_code=exc.status_code,
                 content={
@@ -431,11 +442,21 @@ def create_egress_app(
                 source_agent=source_agent,
             )
         except EgressViolationError as exc:
-            await _record_blocked_attempt(
-                request_id=effective_req_id,
-                conversation_id=effective_conv_id,
-                exc=exc,
-            )
+            try:
+                await _record_blocked_attempt(
+                    request_id=effective_req_id,
+                    conversation_id=effective_conv_id,
+                    exc=exc,
+                )
+            except ServiceClientError as rec_exc:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "code": "audit_ledger_unavailable",
+                        "message": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                        "detail": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                    },
+                )
             return JSONResponse(
                 status_code=exc.status_code,
                 content={
@@ -459,6 +480,74 @@ def create_egress_app(
             status_code=status_code,
         )
         return JSONResponse(status_code=status_code, content=body)
+
+    @app.get("/vendor/{agent}/reconciliation")
+    async def get_vendor_reconciliation(
+        agent: str,
+        egress_key: str | None = Header(default=None, alias=HEADER_EGRESS_KEY),
+        req_id_hdr: str | None = Header(default=None, alias=HEADER_REQUEST_ID),
+        conv_id_hdr: str | None = Header(default=None, alias=HEADER_CONVERSATION_ID),
+    ) -> JSONResponse:
+        effective_req_id = req_id_hdr or "req_reconciliation"
+        effective_conv_id = conv_id_hdr or "conv_reconciliation"
+        destination = f"vendor:{agent}"
+        try:
+            revoked_hashes = await _get_revoked_key_hashes()
+            source_agent = engine.resolve_source_agent(
+                egress_key, revoked_key_hashes=revoked_hashes
+            )
+            engine.check_destination_allowed(source_agent, destination)
+        except EgressViolationError as exc:
+            try:
+                await _record_blocked_attempt(
+                    request_id=effective_req_id,
+                    conversation_id=effective_conv_id,
+                    exc=exc,
+                )
+            except ServiceClientError as rec_exc:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "code": "audit_ledger_unavailable",
+                        "message": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                        "detail": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                    },
+                )
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={
+                    "code": exc.code,
+                    "message": exc.message,
+                    "detail": exc.message,
+                },
+            )
+
+        target_url = v_urls.get(agent)
+        if not target_url and not (vendor_clients and agent in vendor_clients):
+            return JSONResponse(
+                status_code=403,
+                content={"code": "unconfigured_vendor_url", "message": "Vendor URL not configured"},
+            )
+
+        cred = load_egress_keys(secrets_dir).get("card_vendor_credential", "")
+        hdrs = {"Authorization": f"Bearer {cred}"}
+        named_client = vendor_clients.get(agent) if vendor_clients else None
+        try:
+            if named_client is not None:
+                v_resp = await named_client.get("/reconciliation", headers=hdrs)
+            else:
+                v_resp = await vendor_a2a._pool.get(
+                    f"{(target_url or '').rstrip('/')}/reconciliation",
+                    headers=hdrs,
+                )
+            resp_code = v_resp.status_code
+            resp_json = v_resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            return JSONResponse(
+                status_code=502,
+                content={"code": "vendor_reconciliation_failed", "message": str(exc)},
+            )
+        return JSONResponse(status_code=resp_code, content=resp_json)
 
     return app
 

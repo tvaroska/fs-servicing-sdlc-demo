@@ -60,6 +60,7 @@ def evaluate_audit_bundle(
     agent_outbound: list[dict[str, Any]] = list(export_data.get("agent_outbound") or [])
     agent_inbound: list[dict[str, Any]] = list(export_data.get("agent_inbound") or [])
     notices: list[dict[str, Any]] = list(export_data.get("notices") or [])
+    retention_purges: list[dict[str, Any]] = list(export_data.get("retention_purges") or [])
 
     # 1. Recompute event chain + ALL non-event table signatures + anchors locally
     chain_res = verify_event_chain(events, public_key_pem=public_key_pem)
@@ -71,6 +72,7 @@ def evaluate_audit_bundle(
         "agent_outbound": agent_outbound,
         "agent_inbound": agent_inbound,
         "notices": notices,
+        "retention_purges": retention_purges,
     }
     for table_name in TABLE_SIGNED_FIELDS:
         t_errs = verify_signed_table_rows(
@@ -93,6 +95,7 @@ def evaluate_audit_bundle(
         anchor_path=anchor_path,
         public_key_pem=public_key_pem,
         now=now,
+        require_anchor=True,
     )
     chain_valid = len(chain_errors) == 0
     anchors_valid = bool(anchor_res.get("anchors_valid", False))

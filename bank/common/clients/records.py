@@ -57,6 +57,7 @@ class AuditExportResponse(BaseModel):
     agent_outbound: list[dict[str, Any]] = Field(default_factory=list)
     agent_inbound: list[dict[str, Any]] = Field(default_factory=list)
     notices: list[dict[str, Any]] = Field(default_factory=list)
+    retention_purges: list[dict[str, Any]] = Field(default_factory=list)
     verify: dict[str, Any] = Field(default_factory=dict)
 
 

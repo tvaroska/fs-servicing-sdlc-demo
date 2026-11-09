@@ -2,6 +2,12 @@ sources:
   orchestrator:
     allowed_destinations:
       - "vendor:card_services"
+  records:
+    allowed_destinations:
+      - "vendor:card_services"
+  auditor:
+    allowed_destinations:
+      - "vendor:card_services"
   address_change:
     allowed_destinations:
       - "usps:address"

@@ -79,6 +79,7 @@ def verify_anchors_against_events(
     anchor_path: Path | None = None,
     public_key_pem: bytes | None = None,
     now: datetime | None = None,
+    require_anchor: bool = False,
 ) -> dict[str, Any]:
     """Verify anchor signatures, event matches, and <= 24h anchor freshness."""
     anchors = read_anchors(anchor_path)
@@ -86,16 +87,23 @@ def verify_anchors_against_events(
     errors: list[str] = []
     reference_now = now or datetime.now(UTC)
 
-    if not anchors and events:
-        oldest = min(
-            (_parse_iso_utc(str(ev.get("at") or "")) for ev in events),
-            key=lambda d: d or reference_now,
-            default=None,
-        )
-        if oldest is not None and (reference_now - oldest) > ANCHOR_MAX_UNANCHORED_AGE:
-            errors.append(
-                "Zero daily anchors recorded while audit events are older than 24 hours"
+    if not anchors:
+        if require_anchor:
+            errors.append("No anchors found in anchor log")
+        if events:
+            oldest = min(
+                (_parse_iso_utc(str(ev.get("at") or "")) for ev in events),
+                key=lambda d: d or reference_now,
+                default=None,
             )
+            if oldest is not None and (reference_now - oldest) > ANCHOR_MAX_UNANCHORED_AGE:
+                errors.append(
+                    "Zero daily anchors recorded while audit events are older than 24 hours"
+                )
+    else:
+        newest_dt = _parse_iso_utc(str(anchors[-1].get("anchored_at") or ""))
+        if newest_dt is None or (reference_now - newest_dt) > ANCHOR_MAX_UNANCHORED_AGE:
+            errors.append("Latest anchor is older than 24 hours")
 
     for anchor in anchors:
         seq = int(anchor.get("seq", -1))

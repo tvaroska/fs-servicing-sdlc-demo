@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -146,6 +145,17 @@ NOTICES_TABLE = Table(
     Column("sig", Text, nullable=False),
 )
 
+RETENTION_PURGES_TABLE = Table(
+    "retention_purges",
+    RECORDS_METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", String(64), nullable=False),
+    Column("cutoff", String(64), nullable=False),
+    Column("purged_count", Integer, nullable=False),
+    Column("row_hash", String(64), nullable=False),
+    Column("sig", Text, nullable=False),
+)
+
 OPS_VISIBLE_EVENT_TYPES: frozenset[str] = frozenset(
     {
         "approval_requested",
@@ -177,8 +187,8 @@ def _default_policy_hash() -> str:
 def _build_default_versions() -> dict[str, Any]:
     return {
         "policy_hash": _default_policy_hash(),
-        "model_alias": os.getenv("FS_MODEL", "fs-default"),
-        "model_upstream": os.getenv("FS_MODEL_UPSTREAM", "scripted"),
+        "model_alias": "fs-default",
+        "model_upstream": "none",
         "agent_cards": {},
         "image_digests": {},
     }
@@ -310,9 +320,29 @@ class RecordsStore:
         merged_versions = {
             **_build_default_versions(),
             **provider_versions,
-            **model.versions,
         }
         async with self._append_lock, self.backend.transaction() as tx:
+            req_mc = await tx.select_rows(
+                "model_calls",
+                where={"request_id": model.request_id},
+                order_by="id",
+                descending=True,
+                limit=1,
+            )
+            if not req_mc:
+                req_mc = await tx.select_rows(
+                    "model_calls",
+                    order_by="id",
+                    descending=True,
+                    limit=1,
+                )
+            if req_mc:
+                merged_versions["model_alias"] = str(
+                    req_mc[0].get("model_alias") or "fs-default"
+                )
+                merged_versions["model_upstream"] = str(
+                    req_mc[0].get("model_upstream") or "none"
+                )
             existing = await tx.select_rows(
                 "events",
                 order_by="seq",
@@ -435,6 +465,9 @@ class RecordsStore:
         destination = str(payload.get("destination") or "")
         subject = str(payload.get("subject") or "Springfield Savings Notice")
         body = str(payload.get("body") or "")
+        if channel in {"sms", "phone"} and _OTP_DIGITS_RE.search(body):
+            msg = "One-time verification codes must never be stored in records notice bodies"
+            raise ValueError(msg)
         at_str = self._now_iso()
 
         row = await self._insert_signed_row(
@@ -637,6 +670,7 @@ class RecordsStore:
             _redact_staff_notice(n)
             for n in await self.backend.select_rows("notices", order_by="id")
         ]
+        retention_purges = await self.backend.select_rows("retention_purges", order_by="id")
         verify = await self.verify_all()
         return {
             "events": events,
@@ -645,5 +679,6 @@ class RecordsStore:
             "agent_outbound": agent_outbound,
             "agent_inbound": agent_inbound,
             "notices": notices,
+            "retention_purges": retention_purges,
             "verify": verify,
         }

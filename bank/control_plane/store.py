@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import yaml
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
 from bank.common.clients import (
@@ -17,7 +18,7 @@ from bank.common.clients import (
     ServiceClientError,
 )
 from bank.common.events import AuditEventCreate, NoticeWrite
-from bank.common.keys import require_service_keys_present
+from bank.common.keys import REPO_ROOT, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.control_plane.policy import PolicyEngine
 
@@ -81,6 +82,7 @@ PLAN_OTP_WINDOWS_TABLE = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("customer_id", String(64), nullable=False),
     Column("conversation_id", String(64), nullable=False),
+    Column("request_id", String(64), nullable=False, default=""),
     Column("verified_at_epoch", Integer, nullable=False),
     Column("expires_at_epoch", Integer, nullable=False),
     Column("step_record", JSON, nullable=False),
@@ -110,6 +112,18 @@ HANDOFFS_TABLE = Table(
     Column("details", JSON, nullable=False),
     Column("status", String(32), nullable=False, default="open"),
     Column("created_at", String(64), nullable=False),
+)
+
+PHONE_OUTBOX_TABLE = Table(
+    "phone_outbox",
+    CONTROL_PLANE_METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", String(64), nullable=False),
+    Column("request_id", String(64), nullable=False),
+    Column("customer_id", String(64), nullable=False),
+    Column("destination", String(256), nullable=False),
+    Column("subject", String(256), nullable=False),
+    Column("body", Text, nullable=False),
 )
 
 
@@ -214,6 +228,9 @@ class ControlPlaneStore:
             need_service_keys=True,
             need_otp_hmac_key=True,
         )
+        if self._records_client is None:
+            msg = "ControlPlaneStore requires a records_client (fail-closed audit requirement)"
+            raise RuntimeError(msg)
         await self.backend.initialize()
 
     async def close(self) -> None:
@@ -237,9 +254,10 @@ class ControlPlaneStore:
         merged: dict[str, Any] = dict(caller_facts or {})
         vals = dict(values or {})
 
-        # Never trust caller-supplied `balance` or `address_changed_days`; fetch from Core.
+        # Never trust caller-supplied `balance`, `address_changed_days`, or `sanctions_hit`.
         merged.pop("balance", None)
         merged.pop("address_changed_days", None)
+        merged.pop("sanctions_hit", None)
 
         if vals.get("reason") is not None:
             merged["reason"] = vals["reason"]
@@ -247,7 +265,8 @@ class ControlPlaneStore:
             merged["deposit"] = vals["initial_deposit"]
             merged["initial_deposit"] = vals["initial_deposit"]
 
-        needs_core = action == "close_account"
+        needs_core = action in {"close_account", "open_account"}
+        core_facts = None
         if needs_core and customer_id and self._core_client is not None:
             try:
                 core_facts = await self._core_client.get_customer_facts(
@@ -256,17 +275,85 @@ class ControlPlaneStore:
                     request_id=request_id,
                     agent_name="control_plane",
                 )
-                merged["address_changed_days"] = core_facts.address_changed_days
-                target_acct = str(vals.get("account_id") or merged.get("account_id") or "")
-                if target_acct and target_acct in core_facts.balances:
-                    merged["balance"] = core_facts.balances[target_acct]
-                elif len(core_facts.balances) == 1 and not target_acct:
-                    merged["balance"] = next(iter(core_facts.balances.values()))
             except ServiceClientError:
-                # Leave `balance` and `address_changed_days` absent so `PolicyEngine.decide` stops
                 pass
 
+        if action == "close_account" and core_facts is not None:
+            merged["address_changed_days"] = core_facts.address_changed_days
+            target_acct = str(vals.get("account_id") or merged.get("account_id") or "")
+            if target_acct and target_acct in core_facts.balances:
+                merged["balance"] = core_facts.balances[target_acct]
+            elif len(core_facts.balances) == 1 and not target_acct:
+                merged["balance"] = next(iter(core_facts.balances.values()))
+
+        if action == "open_account" and core_facts is not None:
+            full_name = str(core_facts.full_name or "").strip()
+            sanc_file = REPO_ROOT / "config" / "sanctions.yaml"
+            if full_name and sanc_file.is_file():
+                raw_sanc = yaml.safe_load(sanc_file.read_text(encoding="utf-8")) or {}
+                names = {
+                    str(n).strip().lower()
+                    for n in (raw_sanc.get("sanctioned_names") or [])
+                    if str(n).strip()
+                }
+                merged["sanctions_hit"] = full_name.lower() in names
+
         return merged
+
+    async def revoke_key_hash(
+        self,
+        *,
+        key_hash: str,
+        agent_name: str,
+        reason: str = "revoked",
+    ) -> None:
+        """Record a revoked agent or service key SHA-256 hash."""
+        del reason
+        existing = await self.backend.select_one("revoked_keys", where={"key_hash": key_hash})
+        if existing is None:
+            await self.backend.insert_row(
+                "revoked_keys",
+                {
+                    "key_hash": key_hash,
+                    "agent_name": agent_name,
+                    "revoked_at": utc_now_iso(),
+                },
+            )
+
+    async def is_key_hash_revoked(self, key_hash: str) -> bool:
+        """Check whether an agent or service key SHA-256 hash has been revoked."""
+        row = await self.backend.select_one("revoked_keys", where={"key_hash": key_hash})
+        return row is not None
+
+    async def add_phone_message(
+        self,
+        *,
+        request_id: str,
+        customer_id: str,
+        destination: str,
+        subject: str,
+        body: str,
+    ) -> dict[str, Any]:
+        """Deliver an SMS message to the simulated customer phone outbox (outside Records)."""
+        return await self.backend.insert_row(
+            "phone_outbox",
+            {
+                "at": utc_now_iso(),
+                "request_id": request_id,
+                "customer_id": customer_id,
+                "destination": destination,
+                "subject": subject,
+                "body": body,
+            },
+        )
+
+    async def list_phone_messages(self, customer_id: str) -> list[dict[str, Any]]:
+        """List simulated phone messages for `customer_id`."""
+        return await self.backend.select_rows(
+            "phone_outbox",
+            where={"customer_id": customer_id},
+            order_by="id",
+        )
 
     async def record_event(
         self,

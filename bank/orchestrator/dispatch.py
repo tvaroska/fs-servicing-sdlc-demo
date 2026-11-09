@@ -78,14 +78,11 @@ class SpecialistDispatcher:
         self.specialist_clients: dict[str, httpx.AsyncClient] = dict(specialist_clients or {})
 
     async def _fetch_catalog_versions(self) -> dict[str, Any]:
-        try:
-            rows = await self.cp_client.list_approved_catalog()
-            return {
-                "agent_cards": {r.name: r.card_sha for r in rows},
-                "image_digests": {r.name: r.image_digest for r in rows},
-            }
-        except ServiceClientError:
-            return {"agent_cards": {}, "image_digests": {}}
+        rows = await self.cp_client.list_approved_catalog()
+        return {
+            "agent_cards": {r.name: r.card_sha for r in rows},
+            "image_digests": {r.name: r.image_digest for r in rows},
+        }
 
     async def record_event(
         self,
@@ -143,13 +140,8 @@ class SpecialistDispatcher:
         return None
 
     async def _is_vendor_agent(self, agent_name: str) -> bool:
-        if agent_name == "card_services":
-            return True
-        try:
-            entry = await self._lookup_catalog_entry(agent_name)
-            return bool(entry and entry.kind == "vendor")
-        except ServiceClientError:
-            return False
+        entry = await self._lookup_catalog_entry(agent_name)
+        return bool(entry and entry.kind == "vendor")
 
     async def call_specialist(
         self,
@@ -841,6 +833,41 @@ class SpecialistDispatcher:
             }
 
         err_msg = "; ".join(exec_res.errors) if exec_res.errors else "Execution failed."
+        if exec_res.code == "card_cancel_failed_partial" or (exec_res.facts or {}).get(
+            "handoff_required"
+        ):
+            customer_id = "unknown"
+            try:
+                customer_id = verify_identity_token(identity_token).sub
+            except IdentityTokenError:
+                customer_id = "unknown"
+            handoff_res: dict[str, Any] | None = None
+            if customer_id != "unknown":
+                handoff_res = await self._open_policy_stop_handoff(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    customer_id=customer_id,
+                    tag="partial_execution_failure",
+                    summary=err_msg,
+                    details={
+                        "action": skill,
+                        "agent": agent_name,
+                        "values": values,
+                        "code": exec_res.code,
+                        "facts": exec_res.facts or {},
+                    },
+                )
+            return {
+                "phase": "stopped",
+                "skill": skill,
+                "agent_name": agent_name,
+                "specialist_task_id": task_id,
+                "code": exec_res.code,
+                "message": err_msg,
+                "receipt": exec_res.receipt,
+                "handoff": handoff_res,
+                "result": exec_res,
+            }
         return {
             "phase": "refused",
             "skill": skill,

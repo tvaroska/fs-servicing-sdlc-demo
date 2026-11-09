@@ -204,6 +204,9 @@ class CoreStore:
             need_service_keys=True,
             need_agent_keys=True,
         )
+        if self._records_client is None:
+            msg = "CoreStore requires a records_client (fail-closed audit requirement)"
+            raise RuntimeError(msg)
         await self.backend.initialize()
         if seed and not self._seeded:
             from bank.core.seed import seed_core_from_yaml

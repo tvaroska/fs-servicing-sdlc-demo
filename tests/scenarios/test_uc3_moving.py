@@ -212,11 +212,8 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
                             assert wrong_otp["verified"] is False
                             assert wrong_otp["message"] == "That code didn't match. 2 tries left."
 
-                            notices_so_far = await rec_store.list_notices("CUST001")
-                            otp_notice = next(
-                                n for n in notices_so_far if n["channel"] in ("sms", "phone")
-                            )
-                            otp_code = otp_notice["body"].split("is ")[1].split(".")[0].strip()
+                            phone_msgs = await cp_store.list_phone_messages(customer_id="CUST001")
+                            otp_code = phone_msgs[-1]["body"].split("is ")[1].split(".")[0].strip()
 
                             right_otp = (
                                 await chan_client.post(

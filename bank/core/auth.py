@@ -17,10 +17,6 @@ from bank.common.keys import load_agent_keys
 from bank.common.store import StorageTransaction
 from bank.core.store import CoreStore, RevocationLookupError, utc_now_iso
 
-TRUSTED_READ_SERVICE_AGENTS: frozenset[str] = frozenset(
-    {"control_plane", "egress", "auditor"}
-)
-
 
 class CoreAuthError(PermissionError):
     """Raised when an agent key, identity token, or approval token is refused at Core Banking."""
@@ -106,24 +102,9 @@ async def verify_customer_scope(
     expected_customer_id: str | None = None,
     *,
     agent_name: str = "unknown",
-    allow_trusted_service_read: bool = False,
     request_id: str = "req_core",
 ) -> IdentityClaims:
     """Verify the customer's Ed25519 identity JWS and enforce `sub == expected_customer_id`."""
-    if (
-        allow_trusted_service_read
-        and agent_name in TRUSTED_READ_SERVICE_AGENTS
-        and (not identity_token or not identity_token.strip())
-        and expected_customer_id
-    ):
-        return IdentityClaims(
-            sub=expected_customer_id,
-            role="customer",
-            sid="sid_internal_service",
-            iat=0,
-            exp=0,
-        )
-
     if not identity_token or not identity_token.strip():
         await store.record_event(
             request_id=request_id,

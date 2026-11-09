@@ -17,7 +17,6 @@ from bank.common.clients import (
     ControlPlaneClient,
     CoreClient,
     RecordsClient,
-    ServiceClientError,
 )
 from bank.common.events import AuditEventCreate, EventActor
 from bank.common.servicing import dict_to_agent_card, extract_servicing_extension
@@ -187,11 +186,8 @@ class ServicingToolset(BaseToolset):
         if now < self._cache_expires_at and self._cached_catalog:
             return self._cached_catalog
 
-        try:
-            entries = await self.cp_client.list_approved_catalog()
-            rows = [e.model_dump(mode="json") for e in entries]
-        except ServiceClientError:
-            rows = []
+        entries = await self.cp_client.list_approved_catalog()
+        rows = [e.model_dump(mode="json") for e in entries]
 
         self._cached_catalog = rows
         self._cache_expires_at = now + self.cache_ttl_seconds
@@ -199,11 +195,8 @@ class ServicingToolset(BaseToolset):
 
     async def fetch_all_catalog(self) -> list[dict[str, Any]]:
         """Return all catalog rows (including `pending` and `suspended`) from Control Plane."""
-        try:
-            entries = await self.cp_client.list_catalog()
-            return [e.model_dump(mode="json") for e in entries]
-        except ServiceClientError:
-            return []
+        entries = await self.cp_client.list_catalog()
+        return [e.model_dump(mode="json") for e in entries]
 
     async def _fetch_customer_handles(
         self,
@@ -213,18 +206,15 @@ class ServicingToolset(BaseToolset):
     ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
         if not customer_id or not identity_token:
             return [], [], []
-        try:
-            data = await self.core_client.get_customer_handles(
-                customer_id,
-                identity_token=identity_token,
-                request_id=request_id,
-            )
-            acc_handles = [str(h) for h in data.account_handles]
-            card_handles = [str(h) for h in data.card_handles]
-            acc_list = [dict(v) for v in data.accounts_by_handle.values()]
-            return acc_handles, card_handles, acc_list
-        except ServiceClientError:
-            return [], [], []
+        data = await self.core_client.get_customer_handles(
+            customer_id,
+            identity_token=identity_token,
+            request_id=request_id,
+        )
+        acc_handles = [str(h) for h in data.account_handles]
+        card_handles = [str(h) for h in data.card_handles]
+        acc_list = [dict(v) for v in data.accounts_by_handle.values()]
+        return acc_handles, card_handles, acc_list
 
     def _build_find_account_tool(
         self,
@@ -274,22 +264,19 @@ class ServicingToolset(BaseToolset):
             req_id = str(st.get("request_id") or "req_orch")
             conv_id = str(st.get("conversation_id") or "conv_orch")
             cust_id = str(st.get("customer_id") or "unknown")
-            try:
-                await self.records_client.append_event(
-                    AuditEventCreate(
-                        request_id=req_id,
-                        conversation_id=conv_id,
-                        type="blocked_attempt",
-                        actor=EventActor(kind="service", id="orchestrator"),
-                        data={
-                            "reason": "account_lookup_not_owned_by_customer",
-                            "customer_id": cust_id,
-                        },
-                        versions=versions,
-                    )
+            await self.records_client.append_event(
+                AuditEventCreate(
+                    request_id=req_id,
+                    conversation_id=conv_id,
+                    type="blocked_attempt",
+                    actor=EventActor(kind="service", id="orchestrator"),
+                    data={
+                        "reason": "account_lookup_not_owned_by_customer",
+                        "customer_id": cust_id,
+                    },
+                    versions=versions,
                 )
-            except ServiceClientError:
-                pass
+            )
             return {
                 "found": False,
                 "error": "No matching account found on your profile.",

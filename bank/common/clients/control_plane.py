@@ -208,7 +208,6 @@ class ControlPlaneClient(BaseServiceClient):
         card: Mapping[str, Any],
         image_digest: str,
         request_id: str = "req_deploy",
-        seed_approval: bool = False,
         caller_service: str | None = None,
     ) -> CatalogEntryModel:
         return await self.request_model(
@@ -220,7 +219,6 @@ class ControlPlaneClient(BaseServiceClient):
                 "card": dict(card),
                 "image_digest": image_digest,
                 "request_id": request_id,
-                "seed_approval": seed_approval,
             },
         )
 
@@ -229,7 +227,6 @@ class ControlPlaneClient(BaseServiceClient):
         *,
         card: Mapping[str, Any],
         request_id: str = "req_catalog",
-        seed_approval: bool = False,
         identity_token: str | None = None,
         caller_service: str | None = None,
     ) -> CatalogEntryModel:
@@ -241,7 +238,6 @@ class ControlPlaneClient(BaseServiceClient):
             json_body={
                 "card": dict(card),
                 "request_id": request_id,
-                "seed_approval": seed_approval,
             },
         )
 
@@ -420,3 +416,17 @@ class ControlPlaneClient(BaseServiceClient):
             content=content,
             allow_non_2xx=True,
         )
+
+    async def list_phone_outbox(
+        self,
+        *,
+        identity_token: str,
+        caller_service: str | None = None,
+    ) -> list[dict[str, Any]]:
+        resp = await self.request_raw(
+            "GET",
+            "/phone-outbox",
+            headers=self._service_headers(caller_service, identity_token=identity_token),
+        )
+        data = resp.json()
+        return list((data if isinstance(data, dict) else {}).get("messages") or [])

@@ -40,6 +40,7 @@ TABLE_SIGNED_FIELDS: dict[str, tuple[str, ...]] = {
         "model_upstream",
         "tool_calls",
         "status",
+        "purged",
         "prompt_hash",
     ),
     "outside_calls": (
@@ -87,6 +88,12 @@ TABLE_SIGNED_FIELDS: dict[str, tuple[str, ...]] = {
         "destination",
         "subject",
         "body_hash",
+    ),
+    "retention_purges": (
+        "id",
+        "at",
+        "cutoff",
+        "purged_count",
     ),
 }
 

@@ -111,12 +111,17 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
     anchor_file = tmp_path / "anchors.log"
     rec_store = RecordsStore(backend=rec_backend, anchor_path=anchor_file)
     await rec_store.initialize()
+    boot_rec_http = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_records_app(store=rec_store)),
+        base_url="http://records",
+    )
 
     vendor_app, vendor_cards, _ = create_recorded_card_vendor_app(version="1.0.0")
-    core_store = CoreStore(backend=core_backend)
+    core_store = CoreStore(backend=core_backend, records_client=boot_rec_http)
     await core_store.initialize(seed=True)
-    cp_store = ControlPlaneStore(backend=cp_backend)
+    cp_store = ControlPlaneStore(backend=cp_backend, records_client=boot_rec_http)
     await cp_store.initialize()
+    await boot_rec_http.aclose()
     chan_store = ConversationStore(backend=chan_backend)
     await chan_store.initialize()
 

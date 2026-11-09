@@ -415,6 +415,16 @@ async def fund_new_account(
                 receipt = cached
                 was_cached = True
             else:
+                prior_open = await tx.select_one(
+                    "idempotency_steps",
+                    where={"jti": claims.jti, "step": "open"},
+                )
+                if prior_open is not None:
+                    raise CoreAuthError(
+                        "fund_after_open_refused",
+                        "Cannot execute 'fund' step after 'open' step has already completed",
+                        status_code=409,
+                    )
                 source = await tx.select_one(
                     "accounts", where={"account_id": source_outside["account_id"]}
                 )

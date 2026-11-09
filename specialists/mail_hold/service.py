@@ -111,6 +111,9 @@ async def handle_mail_hold(
             errors=[str(exc)],
         )
 
+    if core_client is None:
+        msg = "handle_mail_hold requires a shared CoreClient created in app lifespan"
+        raise TypeError(msg)
     core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent="mail_hold")
     request_id = str(meta.get("request_id") or "req_mail_hold")
     try:

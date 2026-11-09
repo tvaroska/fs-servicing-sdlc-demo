@@ -970,7 +970,10 @@ async def test_e1_2e_policy_facts_come_from_core_and_missing_facts_stop(
                 # 1. Spoofed balance=0.00 cannot evade staff gate on ACC-1001 ($5,200.00 in Core)
                 appr_resp = await cp_client.post(
                     "/approvals",
-                    headers=_svc_headers("orchestrator"),
+                    headers={
+                        **_svc_headers("orchestrator"),
+                        HEADER_IDENTITY: issue_identity_token("CUST001", "customer"),
+                    },
                     json={
                         "request_id": "req_2e_spoof",
                         "conversation_id": "conv_2e",
@@ -1392,6 +1395,7 @@ async def test_e1_2h_sanctions_screens_core_name_stops_on_missing_files_and_hide
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=core_app), base_url="http://core"
             ) as core_client:
+                cp_store.core_client = core_client
                 # 1. Missing sanctions.yaml or disclosure file refuses/stops
                 oa_missing_sanctions = create_open_account_app(
                     core_client=core_client,
@@ -1577,6 +1581,7 @@ async def test_e1_2i_cli_tools_succeed_without_web_identity_private_key(
                 "http://control-plane",
                 "http://core",
                 "http://card-vendor",
+                anchor_path=tmp_path / "anchors.log",
                 **audit_kwargs,
             )
             assert report["passed"] is True
@@ -1621,12 +1626,20 @@ async def test_e1_3abc_auditor_catches_unapproved_actions_and_missing_sources(
     async def _v_recon() -> dict[str, Any]:
         return {"calls": [], "cards": []}
 
-    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    rec_init_http = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    )
+    cp_store = ControlPlaneStore(
+        backend=InMemoryBackend(CONTROL_PLANE_METADATA), records_client=rec_init_http
+    )
     await cp_store.initialize()
     cp_app = create_control_plane_app(store=cp_store)
 
-    core_store = CoreStore(backend=InMemoryBackend(CORE_METADATA))
+    core_store = CoreStore(
+        backend=InMemoryBackend(CORE_METADATA), records_client=rec_init_http
+    )
     await core_store.initialize(seed=True)
+    await rec_init_http.aclose()
     await core_store.backend.insert_row(
         "receipts",
         {

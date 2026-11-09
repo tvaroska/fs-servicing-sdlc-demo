@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import os
 import secrets
@@ -12,13 +14,14 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 
 from bank.common.canonical import hmac_customer_id
 from bank.common.clients import (
     BaseServiceClient,
     ControlPlaneClient,
     CoreClient,
+    EgressClient,
     ServiceClientError,
 )
 from bank.common.events import (
@@ -32,7 +35,7 @@ from bank.common.events import (
 )
 from bank.common.identity import IdentityClaims, IdentityTokenError, verify_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
-from bank.common.keys import load_egress_keys, load_service_keys
+from bank.common.keys import hash_key_material, load_egress_keys, load_service_keys
 from bank.common.store import SqlBackend
 from bank.records.auditor import evaluate_audit_bundle
 from bank.records.retention import purge_expired_prompts
@@ -43,6 +46,44 @@ logger = logging.getLogger(__name__)
 EVENT_WRITER_SERVICES: frozenset[str] = frozenset(
     {"control_plane", "core", "orchestrator", "egress", "channel", "registrar"}
 )
+SERVICE_ALLOWED_EVENT_TYPES: dict[str, frozenset[str]] = {
+    "orchestrator": frozenset(
+        {
+            "request_started",
+            "plan_made",
+            "agent_called",
+            "agent_result",
+            "receipt",
+            "blocked_attempt",
+        }
+    ),
+    "control_plane": frozenset(
+        {
+            "policy_decided",
+            "approval_requested",
+            "consent_given",
+            "otp_sent",
+            "otp_failed",
+            "otp_locked",
+            "staff_callback_logged",
+            "staff_decision",
+            "token_issued",
+            "handoff_opened",
+            "fraud_case_opened",
+            "blocked_attempt",
+            "catalog_registered",
+            "catalog_reviewed",
+            "catalog_sent_back",
+            "catalog_second_approval",
+            "catalog_suspended",
+        }
+    ),
+    "core": frozenset({"receipt", "notice_sent", "blocked_attempt"}),
+    "egress": frozenset({"blocked_attempt"}),
+    "channel": frozenset({"blocked_attempt"}),
+    "registrar": frozenset({"catalog_registered"}),
+    "records": frozenset({"anchor_written", "notice_sent"}),
+}
 SPECIALIST_CALLER_SERVICES: frozenset[str] = frozenset(
     {"address_change", "mail_hold", "open_account", "close_account"}
 )
@@ -59,7 +100,23 @@ class _VendorReconciliationClient(BaseServiceClient):
     env_var = "FS_CARD_VENDOR_URL"
 
 
-def _verify_service_caller(
+async def _check_service_key_not_revoked(
+    request: Request,
+    service_key: str,
+) -> None:
+    cp_typed: ControlPlaneClient | None = getattr(request.app.state, "cp_client", None)
+    if cp_typed is None:
+        return
+    try:
+        revoked = await cp_typed.get_revoked_key_hashes(caller_service="records")
+    except ServiceClientError:
+        return
+    if hash_key_material(service_key) in revoked:
+        raise HTTPException(status_code=403, detail="Service key has been revoked")
+
+
+async def _verify_service_caller(
+    request: Request,
     service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
 ) -> str:
     if not service_key:
@@ -67,6 +124,7 @@ def _verify_service_caller(
     known = load_service_keys()
     for svc_name, expected_key in known.items():
         if secrets.compare_digest(service_key, expected_key):
+            await _check_service_key_not_revoked(request, service_key)
             return svc_name
     raise HTTPException(status_code=403, detail="Invalid service key")
 
@@ -82,7 +140,8 @@ def _verify_staff_or_customer_reader(
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
-def _verify_audit_viewer_role(
+async def _verify_audit_viewer_role(
+    request: Request,
     identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
     service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
 ) -> str:
@@ -90,6 +149,7 @@ def _verify_audit_viewer_role(
         known = load_service_keys()
         auditor_key = known.get("auditor")
         if auditor_key and secrets.compare_digest(service_key, auditor_key):
+            await _check_service_key_not_revoked(request, service_key)
             return "service_auditor"
         raise HTTPException(status_code=403, detail="Auditor service key required")
     if not identity_header:
@@ -120,6 +180,8 @@ def create_records_app(
     control_plane_url: str | None = None,
     core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
+    egress_client: EgressClient | httpx.AsyncClient | None = None,
+    egress_url: str | None = None,
     vendor_client: httpx.AsyncClient | None = None,
     vendor_url: str | None = None,
 ) -> FastAPI:
@@ -138,6 +200,9 @@ def create_records_app(
     )
     has_core_source = bool(
         core_client is not None or core_url or os.getenv("FS_CORE_URL")
+    )
+    has_egress_source = bool(
+        egress_client is not None or egress_url or os.getenv("FS_EGRESS_URL")
     )
     has_vendor_source = bool(
         vendor_client is not None or vendor_url or os.getenv("FS_CARD_VENDOR_URL")
@@ -159,6 +224,15 @@ def create_records_app(
             caller_agent="auditor",
         )
         if has_core_source
+        else None
+    )
+    egress_typed: EgressClient | None = (
+        EgressClient.coerce(
+            egress_client,
+            base_url=egress_url,
+            caller_agent="records",
+        )
+        if has_egress_source
         else None
     )
     vendor_typed: _VendorReconciliationClient | None = (
@@ -201,14 +275,31 @@ def create_records_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await records_store.initialize()
-        yield
-        if cp_typed is not None:
-            await cp_typed.aclose()
-        if core_typed is not None:
-            await core_typed.aclose()
-        if vendor_typed is not None:
-            await vendor_typed.aclose()
-        await records_store.close()
+        await records_store.write_anchor()
+        interval_sec = max(1, int(os.getenv("FS_ANCHOR_INTERVAL_SECONDS", "3600")))
+
+        async def _anchor_schedule_loop() -> None:
+            while True:
+                await asyncio.sleep(interval_sec)
+                with contextlib.suppress(Exception):
+                    await records_store.write_anchor()
+
+        anchor_task = asyncio.create_task(_anchor_schedule_loop())
+        try:
+            yield
+        finally:
+            anchor_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await anchor_task
+            if cp_typed is not None:
+                await cp_typed.aclose()
+            if core_typed is not None:
+                await core_typed.aclose()
+            if egress_typed is not None:
+                await egress_typed.aclose()
+            if vendor_typed is not None:
+                await vendor_typed.aclose()
+            await records_store.close()
 
     app = FastAPI(
         title="Springfield Savings — Records Service",
@@ -216,6 +307,7 @@ def create_records_app(
         lifespan=lifespan,
     )
     app.state.store = records_store
+    app.state.cp_client = cp_typed
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -231,6 +323,12 @@ def create_records_app(
             raise HTTPException(
                 status_code=403,
                 detail=f"Service {caller!r} is not permitted to write audit events",
+            )
+        allowed_types = SERVICE_ALLOWED_EVENT_TYPES.get(caller, frozenset())
+        if payload.type not in allowed_types:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Service {caller!r} is not permitted to write event type {payload.type!r}",
             )
         if identity_header:
             try:
@@ -360,7 +458,14 @@ def create_records_app(
                 core_receipts = None
 
         vendor_recon: dict[str, Any] | None = None
-        if vendor_typed is not None:
+        if egress_typed is not None:
+            try:
+                vendor_recon = await egress_typed.get_vendor_reconciliation(
+                    "card_services", caller_agent="records"
+                )
+            except (ServiceClientError, ValueError, FileNotFoundError, KeyError):
+                vendor_recon = None
+        elif vendor_typed is not None:
             try:
                 cred = load_egress_keys().get("card_vendor_credential", "")
                 v_resp = await vendor_typed.request_raw(

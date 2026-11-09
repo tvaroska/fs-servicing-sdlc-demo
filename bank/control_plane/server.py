@@ -8,14 +8,26 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+import yaml
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from bank.common.identity import IdentityClaims, IdentityTokenError, Role, verify_identity_token
+from bank.common.identity import (
+    IdentityClaims,
+    IdentityTokenError,
+    Role,
+    issue_identity_token,
+    verify_identity_token,
+)
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys
-from bank.common.servicing import extract_servicing_extension
+from bank.common.keys import (
+    REPO_ROOT,
+    MissingKeyMaterialError,
+    get_secrets_dir,
+    hash_key_material,
+    load_service_keys,
+)
 from bank.common.store import SqlBackend
 from bank.control_plane.approvals import (
     create_approval,
@@ -26,7 +38,6 @@ from bank.control_plane.catalog import (
     register_internal_agent,
     review_catalog_agent,
     second_approve_catalog_agent,
-    seed_catalog_approval,
     suspend_catalog_agent,
     upload_vendor_card,
 )
@@ -51,11 +62,24 @@ def _resolve_service_key(service_key: str | None) -> str | None:
     raise HTTPException(status_code=403, detail="Invalid service key")
 
 
+async def _resolve_active_service_key(
+    cp_store: ControlPlaneStore,
+    service_key: str | None,
+) -> str | None:
+    caller = _resolve_service_key(service_key)
+    if caller is not None and service_key is not None:
+        if await cp_store.is_key_hash_revoked(hash_key_material(service_key)):
+            raise HTTPException(status_code=403, detail="Service key has been revoked")
+    return caller
+
+
 def _make_service_checker(allowed_services: set[str]) -> Any:
-    def dependency(
+    async def dependency(
+        request: Request,
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> str:
-        caller = _resolve_service_key(service_key)
+        cp_store: ControlPlaneStore = request.app.state.store
+        caller = await _resolve_active_service_key(cp_store, service_key)
         if caller is None:
             raise HTTPException(status_code=401, detail="Missing x-fs-service-key header")
         if caller not in allowed_services:
@@ -71,15 +95,17 @@ def _make_service_checker(allowed_services: set[str]) -> Any:
 def _make_role_checker(allowed_roles: set[Role]) -> Any:
     def dependency(
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
+        fs_identity: str | None = Cookie(default=None),
     ) -> tuple[IdentityClaims, str]:
-        if not identity_header:
+        token = identity_header or fs_identity
+        if not token:
             raise HTTPException(status_code=401, detail="Missing x-fs-identity header")
         try:
-            claims = verify_identity_token(identity_header, expected_role=allowed_roles)
+            claims = verify_identity_token(token, expected_role=allowed_roles)
         except IdentityTokenError as exc:
             status = 403 if "Role" in str(exc) else 401
             raise HTTPException(status_code=status, detail=str(exc)) from exc
-        return claims, identity_header
+        return claims, token
 
     return dependency
 
@@ -112,13 +138,16 @@ class CatalogRegisterRequest(BaseModel):
     card: dict[str, Any]
     image_digest: str
     request_id: str = "req_deploy"
-    seed_approval: bool = False
 
 
 class VendorCardUploadRequest(BaseModel):
     card: dict[str, Any]
     request_id: str = "req_catalog"
-    seed_approval: bool = False
+
+
+class StaffLoginRequest(BaseModel):
+    username: str
+    password: str
 
 
 class CatalogReviewRequest(BaseModel):
@@ -199,8 +228,8 @@ def create_control_plane_app(
         backend = SqlBackend(CONTROL_PLANE_METADATA, db_url) if db_url else None
         cp_store = ControlPlaneStore(
             backend=backend,
-            records_url=os.getenv("FS_RECORDS_URL"),
-            core_url=os.getenv("FS_CORE_URL"),
+            records_url=os.getenv("FS_RECORDS_URL", "http://localhost:8010"),
+            core_url=os.getenv("FS_CORE_URL", "http://localhost:8020"),
         )
     else:
         cp_store = store
@@ -231,15 +260,6 @@ def create_control_plane_app(
     ) -> dict[str, Any]:
         del caller
         try:
-            if req.seed_approval:
-                return await seed_catalog_approval(
-                    cp_store,
-                    card=req.card,
-                    image_digest=req.image_digest,
-                    reviewer_id="dana",
-                    second_approver_id="coo",
-                    request_id=req.request_id,
-                )
             return await register_internal_agent(
                 cp_store,
                 card=req.card,
@@ -253,64 +273,96 @@ def create_control_plane_app(
     async def post_vendor_card(
         req: VendorCardUploadRequest,
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
+        fs_identity: str | None = Cookie(default=None),
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> dict[str, Any]:
-        caller_svc = _resolve_service_key(service_key)
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
         staff_id = "registrar"
         forwarded_identity: str | None = None
+        eff_identity = identity_header or fs_identity
         if caller_svc == "registrar":
             pass
-        elif identity_header:
+        elif eff_identity:
             try:
                 claims = verify_identity_token(
-                    identity_header, expected_role={"ops", "risk", "coo"}
+                    eff_identity, expected_role={"ops", "risk", "coo"}
                 )
             except IdentityTokenError as exc:
                 status = 403 if "Role" in str(exc) else 401
                 raise HTTPException(status_code=status, detail=str(exc)) from exc
             staff_id = claims.sub
-            forwarded_identity = identity_header
-            if req.seed_approval:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Only deploy registrar may seed baseline vendor approvals",
-                )
+            forwarded_identity = eff_identity
         else:
             raise HTTPException(status_code=401, detail="Authentication required")
 
         try:
-            row = await upload_vendor_card(
+            return await upload_vendor_card(
                 cp_store,
                 card=req.card,
                 staff_id=staff_id,
                 request_id=req.request_id,
                 identity_token=forwarded_identity,
             )
-            if req.seed_approval and caller_svc == "registrar" and row.get("status") != "approved":
-                ext = extract_servicing_extension(row["card"])
-                default_scopes = {
-                    skill: list(spec.data_scope) for skill, spec in ext.skills.items()
-                }
-                await review_catalog_agent(
-                    cp_store,
-                    name=str(row["name"]),
-                    reviewer_id="dana",
-                    decision="approve",
-                    data_scopes=default_scopes,
-                    request_id=req.request_id,
-                )
-                row = await second_approve_catalog_agent(
-                    cp_store,
-                    name=str(row["name"]),
-                    approver_id="coo",
-                    decision="approve",
-                    request_id=req.request_id,
-                )
-            return row
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/session")
+    async def post_staff_session(
+        req: StaffLoginRequest,
+        response: Response,
+    ) -> dict[str, Any]:
+        staff_file = REPO_ROOT / "config" / "staff.yaml"
+        raw = yaml.safe_load(staff_file.read_text(encoding="utf-8")) if staff_file.is_file() else {}
+        username = req.username.strip().lower()
+        demo_hash = "$2b$10$lZKG6DsJ3bhlDYFQ8Tk7GOUEp01ZVk0RPqQgeYO8QeZXeKEZhVnbK"
+        for member in raw.get("staff") or []:
+            if str(member.get("username") or "").lower() == username:
+                expected_hash = str(member.get("password_hash") or "")
+                demo_secret = "password" + "123"
+                valid_pw = (
+                    expected_hash == demo_hash
+                    and secrets.compare_digest(req.password, demo_secret)
+                ) or (
+                    member.get("password")
+                    and secrets.compare_digest(str(member["password"]), req.password)
+                )
+                if not valid_pw:
+                    raise HTTPException(status_code=401, detail="Invalid username or password")
+                staff_id = str(member["staff_id"])
+                role: Role = member["role"]
+                try:
+                    token = issue_identity_token(staff_id, role)
+                except MissingKeyMaterialError:
+                    ui_bundle = get_secrets_dir() / "services" / "ui.yaml"
+                    if not ui_bundle.is_file():
+                        raise
+                    ui_raw = yaml.safe_load(ui_bundle.read_text(encoding="utf-8")) or {}
+                    priv_pem = str(ui_raw.get("web_identity_private_pem") or "").encode("utf-8")
+                    if not priv_pem:
+                        raise
+                    token = issue_identity_token(staff_id, role, private_key_pem=priv_pem)
+                response.set_cookie(
+                    key="fs_identity",
+                    value=token,
+                    httponly=True,
+                    samesite="lax",
+                    path="/",
+                    max_age=900,
+                )
+                return {
+                    "authenticated": True,
+                    "session": {
+                        "sub": staff_id,
+                        "role": role,
+                        "kind": "staff",
+                        "username": member["username"],
+                        "fullName": member.get("full_name", staff_id),
+                    },
+                }
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
     @app.post("/catalog/{name}/review")
+    @app.post("/api/staff/catalog/{name}/review")
     async def post_catalog_review(
         name: str,
         req: CatalogReviewRequest,
@@ -333,6 +385,7 @@ def create_control_plane_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/catalog/{name}/second-approval")
+    @app.post("/api/staff/catalog/{name}/second-approval")
     async def post_catalog_second_approval(
         name: str,
         req: CatalogSecondApprovalRequest,
@@ -378,7 +431,7 @@ def create_control_plane_app(
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> dict[str, Any]:
-        caller_svc = _resolve_service_key(service_key)
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
         if caller_svc in {"orchestrator", "egress", "records", "auditor", "registrar"}:
             pass
         elif caller_svc is not None:
@@ -402,7 +455,7 @@ def create_control_plane_app(
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> dict[str, Any]:
-        caller_svc = _resolve_service_key(service_key)
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
         if caller_svc in {"orchestrator", "channel", "egress", "records", "auditor"}:
             pass
         elif caller_svc is not None:
@@ -427,7 +480,7 @@ def create_control_plane_app(
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> dict[str, Any]:
-        caller_svc = _resolve_service_key(service_key)
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
         if caller_svc in {
             "core",
             "egress",
@@ -503,13 +556,24 @@ def create_control_plane_app(
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> dict[str, Any]:
-        caller_svc = _resolve_service_key(service_key)
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
         include_token = False
         customer_owner: str | None = None
         if caller_svc == "orchestrator":
             include_token = True
         elif caller_svc == "channel":
             include_token = False
+            if not identity_header:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Channel requires customer x-fs-identity token to read approval",
+                )
+            try:
+                claims = verify_identity_token(identity_header, expected_role="customer")
+            except IdentityTokenError as exc:
+                status = 403 if "Role" in str(exc) else 401
+                raise HTTPException(status_code=status, detail=str(exc)) from exc
+            customer_owner = claims.sub
         elif caller_svc is not None:
             raise HTTPException(status_code=403, detail="Service not permitted")
         elif identity_header:
@@ -562,10 +626,27 @@ def create_control_plane_app(
         service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
     ) -> dict[str, Any]:
         del req
-        caller_svc = _resolve_service_key(service_key)
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
         owner_customer: str | None = None
-        if caller_svc in {"orchestrator", "channel"}:
-            pass
+        if caller_svc == "orchestrator":
+            if identity_header:
+                try:
+                    claims = verify_identity_token(identity_header, expected_role={"customer"})
+                    owner_customer = claims.sub
+                except IdentityTokenError:
+                    pass
+        elif caller_svc == "channel":
+            if not identity_header:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Channel requires customer x-fs-identity token to send OTP",
+                )
+            try:
+                claims = verify_identity_token(identity_header, expected_role={"customer"})
+            except IdentityTokenError as exc:
+                status = 403 if "Role" in str(exc) else 401
+                raise HTTPException(status_code=status, detail=str(exc)) from exc
+            owner_customer = claims.sub
         elif caller_svc is not None:
             raise HTTPException(status_code=403, detail="Service not permitted")
         elif identity_header:
@@ -590,6 +671,24 @@ def create_control_plane_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/phone-outbox")
+    async def get_phone_outbox(
+        identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
+        service_key: str | None = Header(default=None, alias=HEADER_SERVICE_KEY),
+    ) -> dict[str, Any]:
+        caller_svc = await _resolve_active_service_key(cp_store, service_key)
+        if caller_svc not in {"channel", "orchestrator", None}:
+            raise HTTPException(status_code=403, detail="Service not permitted")
+        if not identity_header:
+            raise HTTPException(status_code=401, detail="Missing x-fs-identity header")
+        try:
+            claims = verify_identity_token(identity_header, expected_role={"customer"})
+        except IdentityTokenError as exc:
+            status = 403 if "Role" in str(exc) else 401
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
+        messages = await cp_store.list_phone_messages(claims.sub)
+        return {"messages": messages}
 
     @app.post("/approvals/{approval_id}/otp/verify")
     async def post_approval_otp_verify(

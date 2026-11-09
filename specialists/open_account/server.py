@@ -97,8 +97,9 @@ def create_open_account_app(
     fail_in_open_hook: Callable[[], None] | None = None,
 ) -> Starlette:
     card = build_open_account_card(agent_url) if agent_url else AGENT_CARD
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
     graph = build_open_account_graph(
-        core_client=core_client,
+        core_client=core_typed,
         core_url=core_url,
         sanctions_path=sanctions_path,
         disclosure_path=disclosure_path,
@@ -115,7 +116,11 @@ def create_open_account_app(
         records_url=records_url or os.getenv("FS_RECORDS_URL"),
         records_client=records_client,
     )
-    app = create_servicing_app(agent_card=card, executor=executor)
+    app = create_servicing_app(
+        agent_card=card,
+        executor=executor,
+        clients=[core_typed],
+    )
     app.state.graph = graph
     return app
 
