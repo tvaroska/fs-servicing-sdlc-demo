@@ -5,13 +5,55 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import httpx
+import openai
 from google.adk.models.lite_llm import LiteLlm
 
+from bank.common.clients import ControlPlaneClient, RecordsClient
 from bank.common.ids import build_litellm_metadata_header
 from bank.common.keys import MissingKeyMaterialError, load_model_keys
+from model_gateway.litellm_provider import get_litellm_proxy_app
 
 DEFAULT_MODEL_ALIAS = "fs-default"
 DEFAULT_MODEL_GATEWAY_URL = "http://localhost:4000/v1"
+
+
+def _make_openai_client(
+    *,
+    api_key: str,
+    gateway_url: str | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
+) -> tuple[str, openai.AsyncOpenAI]:
+    explicit_url = gateway_url or os.getenv("FS_MODEL_GATEWAY_URL")
+    if explicit_url:
+        base_url = explicit_url.rstrip("/")
+        http_client = httpx.AsyncClient(
+            base_url=base_url,
+            timeout=30.0,
+            trust_env=False,
+        )
+        return base_url, openai.AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            http_client=http_client,
+        )
+
+    asgi_app = get_litellm_proxy_app(
+        records_client=records_client,
+        control_plane_client=control_plane_client,
+    )
+    asgi_base = "http://model-gateway/v1"
+    http_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=asgi_app),
+        base_url=asgi_base,
+        timeout=30.0,
+    )
+    return DEFAULT_MODEL_GATEWAY_URL, openai.AsyncOpenAI(
+        api_key=api_key,
+        base_url=asgi_base,
+        http_client=http_client,
+    )
 
 
 def build_litellm_model(
@@ -22,10 +64,11 @@ def build_litellm_model(
     api_key: str | None = None,
     request_id: str | None = None,
     conversation_id: str | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
 ) -> LiteLlm:
     """Construct a Google ADK `LiteLlm` instance pointed at the Model Gateway (`ADR-006`)."""
     alias = model_alias or os.getenv("FS_MODEL", DEFAULT_MODEL_ALIAS)
-    base_url = gateway_url or os.getenv("FS_MODEL_GATEWAY_URL", DEFAULT_MODEL_GATEWAY_URL)
     resolved_key = api_key or os.getenv("FS_MODEL_GATEWAY_KEY")
     if not resolved_key:
         model_keys = load_model_keys()
@@ -36,6 +79,13 @@ def build_litellm_model(
             )
             raise MissingKeyMaterialError(msg)
         resolved_key = model_keys[agent_name]
+
+    base_url, oai_client = _make_openai_client(
+        api_key=resolved_key,
+        gateway_url=gateway_url,
+        records_client=records_client,
+        control_plane_client=control_plane_client,
+    )
 
     extra_headers: dict[str, str] = {}
     if request_id and conversation_id:
@@ -50,6 +100,7 @@ def build_litellm_model(
     kwargs: dict[str, object] = {
         "api_base": base_url,
         "api_key": resolved_key,
+        "client": oai_client,
     }
     if extra_headers:
         kwargs["extra_headers"] = extra_headers

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="/workspace/.ci-bin:$PATH"
+node --version
+
+uv sync --locked --extra dev --extra gateway
+/workspace/.venv/bin/ruff check --no-cache .
+/workspace/.venv/bin/mypy bank specialists model_gateway scripts tests
+
+# Enforce that TypeScript<->Python card vendor contract tests run unskipped
+CONTRACT_OUT=$(/workspace/.venv/bin/pytest -p no:cacheprovider -v -rs tests/contracts/test_card_vendor_contract.py)
+echo "$CONTRACT_OUT"
+echo "$CONTRACT_OUT" | grep -q "2 passed"
+if echo "$CONTRACT_OUT" | grep -qi "skipped"; then
+  echo "ERROR: test_card_vendor_contract.py unexpectedly skipped in CI!"
+  exit 1
+fi
+
+/workspace/.venv/bin/pytest -p no:cacheprovider -v
+rm -rf /workspace/.ci-bin /workspace/.venv

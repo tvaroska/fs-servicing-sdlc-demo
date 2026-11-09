@@ -552,9 +552,16 @@ def run_capture() -> None:
             )
             _wait_http_ok("http://localhost:8020/health", log_file=l_core)
 
+            litellm_bin = str(REPO_ROOT / ".venv" / "bin" / "litellm")
             l_mg = _spawn(
                 "model-gateway",
-                [repo_py, "-m", "model_gateway.server"],
+                [
+                    litellm_bin,
+                    "--config",
+                    str(REPO_ROOT / "model_gateway" / "config.yaml"),
+                    "--port",
+                    "4000",
+                ],
                 extra_env={"PORT": "4000"},
             )
             _wait_http_ok("http://localhost:4000/health/liveliness", log_file=l_mg)

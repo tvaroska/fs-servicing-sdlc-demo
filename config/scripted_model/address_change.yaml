@@ -1,0 +1,11 @@
+scenario: address_change_specialist
+description: "Address Change ADK specialist scripted model turns for prepare and execute modes."
+turns:
+  - match_substring: "mode=execute"
+    tool_calls:
+      - name: submit_change
+        args: {}
+  - match_substring: "mode=prepare"
+    tool_calls:
+      - name: check_address
+        args: {}

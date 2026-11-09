@@ -1,13 +1,15 @@
-FROM ghcr.io/berriai/litellm:main-v1.61.15
+FROM ghcr.io/astral-sh/uv:0.12-python3.12-trixie-slim
 
 WORKDIR /app
-ENV PYTHONPATH=/app:/app/model_gateway
 
-COPY model_gateway /app/model_gateway
-COPY bank/common/keys.py /app/bank/common/keys.py
-COPY bank/common/ids.py /app/bank/common/ids.py
-RUN mkdir -p /app/secrets/services && touch /app/bank/__init__.py /app/bank/common/__init__.py
-COPY config/scripted_model /app/config/scripted_model
+COPY pyproject.toml uv.lock LICENSE README.md ./
+COPY bank ./bank
+COPY model_gateway ./model_gateway
+COPY config ./config
 
+RUN uv sync --locked --no-dev --extra gateway && mkdir -p /app/secrets/services
+
+ENV PYTHONPATH=/app
 EXPOSE 4000
-CMD ["--config", "/app/model_gateway/config.yaml", "--port", "4000"]
+
+CMD ["uv", "run", "--no-sync", "litellm", "--config", "/app/model_gateway/config.yaml", "--host", "0.0.0.0", "--port", "4000"]

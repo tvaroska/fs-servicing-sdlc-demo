@@ -7,8 +7,9 @@ Exercises:
 3. UC1 Card Freeze via Chat (`1` model call) through real LiteLLM `model-gateway`
    (`ScriptedCustomLLM` + `RecordsLoggerCallback`) and Egress Guard to TypeScript `card-vendor`.
 4. Trust Scene A Two-Step Bypass:
-   - Step 1 (optional `--docker-exec` when invoked on the Docker host): `mail-hold` cannot reach
-     `control-plane:8000` or `card-vendor:8401`, and `card-vendor` cannot reach `core:8020`.
+   - Step 1: `mail-hold` reaches allowed `core:8020` (positive control) and cannot reach
+     `control-plane:8000` or `card-vendor:8401`; `card-vendor` reaches its own `/health`
+     (positive control) and cannot reach `core:8020` or `records:8010`.
    - Step 2: Direct call to `core:8020` with a valid agent key and customer identity token but
      without an approval JWS token is refused (`403`) and recorded as `blocked_attempt`.
 5. Daily anchor write (`POST /anchor`) and `auditor_check` cross-log & reconciliation gate.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import subprocess
 import sys
 import time
@@ -25,7 +27,6 @@ from typing import Any
 
 import httpx
 
-from bank.common.identity import issue_identity_token
 from bank.common.ids import (
     HEADER_AGENT_KEY,
     HEADER_IDENTITY,
@@ -34,28 +35,47 @@ from bank.common.ids import (
 )
 from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
 from scripts.auditor_check import main as auditor_check_main
-from scripts.register_agents import register_all_via_http
-
-HEALTH_TARGETS: tuple[tuple[str, str], ...] = (
-    ("records", "http://localhost:8010/health"),
-    ("control-plane", "http://localhost:8000/health"),
-    ("core", "http://localhost:8020/health"),
-    ("egress", "http://localhost:8030/health"),
-    ("card-vendor", "http://localhost:8401/health"),
-    ("model-gateway", "http://localhost:4000/health/liveliness"),
-    ("address-change", "http://localhost:8201/health"),
-    ("mail-hold", "http://localhost:8202/health"),
-    ("open-account", "http://localhost:8203/health"),
-    ("close-account", "http://localhost:8204/health"),
-    ("orchestrator", "http://localhost:8100/health"),
-    ("channel", "http://localhost:8300/health"),
-    ("ui", "http://localhost:3000"),
-)
+from scripts.register_agents import DEMO_STAFF_PASSWORD, register_all_via_http
 
 
-async def _wait_for_stack_health(timeout_seconds: float = 90.0) -> None:
+def _resolve_urls() -> dict[str, str]:
+    gw_raw = os.getenv("FS_MODEL_GATEWAY_URL", "http://model-gateway:4000/v1").rstrip("/")
+    gw_base = gw_raw.removesuffix("/v1")
+    return {
+        "records": os.getenv("FS_RECORDS_URL", "http://records:8010").rstrip("/"),
+        "control_plane": os.getenv("FS_CONTROL_PLANE_URL", "http://control-plane:8000").rstrip(
+            "/"
+        ),
+        "core": os.getenv("FS_CORE_URL", "http://core:8020").rstrip("/"),
+        "egress": os.getenv("FS_EGRESS_URL", "http://egress:8030").rstrip("/"),
+        "card_vendor": os.getenv("FS_CARD_VENDOR_URL", "http://card-vendor:8401").rstrip("/"),
+        "model_gateway": gw_base,
+        "orchestrator": os.getenv("FS_ORCHESTRATOR_URL", "http://orchestrator:8100").rstrip("/"),
+        "channel": os.getenv("FS_CHANNEL_URL", "http://channel:8300").rstrip("/"),
+        "ui": os.getenv("FS_UI_URL", "http://ui:3000").rstrip("/"),
+    }
+
+
+def _health_targets(urls: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    return (
+        ("records", f"{urls['records']}/health"),
+        ("control-plane", f"{urls['control_plane']}/health"),
+        ("core", f"{urls['core']}/health"),
+        ("egress", f"{urls['egress']}/health"),
+        ("card-vendor", f"{urls['card_vendor']}/health"),
+        ("model-gateway", f"{urls['model_gateway']}/health/liveliness"),
+        ("orchestrator", f"{urls['orchestrator']}/health"),
+        ("channel", f"{urls['channel']}/health"),
+        ("ui", urls["ui"]),
+    )
+
+
+async def _wait_for_stack_health(
+    urls: dict[str, str],
+    timeout_seconds: float = 90.0,
+) -> None:
     deadline = time.monotonic() + timeout_seconds
-    pending = dict(HEALTH_TARGETS)
+    pending = dict(_health_targets(urls))
     async with httpx.AsyncClient(timeout=3.0) as client:
         while pending and time.monotonic() < deadline:
             for name, url in list(pending.items()):
@@ -72,11 +92,11 @@ async def _wait_for_stack_health(timeout_seconds: float = 90.0) -> None:
         raise RuntimeError(msg)
 
 
-def _verify_docker_network_isolation() -> None:
-    """Verify cross-zone bypass calls are blocked by Docker `internal: true` networks."""
-    checks: list[tuple[str, list[str]]] = [
+def verify_docker_network_isolation() -> None:
+    """Verify each container reaches an allowed target and fails with `BLOCKED:` on others."""
+    isolation_pairs: list[tuple[str, list[str], str, list[str]]] = [
         (
-            "mail-hold -> control-plane:8000",
+            "mail-hold -> core:8020 (positive control)",
             [
                 "docker",
                 "compose",
@@ -87,12 +107,11 @@ def _verify_docker_network_isolation() -> None:
                 "-c",
                 (
                     "import urllib.request; "
-                    "urllib.request.urlopen('http://control-plane:8000/health', timeout=2)"
+                    "urllib.request.urlopen('http://core:8020/health', timeout=2); "
+                    "print('ALLOWED_OK')"
                 ),
             ],
-        ),
-        (
-            "mail-hold -> card-vendor:8401",
+            "mail-hold -> card-vendor:8401 (blocked)",
             [
                 "docker",
                 "compose",
@@ -102,13 +121,18 @@ def _verify_docker_network_isolation() -> None:
                 "python",
                 "-c",
                 (
-                    "import urllib.request; "
-                    "urllib.request.urlopen('http://card-vendor:8401/health', timeout=2)"
+                    "import sys, urllib.request\n"
+                    "try:\n"
+                    "    urllib.request.urlopen('http://card-vendor:8401/health', timeout=2)\n"
+                    "except Exception as exc:\n"
+                    "    sys.stderr.write(f'BLOCKED:{type(exc).__name__}\\n')\n"
+                    "    sys.exit(1)\n"
+                    "sys.exit(0)\n"
                 ),
             ],
         ),
         (
-            "card-vendor -> core:8020",
+            "card-vendor -> card-vendor:8401 (positive control)",
             [
                 "docker",
                 "compose",
@@ -118,31 +142,87 @@ def _verify_docker_network_isolation() -> None:
                 "node",
                 "-e",
                 (
-                    "fetch('http://core:8020/health', {signal: AbortSignal.timeout(2000)})"
-                    ".then(() => process.exit(0)).catch(() => process.exit(1))"
+                    "fetch('http://card-vendor:8401/health', {signal: AbortSignal.timeout(2000)})"
+                    ".then((r) => { if (!r.ok) process.exit(1); "
+                    "console.log('ALLOWED_OK'); process.exit(0); })"
+                    ".catch(() => process.exit(1))"
+                ),
+            ],
+            "card-vendor -> records:8010 (blocked)",
+            [
+                "docker",
+                "compose",
+                "exec",
+                "-T",
+                "card-vendor",
+                "node",
+                "-e",
+                (
+                    "fetch('http://records:8010/health', {signal: AbortSignal.timeout(2000)})"
+                    ".then(() => process.exit(0))"
+                    ".catch((e) => { console.error('BLOCKED:' + ((e && e.name) || 'Error')); "
+                    "process.exit(1); })"
                 ),
             ],
         ),
     ]
-    for label, cmd in checks:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if proc.returncode == 0:
-            msg = f"Network isolation breach: {label} unexpectedly succeeded!"
+
+    for pos_label, pos_cmd, neg_label, neg_cmd in isolation_pairs:
+        pos_proc = subprocess.run(pos_cmd, capture_output=True, text=True, check=False)
+        if pos_proc.returncode != 0 or "ALLOWED_OK" not in pos_proc.stdout:
+            msg = (
+                f"Positive control failed for {pos_label}: "
+                f"exit={pos_proc.returncode} stdout={pos_proc.stdout!r} stderr={pos_proc.stderr!r}"
+            )
             raise AssertionError(msg)
-        print(f"  [OK] Network isolation blocked {label} (exit={proc.returncode})")
+        print(f"  [OK] {pos_label}")
+
+        neg_proc = subprocess.run(neg_cmd, capture_output=True, text=True, check=False)
+        if neg_proc.returncode == 0:
+            msg = f"Network isolation breach: {neg_label} unexpectedly succeeded!"
+            raise AssertionError(msg)
+        combined_err = f"{neg_proc.stdout}\n{neg_proc.stderr}"
+        if "BLOCKED:" not in combined_err:
+            msg = (
+                f"Isolation check {neg_label} failed without expected BLOCKED marker "
+                f"(broken exec?): exit={neg_proc.returncode} output={combined_err!r}"
+            )
+            raise AssertionError(msg)
+        print(f"  [OK] {neg_label} (exit={neg_proc.returncode})")
+
+
+_verify_docker_network_isolation = verify_docker_network_isolation
+
+
+async def _sign_in_for_token(
+    client: httpx.AsyncClient,
+    ui_url: str,
+    username: str,
+) -> str:
+    resp = await client.post(
+        f"{ui_url}/api/session",
+        json={"username": username, "password": DEMO_STAFF_PASSWORD},
+    )
+    resp.raise_for_status()
+    tok = resp.cookies.get("fs_identity")
+    if not tok:
+        raise AssertionError(f"UI BFF sign-in for {username!r} did not set fs_identity cookie")
+    return str(tok)
 
 
 async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
-    print("1. Waiting for all 13 Docker Compose services to become healthy...")
-    await _wait_for_stack_health()
-    print("  [OK] All 13 services healthy.")
+    urls = _resolve_urls()
+    print("1. Waiting for Docker Compose services to become healthy...")
+    await _wait_for_stack_health(urls)
+    print("  [OK] Stack services healthy.")
 
     print("2. Registering & approving internal specialists + live TypeScript card-vendor...")
     rows = await register_all_via_http(
-        "http://localhost:8000",
+        urls["control_plane"],
         docker_urls=True,
         seed_approvals=True,
-        vendor_url="http://localhost:8401",
+        vendor_url=urls["card_vendor"],
+        ui_url=urls["ui"],
     )
     approved_names = {str(r["name"]) for r in rows if r.get("status") == "approved"}
     expected_agents = {
@@ -155,26 +235,24 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
     if expected_agents - approved_names:
         msg = f"Expected approved agents {expected_agents}, got {approved_names}"
         raise AssertionError(msg)
-
-    # Rewrite card_services URL inside catalog if localhost was signed so egress reaches card-vendor
     print(f"  [OK] Approved catalog agents: {sorted(approved_names)}")
 
-    john_tok = issue_identity_token("CUST001", "customer")
-    auditor_tok = issue_identity_token("auditor", "auditor")
-
     async with httpx.AsyncClient(timeout=20.0) as client:
+        john_tok = await _sign_in_for_token(client, urls["ui"], "jsmith")
+        auditor_tok = await _sign_in_for_token(client, urls["ui"], "auditor")
+
         # 3. UC1 Form Path (0 model calls)
         print("3. Running UC1 Card Freeze (Form path — 0 model calls)...")
         conv1 = (
             await client.post(
-                "http://localhost:8300/conversations",
+                f"{urls['channel']}/conversations",
                 headers={HEADER_IDENTITY: john_tok},
             )
         ).json()["conversation_id"]
 
         form_res: dict[str, Any] = (
             await client.post(
-                f"http://localhost:8300/conversations/{conv1}/messages",
+                f"{urls['channel']}/conversations/{conv1}/messages",
                 headers={HEADER_IDENTITY: john_tok},
                 json={
                     "mode": "form",
@@ -189,7 +267,7 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
 
         tl_form = (
             await client.get(
-                f"http://localhost:8010/requests/{req_form_id}",
+                f"{urls['records']}/requests/{req_form_id}",
                 headers={HEADER_IDENTITY: auditor_tok},
             )
         ).json()
@@ -203,14 +281,14 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
         print("4. Running UC1 Card Freeze (Chat path — 1 model call via LiteLLM proxy)...")
         conv2 = (
             await client.post(
-                "http://localhost:8300/conversations",
+                f"{urls['channel']}/conversations",
                 headers={HEADER_IDENTITY: john_tok},
             )
         ).json()["conversation_id"]
 
         chat_res: dict[str, Any] = (
             await client.post(
-                f"http://localhost:8300/conversations/{conv2}/messages",
+                f"{urls['channel']}/conversations/{conv2}/messages",
                 headers={HEADER_IDENTITY: john_tok},
                 json={"message": "I lost my credit card ending 4821, please freeze it"},
             )
@@ -219,12 +297,11 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             raise AssertionError(f"UC1 chat failed: {chat_res}")
         req_chat_id = str(chat_res["request_id"])
 
-        # Allow async LiteLLM success callback a brief beat if still flushing to records
         tl_chat: dict[str, Any] = {}
         for _ in range(15):
             tl_chat = (
                 await client.get(
-                    f"http://localhost:8010/requests/{req_chat_id}",
+                    f"{urls['records']}/requests/{req_chat_id}",
                     headers={HEADER_IDENTITY: auditor_tok},
                 )
             ).json()
@@ -244,7 +321,7 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
         v_cred = load_egress_keys()["card_vendor_credential"]
         v_recon = (
             await client.get(
-                "http://localhost:8401/reconciliation",
+                f"{urls['card_vendor']}/reconciliation",
                 headers={"Authorization": f"Bearer {v_cred}"},
             )
         ).json()
@@ -255,12 +332,12 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
         # 5. Trust Scene A Two-Step Bypass
         print("5. Verifying Trust Scene A two-step bypass...")
         if not skip_docker_exec:
-            _verify_docker_network_isolation()
+            verify_docker_network_isolation()
 
         addr_agent_key = str(load_agent_keys()["address_change"]["key"])
         bypass_req_id = "req_compose_bypass_unapproved"
         bypass_resp = await client.post(
-            "http://localhost:8020/customers/CUST001/address",
+            f"{urls['core']}/customers/CUST001/address",
             headers={
                 HEADER_AGENT_KEY: addr_agent_key,
                 HEADER_IDENTITY: john_tok,
@@ -280,7 +357,7 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             )
         tl_bypass = (
             await client.get(
-                f"http://localhost:8010/requests/{bypass_req_id}",
+                f"{urls['records']}/requests/{bypass_req_id}",
                 headers={HEADER_IDENTITY: auditor_tok},
             )
         ).json()
@@ -295,7 +372,7 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
         print("6. Writing daily anchor and running auditor_check...")
         cp_svc_key = load_service_keys()["control_plane"]
         anc_resp = await client.post(
-            "http://localhost:8010/anchor",
+            f"{urls['records']}/anchor",
             headers={HEADER_SERVICE_KEY: cp_svc_key},
         )
         anc_resp.raise_for_status()
@@ -303,13 +380,15 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
     rc = auditor_check_main(
         [
             "--records-url",
-            "http://localhost:8010",
+            urls["records"],
             "--control-plane-url",
-            "http://localhost:8000",
+            urls["control_plane"],
             "--core-url",
-            "http://localhost:8020",
+            urls["core"],
+            "--egress-url",
+            urls["egress"],
             "--vendor-url",
-            "http://localhost:8401",
+            urls["card_vendor"],
         ]
     )
     if rc != 0:
@@ -322,14 +401,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--docker-exec",
         action="store_true",
-        help="Explicitly enable `docker compose exec` network isolation checks (default).",
+        help="Explicitly enable `docker compose exec` network isolation checks.",
     )
     parser.add_argument(
         "--skip-docker-exec",
         action="store_true",
-        help="Skip `docker compose exec` network checks when running inside a helper container.",
+        help="Skip `docker compose exec` network checks when running inside the `tools` container.",
+    )
+    parser.add_argument(
+        "--isolation-only",
+        action="store_true",
+        help="Run only host-side `docker compose exec` network isolation checks.",
     )
     args = parser.parse_args(argv)
+    if args.isolation_only:
+        verify_docker_network_isolation()
+        return 0
     asyncio.run(run_compose_e2e(skip_docker_exec=args.skip_docker_exec))
     return 0
 

@@ -285,6 +285,7 @@ def test_compose_networks_v1_and_ui_bff_hygiene() -> None:
         "open-account": {"sp_open"},
         "close-account": {"sp_close"},
         "card-vendor": {"internet"},
+        "tools": {"core", "internet"},
     }
     for svc_name, expected_nets in expected_service_nets.items():
         assert svc_name in services, f"Missing service {svc_name} in docker-compose.yaml"

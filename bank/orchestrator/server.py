@@ -22,8 +22,6 @@ from bank.orchestrator.agent import build_orchestrator_agent
 from bank.orchestrator.dispatch import SpecialistDispatcher
 from bank.orchestrator.executor import OrchestratorExecutor
 from bank.orchestrator.toolset import ServicingToolset
-from model_gateway.custom_auth import RevokedKeyCache
-from model_gateway.scripted import ScriptedGatewayLlm
 
 PORT = 8100
 AGENT_NAME = "orchestrator"
@@ -107,14 +105,7 @@ def create_orchestrator_app(
         egress_client=egress_typed,
         specialist_clients=specialist_clients,
     )
-    resolved_llm = llm
-    if resolved_llm is None and os.getenv("FS_MODEL_PROVIDER", "scripted") != "gateway":
-        resolved_llm = ScriptedGatewayLlm(
-            agent_name="orchestrator",
-            records_client=rec_typed,
-            revoked_cache=RevokedKeyCache(control_plane_client=cp_typed),
-        )
-    adk_agent = build_orchestrator_agent(toolset=toolset, llm=resolved_llm)
+    adk_agent = build_orchestrator_agent(toolset=toolset, llm=llm)
     executor = OrchestratorExecutor(
         agent=adk_agent,
         toolset=toolset,
@@ -123,6 +114,7 @@ def create_orchestrator_app(
     app = create_servicing_app(
         agent_card=card,
         executor=executor,  # type: ignore[arg-type]
+        clients=[cp_typed, core_typed, rec_typed, egress_typed],
     )
     app.state.executor = executor
     app.state.toolset = toolset

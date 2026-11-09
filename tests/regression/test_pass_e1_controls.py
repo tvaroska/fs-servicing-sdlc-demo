@@ -82,7 +82,7 @@ from bank.orchestrator.toolset import ServicingToolset
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from model_gateway.custom_auth import RevokedKeyCache, verify_model_caller_key
-from model_gateway.server import create_model_gateway_app
+from model_gateway.litellm_provider import get_litellm_proxy_app
 from scripts.auditor_check import _run_against_db_dir, _run_against_http
 from scripts.register_agents import build_specialist_card_dicts, register_all_via_http
 from specialists.address_change.server import create_address_change_app
@@ -1079,7 +1079,7 @@ async def test_e1_2f_revocation_fails_closed_and_publishes_key_hashes_only(
                 control_plane_client=broken_cp_client,
                 records_client=rec_client,
             )
-            mg_app = create_model_gateway_app(
+            mg_app = get_litellm_proxy_app(
                 control_plane_client=broken_cp_client,
                 records_client=rec_client,
             )

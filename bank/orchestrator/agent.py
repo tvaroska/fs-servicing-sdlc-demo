@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import os
-
 from google.adk.agents import LlmAgent
 from google.adk.models.base_llm import BaseLlm
 
 from bank.common.llm import build_litellm_model
 from bank.orchestrator.toolset import ServicingToolset
-from model_gateway.custom_auth import RevokedKeyCache
-from model_gateway.scripted import ScriptedGatewayLlm
 
 ORCHESTRATOR_INSTRUCTION = (
     "You are the Springfield Savings Digital Servicing Assistant.\n\n"
@@ -31,16 +27,11 @@ def build_orchestrator_agent(
     llm: BaseLlm | None = None,
 ) -> LlmAgent:
     """Construct the Orchestrator ADK `LlmAgent` wired to `ServicingToolset`."""
-    if llm is not None:
-        active_llm: BaseLlm = llm
-    elif os.getenv("FS_MODEL_PROVIDER", "scripted").lower() == "litellm":
-        active_llm = build_litellm_model("orchestrator")
-    else:
-        active_llm = ScriptedGatewayLlm(
-            agent_name="orchestrator",
-            records_client=toolset.records_client,
-            revoked_cache=RevokedKeyCache(control_plane_client=toolset.cp_client),
-        )
+    active_llm: BaseLlm = llm or build_litellm_model(
+        "orchestrator",
+        records_client=toolset.records_client,
+        control_plane_client=toolset.cp_client,
+    )
 
     return LlmAgent(
         name="orchestrator",

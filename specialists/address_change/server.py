@@ -11,7 +11,7 @@ from google.adk.models.base_llm import BaseLlm
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
-from bank.common.clients import CoreClient, EgressClient, RecordsClient
+from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from specialists.address_change.address_check import AddressVerifier
 from specialists.address_change.agent import build_address_change_agent
@@ -84,6 +84,7 @@ def create_address_change_app(
     core_url: str | None = None,
     records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
     egress_client: EgressClient | httpx.AsyncClient | None = None,
     egress_url: str | None = None,
     llm: BaseLlm | None = None,
@@ -100,6 +101,8 @@ def create_address_change_app(
         core_url=core_url,
         egress_client=egress_typed,
         egress_url=egress_url,
+        records_client=records_client,
+        control_plane_client=control_plane_client,
         llm=llm,
     )
     executor = ServicingAgentExecutor(

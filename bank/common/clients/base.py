@@ -60,6 +60,7 @@ class BaseServiceClient:
                 base_url=resolved_url,
                 timeout=timeout,
                 follow_redirects=False,
+                trust_env=False,
             )
             self._owns_client = True
 

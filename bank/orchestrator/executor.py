@@ -29,7 +29,6 @@ from bank.control_plane.policy import PolicyEngine
 from bank.orchestrator.dispatch import SpecialistDispatcher
 from bank.orchestrator.templates import format_otp_lockout, format_policy_stop
 from bank.orchestrator.toolset import FORBIDDEN_TOOL_PARAMS, ServicingToolset
-from model_gateway.scripted import ScriptedGatewayLlm
 
 logger = logging.getLogger(__name__)
 
@@ -532,18 +531,12 @@ class OrchestratorExecutor(AgentExecutor):
             data={"channel": "web"},
         )
 
-        if isinstance(self.agent.model, ScriptedGatewayLlm):
-            self.agent.model.set_context(
-                request_id=request_id,
-                conversation_id=conversation_id,
-            )
-        else:
-            set_litellm_context(
-                self.agent.model,
-                agent_name="orchestrator",
-                request_id=request_id,
-                conversation_id=conversation_id,
-            )
+        set_litellm_context(
+            self.agent.model,
+            agent_name="orchestrator",
+            request_id=request_id,
+            conversation_id=conversation_id,
+        )
 
         state_delta: dict[str, Any] = {
             "customer_id": customer_id,

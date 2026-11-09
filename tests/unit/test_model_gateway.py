@@ -9,6 +9,7 @@ import pytest
 from a2a.types import AgentSkill
 
 from bank.common.keys import load_model_keys
+from bank.common.llm import build_litellm_model, set_litellm_context
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from bank.common.store import InMemoryBackend
 from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
@@ -17,9 +18,8 @@ from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from model_gateway.custom_auth import ModelAuthError, verify_model_caller_key
+from model_gateway.litellm_provider import get_litellm_proxy_app
 from model_gateway.masking import mask_messages, mask_text
-from model_gateway.scripted import ScriptedGatewayLlm
-from model_gateway.server import create_model_gateway_app
 
 
 def test_masking_redacts_pan_account_and_customer_ids_but_keeps_handles() -> None:
@@ -99,7 +99,7 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
                 await verify_model_caller_key(addr_key, control_plane_client=cp_client)
 
             # Proxy endpoint masks prompts and logs to records
-            gw_app = create_model_gateway_app(
+            gw_app = get_litellm_proxy_app(
                 records_client=rec_client, control_plane_client=cp_client
             )
             async with httpx.AsyncClient(
@@ -143,16 +143,17 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
             msgs = mask_messages([{"role": "user", "content": "Close ACC-1001 for CUST001"}])
             assert "[MASKED_ACCOUNT]" in msgs[0]["content"]
 
-            llm_default = ScriptedGatewayLlm(
-                agent_name="orchestrator",
+            llm_default = build_litellm_model(
+                "orchestrator",
                 records_client=rec_client,
                 control_plane_client=cp_client,
             )
-            assert llm_default.model == "fs-default"
-            assert llm_default.agent_name == "orchestrator"
-            assert llm_default.api_key is None
-            llm_default.set_context(
-                request_id="req_scripted_1", conversation_id="conv_scripted_1"
+            assert llm_default.model == "openai/fs-default"
+            set_litellm_context(
+                llm_default,
+                agent_name="orchestrator",
+                request_id="req_scripted_1",
+                conversation_id="conv_scripted_1",
             )
             req_obj = LlmRequest(
                 contents=[
@@ -168,16 +169,17 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
             assert len(tl_s1["model_calls"]) == 1
             assert tl_s1["model_calls"][0]["agent"] == "orchestrator"
 
-            llm_explicit = ScriptedGatewayLlm(
-                agent_name="address_change",
+            llm_explicit = build_litellm_model(
+                "address_change",
                 api_key=orch_key,
                 records_client=rec_client,
                 control_plane_client=cp_client,
             )
-            assert llm_explicit.agent_name == "address_change"
-            assert llm_explicit.api_key == orch_key
-            llm_explicit.set_context(
-                request_id="req_scripted_2", conversation_id="conv_scripted_2"
+            set_litellm_context(
+                llm_explicit,
+                agent_name="address_change",
+                request_id="req_scripted_2",
+                conversation_id="conv_scripted_2",
             )
             async for _ in llm_explicit.generate_content_async(req_obj):
                 pass
@@ -185,22 +187,22 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
             assert len(tl_s2["model_calls"]) == 1
             assert tl_s2["model_calls"][0]["agent"] == "orchestrator"
 
-            llm_revoked = ScriptedGatewayLlm(
-                agent_name="address_change",
+            llm_revoked = build_litellm_model(
+                "address_change",
                 records_client=rec_client,
                 control_plane_client=cp_client,
             )
-            with pytest.raises(ModelAuthError, match="revoked"):
+            with pytest.raises(Exception, match="revoked"):
                 async for _ in llm_revoked.generate_content_async(req_obj):
                     pass
 
-            llm_bad_key = ScriptedGatewayLlm(
-                agent_name="orchestrator",
+            llm_bad_key = build_litellm_model(
+                "orchestrator",
                 api_key="invalid_static_key",
                 records_client=rec_client,
                 control_plane_client=cp_client,
             )
-            with pytest.raises(ModelAuthError, match="Unrecognized"):
+            with pytest.raises(Exception, match="Unrecognized"):
                 async for _ in llm_bad_key.generate_content_async(req_obj):
                     pass
 

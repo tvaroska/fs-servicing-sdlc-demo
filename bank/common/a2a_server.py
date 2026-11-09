@@ -40,6 +40,7 @@ from bank.common.keys import (
     load_service_keys,
     require_service_keys_present,
 )
+from bank.common.llm import set_litellm_context
 from bank.common.servicing import ServiceResult, ServicingPayload
 
 logger = logging.getLogger(__name__)
@@ -181,20 +182,27 @@ class ServicingAgentExecutor(AgentExecutor):
             "meta": dict(meta),
             **merged_values,
         }
+        session_id = str(meta.get("conversation_id") or task_id)
         new_message: genai_types.Content | None = None
-        if user_text:
-            new_message = genai_types.Content(
-                role="user",
-                parts=[genai_types.Part.from_text(text=user_text)],
+        node_model = getattr(self._adk_node, "model", None)
+        if node_model is not None:
+            set_litellm_context(
+                node_model,
+                agent_name=self.agent_name,
+                request_id=str(meta.get("request_id") or "req_unknown"),
+                conversation_id=session_id,
             )
-        elif hasattr(self._adk_node, "model"):
-            prompt_text = f"mode={payload.mode} skill={payload.skill} values={payload.values}"
+            prompt_text = f"mode={payload.mode} skill={payload.skill} values={merged_values}"
             new_message = genai_types.Content(
                 role="user",
                 parts=[genai_types.Part.from_text(text=prompt_text)],
             )
+        elif user_text:
+            new_message = genai_types.Content(
+                role="user",
+                parts=[genai_types.Part.from_text(text=user_text)],
+            )
 
-        session_id = str(meta.get("conversation_id") or task_id)
         last_output: dict[str, Any] | None = None
         last_text_parts: list[str] = []
         async for event in self._runner.run_async(

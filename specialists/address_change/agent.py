@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 from google.adk.agents import LlmAgent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.base_llm import BaseLlm
-from google.adk.models.llm_request import LlmRequest
-from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
 from bank.common.approval import ApprovalTokenError, verify_approval_token
-from bank.common.clients import CoreClient, EgressClient, ServiceClientError
+from bank.common.clients import (
+    ControlPlaneClient,
+    CoreClient,
+    EgressClient,
+    RecordsClient,
+    ServiceClientError,
+)
 from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.llm import build_litellm_model
 from bank.common.servicing import ServiceResult
 from specialists.address_change.address_check import (
     AddressVerifier,
@@ -64,117 +68,6 @@ def _parse_followup_reply(user_text: str, current_street: str) -> tuple[str, boo
     return updated_street, replace_mailing
 
 
-class AddressChangeDefaultLlm(BaseLlm):
-    """Deterministic `BaseLlm` driving the ADK `LlmAgent` address-change tools."""
-
-    model: str = "address-change-default"
-
-    async def generate_content_async(
-        self, llm_request: LlmRequest, stream: bool = False
-    ) -> AsyncGenerator[LlmResponse, None]:
-        del stream
-        last_fn_name: str | None = None
-        last_fn_resp: dict[str, Any] | None = None
-        last_user_text = ""
-
-        for content in llm_request.contents or []:
-            for part in content.parts or []:
-                if part.text and getattr(content, "role", "") == "user":
-                    last_user_text = part.text
-
-        if llm_request.contents:
-            for part in llm_request.contents[-1].parts or []:
-                if part.function_response is not None:
-                    last_fn_name = part.function_response.name
-                    last_fn_resp = dict(part.function_response.response or {})
-
-        is_execute = "mode=execute" in last_user_text
-
-        if is_execute:
-            if last_fn_name == "submit_change" and last_fn_resp is not None:
-                status = str(last_fn_resp.get("status") or "completed")
-                yield LlmResponse(
-                    content=genai_types.Content(
-                        role="model",
-                        parts=[genai_types.Part.from_text(text=status)],
-                    )
-                )
-                return
-            yield LlmResponse(
-                content=genai_types.Content(
-                    role="model",
-                    parts=[
-                        genai_types.Part.from_function_call(
-                            name="submit_change",
-                            args={},
-                        )
-                    ],
-                )
-            )
-            return
-
-        if last_fn_name is None:
-            yield LlmResponse(
-                content=genai_types.Content(
-                    role="model",
-                    parts=[
-                        genai_types.Part.from_function_call(
-                            name="check_address",
-                            args={},
-                        )
-                    ],
-                )
-            )
-            return
-
-        if last_fn_name == "check_address" and last_fn_resp is not None:
-            if not last_fn_resp.get("valid", False):
-                yield LlmResponse(
-                    content=genai_types.Content(
-                        role="model",
-                        parts=[
-                            genai_types.Part.from_text(
-                                text=str(last_fn_resp.get("reason") or "Invalid address")
-                            )
-                        ],
-                    )
-                )
-                return
-            if last_fn_resp.get("needs_followup", False):
-                yield LlmResponse(
-                    content=genai_types.Content(
-                        role="model",
-                        parts=[genai_types.Part.from_text(text=FOLLOWUP_QUESTION)],
-                    )
-                )
-                return
-            yield LlmResponse(
-                content=genai_types.Content(
-                    role="model",
-                    parts=[
-                        genai_types.Part.from_function_call(
-                            name="propose_change",
-                            args={
-                                "street": str(last_fn_resp.get("street") or ""),
-                                "city": str(last_fn_resp.get("city") or ""),
-                                "state": str(last_fn_resp.get("state") or ""),
-                                "zip_code": str(last_fn_resp.get("zip_code") or ""),
-                                "replace_mailing": bool(last_fn_resp.get("replace_mailing", False)),
-                            },
-                        )
-                    ],
-                )
-            )
-            return
-
-        yield LlmResponse(
-            content=genai_types.Content(
-                role="model",
-                parts=[genai_types.Part.from_text(text="ready")],
-            )
-        )
-
-
 def build_address_change_agent(
     *,
     verifier: AddressVerifier | None = None,
@@ -182,6 +75,8 @@ def build_address_change_agent(
     core_url: str | None = None,
     egress_client: EgressClient | httpx.AsyncClient | None = None,
     egress_url: str | None = None,
+    records_client: RecordsClient | httpx.AsyncClient | None = None,
+    control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
     llm: BaseLlm | None = None,
 ) -> LlmAgent:
     """Build the ADK `LlmAgent` for address validation, follow-ups, and Core Banking submission."""
@@ -473,7 +368,11 @@ def build_address_change_agent(
         st["service_result"] = out
         return out
 
-    active_llm: BaseLlm = llm or AddressChangeDefaultLlm()
+    active_llm: BaseLlm = llm or build_litellm_model(
+        "address_change",
+        records_client=records_client,
+        control_plane_client=control_plane_client,
+    )
     return LlmAgent(
         name="address_change",
         model=active_llm,

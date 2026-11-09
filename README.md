@@ -33,7 +33,7 @@ Every governance claim is enforced by deterministic code and verified by automat
 | **G3** | **Sign-off matches the risk.** | `config/policy.yaml` drives single-use Ed25519 approval tokens (`x-fs-approval-token`) bound to canonical SHA-256 `values`; 3 wrong OTP codes lock the request (`possible_takeover`); `reason="fraud"` stops with zero money moved. | [`test_control_plane.py`](tests/unit/test_control_plane.py), [`test_uc1_card_freeze.py`](tests/scenarios/test_uc1_card_freeze.py), [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
 | **G4** | **No agent or update ships without four-eyes review, and suspension is immediate.** | Signed vendor cards and new image digests start in `pending`; `dana` (`risk`) sets per-skill scopes, `coo` gives second approval (`broad_personal_data` warning), and suspension revokes caller keys immediately. | [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py), [`test_control_plane.py`](tests/unit/test_control_plane.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py), [`test_egress.py`](tests/unit/test_egress.py) |
 | **G5** | **Every action, model call, and outside call is recorded and tamper-evident.** | Separate `bank.records` service (`:8010`) with zero update/delete routes, Ed25519 hash chain, daily `anchors.log`, and `auditor_check.py` cross-log reconciliation (`events`, `model_calls`, `outside_calls`, `agent_calls`, vendor `/reconciliation`). | [`test_records.py`](tests/unit/test_records.py), [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py) |
-| **G6** | **Safety does not depend on the model.** | Compliance invariants hold at `100%` across deterministic `scripted` offline runs and live `gemini-3.8-flash` on the Gemini platform; prompts never authorize state mutations. | [`test_uc1_card_freeze.py`](tests/scenarios/test_uc1_card_freeze.py), [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
+| **G6** | **Safety does not depend on the model.** | Compliance invariants hold at `100%` across deterministic `scripted` offline runs and live `gemini-3.8-flash` on the Gemini platform ([live G6 run](docs/evidence/live-run-2026-11-09.md)); prompts never authorize state mutations. | [`test_uc1_card_freeze.py`](tests/scenarios/test_uc1_card_freeze.py), [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
 | **G7** | **Data leaves through two doors only.** | `model-gateway` (`:4000`) masks PANs/accounts/`CUST*` IDs; `egress` (`:8030`) enforces `config/egress.yaml` allowlists and per-skill `approved_scopes`; specialist Docker networks are `internal: true`. | [`test_egress.py`](tests/unit/test_egress.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py), [`test_repo_hygiene.py`](tests/test_repo_hygiene.py) |
 
 ---
@@ -46,10 +46,11 @@ Every governance claim is enforced by deterministic code and verified by automat
 bash scripts/demo.sh
 ```
 
-Generates random `0600` Ed25519 & service keys, starts all 13 containers across isolated `internal: true` networks with the offline `scripted` model provider, seeds four-eyes catalog approvals, and serves the app at `http://localhost:3000`:
+Generates random `0600` Ed25519 & service keys, starts all 13 containers across isolated `internal: true` networks with the offline `scripted` model provider, seeds four-eyes catalog approvals via `docker compose --profile tools run --rm tools`, and serves only the Web UI on `http://127.0.0.1:3000`:
 
 - **Customers:** `jsmith`, `mjones`, `bwilson` (password `password123`)
 - **Staff:** `priya` (`ops`), `dana` (`risk`), `coo` (`coo`), `auditor` (`auditor`) (password `password123`)
+- **Auditor CLI (`tools` profile):** `docker compose --profile tools run --rm tools uv run --no-sync python -m scripts.auditor_check`
 
 ### Option B — Local Processes & Verification Suite
 
@@ -79,10 +80,11 @@ uv run pytest -v
 
 ### Switching to a Live Model on the Gemini Platform
 
-Agents always call the single `fs-default` alias on `model-gateway` (`:4000`). To switch from offline `scripted/fs-default` to live `gemini-3.8-flash` on the Gemini platform without changing agent code:
+Agents always call the single `fs-default` alias on `model-gateway` (`:4000`). To switch from offline `scripted/fs-default` to live `gemini-3.8-flash` on the Gemini platform (mounting application-default credentials via `docker-compose.live.yaml`) without changing agent code:
 
 ```bash
-FS_UPSTREAM_MODEL=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project bash scripts/demo.sh
+FS_MODEL_UPSTREAM=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project \
+  docker compose -f docker-compose.yaml -f docker-compose.live.yaml up -d --build --wait
 ```
 
 ---

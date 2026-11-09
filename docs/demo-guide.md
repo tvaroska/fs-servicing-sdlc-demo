@@ -12,7 +12,7 @@ This guide walks through the offline demo of **Springfield Savings**, covering a
 bash scripts/demo.sh
 ```
 
-`scripts/demo.sh` generates fresh Ed25519 keys under `secrets/`, builds all 13 containers (real LiteLLM proxy with the scripted offline model, real TypeScript card vendor, and isolated `internal: true` specialist networks), seeds four-eyes catalog approvals (`dana` + `coo`), and serves the Web UI at `http://localhost:3000`.
+`scripts/demo.sh` generates fresh Ed25519 keys under `secrets/`, builds all 13 containers (real LiteLLM proxy with the scripted offline model, real TypeScript card vendor, and isolated `internal: true` specialist networks), seeds four-eyes catalog approvals (`dana` + `coo`) via `docker compose --profile tools run --rm tools`, and serves the Web UI at `http://127.0.0.1:3000`.
 
 ### Option B — Local Processes (No Docker Required)
 
@@ -138,7 +138,7 @@ All demo accounts share the password `password123`.
 
 ### Trust Scene D — Independent Auditor Scorecard (`auditor`)
 
-1. Sign in as `auditor` / `password123` and open **Auditor Check** (`/staff/auditor`), or run the CLI directly:
+1. Sign in as `auditor` / `password123` and open **Auditor Check** (`/staff/auditor`), or run the CLI directly (in Docker Compose via `docker compose --profile tools run --rm tools uv run --no-sync python -m scripts.auditor_check`, or locally):
    ```bash
    uv run python -m scripts.auditor_check --records-url http://localhost:8010
    ```

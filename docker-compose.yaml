@@ -1,9 +1,8 @@
 services:
   records:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m bank.records.server
-    ports:
-      - "8010:8010"
     env_file:
       - docker/common.env
     volumes:
@@ -12,7 +11,9 @@ services:
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
       - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
+      - ./secrets/services/records.yaml:/app/secrets/services/records.yaml:ro
       - ./secrets/customer_hmac.key:/app/secrets/customer_hmac.key:ro
+      - ./data/anchors:/app/data/anchors
     networks:
       - core
       - sp_address
@@ -25,10 +26,9 @@ services:
       retries: 10
 
   control-plane:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m bank.control_plane.server
-    ports:
-      - "8000:8000"
     env_file:
       - docker/common.env
     volumes:
@@ -52,10 +52,9 @@ services:
       retries: 10
 
   core:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m bank.core.server
-    ports:
-      - "8020:8020"
     env_file:
       - docker/common.env
     volumes:
@@ -80,15 +79,15 @@ services:
       retries: 10
 
   model-gateway:
+    image: fs-servicing-model-gateway:ci
     build:
       context: .
       dockerfile: model_gateway/Dockerfile
-    ports:
-      - "4000:4000"
     env_file:
       - docker/common.env
     environment:
-      - FS_MODEL_UPSTREAM=${FS_MODEL_UPSTREAM:-${FS_UPSTREAM_MODEL:-scripted/fs-default}}
+      - FS_MODEL_UPSTREAM=${FS_MODEL_UPSTREAM:-scripted/fs-default}
+      - FS_MODEL_LOCATION=${FS_MODEL_LOCATION:-us-central1}
       - GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT:-}
     volumes:
       - ./secrets/model_keys.yaml:/app/secrets/model_keys.yaml:ro
@@ -109,10 +108,9 @@ services:
       retries: 15
 
   egress:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m bank.egress.server
-    ports:
-      - "8030:8030"
     env_file:
       - docker/common.env
     volumes:
@@ -135,9 +133,8 @@ services:
       retries: 10
 
   card-vendor:
+    image: fs-servicing-vendor:ci
     build: ./vendor/card_services
-    ports:
-      - "8401:8401"
     environment:
       - PORT=8401
       - CARD_AGENT_VERSION=1
@@ -155,10 +152,9 @@ services:
       retries: 10
 
   address-change:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m specialists.address_change.server
-    ports:
-      - "8201:8201"
     env_file:
       - docker/common.env
       - docker/address-change.env
@@ -175,10 +171,9 @@ services:
         condition: service_healthy
 
   mail-hold:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m specialists.mail_hold.server
-    ports:
-      - "8202:8202"
     env_file:
       - docker/common.env
       - docker/mail-hold.env
@@ -195,10 +190,9 @@ services:
         condition: service_healthy
 
   open-account:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m specialists.open_account.server
-    ports:
-      - "8203:8203"
     env_file:
       - docker/common.env
       - docker/open-account.env
@@ -215,10 +209,9 @@ services:
         condition: service_healthy
 
   close-account:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m specialists.close_account.server
-    ports:
-      - "8204:8204"
     env_file:
       - docker/common.env
       - docker/close-account.env
@@ -235,10 +228,9 @@ services:
         condition: service_healthy
 
   orchestrator:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m bank.orchestrator.server
-    ports:
-      - "8100:8100"
     env_file:
       - docker/common.env
     volumes:
@@ -271,10 +263,9 @@ services:
         condition: service_healthy
 
   channel:
+    image: fs-servicing-backend:ci
     build: .
     command: uv run --no-sync python -m bank.channel.server
-    ports:
-      - "8300:8300"
     env_file:
       - docker/common.env
     volumes:
@@ -288,9 +279,10 @@ services:
         condition: service_started
 
   ui:
+    image: fs-servicing-ui:ci
     build: ./ui
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     env_file:
       - docker/ui.env
     volumes:
@@ -302,6 +294,25 @@ services:
       - front
     depends_on:
       - channel
+
+  tools:
+    profiles:
+      - tools
+    image: fs-servicing-backend:ci
+    build: .
+    env_file:
+      - docker/common.env
+    volumes:
+      - ./secrets/records_signing.ed25519.pub:/app/secrets/records_signing.ed25519.pub:ro
+      - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
+      - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
+      - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
+      - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro
+      - ./secrets/customer_hmac.key:/app/secrets/customer_hmac.key:ro
+      - ./data/anchors:/app/data/anchors:ro
+    networks:
+      - core
+      - internet
 
 networks:
   internet:

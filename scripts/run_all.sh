@@ -52,7 +52,7 @@ uv run python -m bank.core.server &
 wait_for_health "http://localhost:8020/health" "Core Banking Service"
 
 echo "Starting Model Gateway (port 4000)..."
-uv run python -m model_gateway.server &
+uv run litellm --config model_gateway/config.yaml --port 4000 &
 wait_for_health "http://localhost:4000/health/liveliness" "Model Gateway"
 
 VENDOR_FLAG=""
