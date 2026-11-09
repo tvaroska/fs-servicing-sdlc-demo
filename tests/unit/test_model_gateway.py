@@ -185,3 +185,98 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
 
     await cp_store.close()
     await rec_store.close()
+
+
+@pytest.mark.asyncio
+async def test_litellm_custom_provider_and_records_logger_callback(tmp_path: Path) -> None:
+    """Verify `ScriptedCustomLLM` via `litellm.acompletion` and `RecordsLoggerCallback` hooks."""
+    import litellm
+
+    from model_gateway.litellm_provider import register_scripted_provider
+    from model_gateway.records_logger import RecordsLoggerCallback
+
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA),
+        anchor_path=tmp_path / "anchors.log",
+    )
+    await rec_store.initialize()
+
+    register_scripted_provider()
+    cb = RecordsLoggerCallback(records_store=rec_store)
+
+    # Pre-call hook masks PAN/account/customer IDs and stamps agent metadata
+    raw_data = {
+        "model": "fs-default",
+        "messages": [
+            {
+                "role": "user",
+                "content": "Freeze card 4532 0151 1283 0366 for CUST001 and ACC-1001",
+            }
+        ],
+    }
+    masked_data = await cb.async_pre_call_hook(
+        {"user_id": "orchestrator"},
+        cache=None,
+        data=raw_data,
+        call_type="acompletion",
+    )
+    assert "[MASKED_CARD]" in masked_data["messages"][0]["content"]
+    assert "CUST001" not in masked_data["messages"][0]["content"]
+    assert masked_data["metadata"]["agent"] == "orchestrator"
+
+    # Execute `litellm.acompletion` against `scripted/fs-default`
+    resp = await litellm.acompletion(
+        model="scripted/fs-default",
+        messages=[{"role": "user", "content": "Please freeze my credit card ending 4821"}],
+    )
+    msg = resp.choices[0].message
+    assert msg.tool_calls is not None
+    assert len(msg.tool_calls) == 1
+    assert msg.tool_calls[0].function.name == "freeze_card"
+
+    # Success & failure callback logging to records
+    await cb.async_log_success_event(
+        kwargs={
+            "model": "fs-default",
+            "messages": masked_data["messages"],
+            "litellm_params": {
+                "custom_llm_provider": "scripted",
+                "proxy_server_request": {
+                    "headers": {
+                        "x-litellm-spend-logs-metadata": (
+                            '{"request_id":"req_cb_1","conversation_id":"conv_cb_1",'
+                            '"agent":"orchestrator"}'
+                        )
+                    }
+                },
+            },
+        },
+        response_obj=resp,
+        start_time=0.0,
+        end_time=0.1,
+    )
+    await cb.async_log_failure_event(
+        kwargs={
+            "model": "fs-default",
+            "messages": masked_data["messages"],
+            "metadata": {
+                "request_id": "req_cb_fail",
+                "conversation_id": "conv_cb_fail",
+                "agent": "orchestrator",
+            },
+        },
+        response_obj=None,
+        start_time=0.0,
+        end_time=0.1,
+    )
+
+    tl_ok = await rec_store.get_request_timeline("req_cb_1", viewer_role="auditor")
+    assert len(tl_ok["model_calls"]) == 1
+    assert tl_ok["model_calls"][0]["tool_calls"] == ["freeze_card"]
+    assert tl_ok["model_calls"][0]["status"] == "success"
+
+    tl_fail = await rec_store.get_request_timeline("req_cb_fail", viewer_role="auditor")
+    assert len(tl_fail["model_calls"]) == 1
+    assert tl_fail["model_calls"][0]["status"] == "failure"
+
+    await rec_store.close()

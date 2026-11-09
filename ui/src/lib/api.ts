@@ -1,12 +1,17 @@
 import type {
   AgentCard,
+  AuditorCheckReport,
   CatalogApprovedEntry,
   CatalogEntryItem,
+  ConsentResponse,
   ConversationTurnResponse,
+  ConversationUpdateItem,
   NoticeItem,
   OtpVerifyResponse,
+  RequestTimelineResponse,
   SessionInfo,
   StaffApprovalItem,
+  StaffCallbackEntry,
   StaffQueueResponse,
 } from "./types";
 
@@ -47,20 +52,25 @@ export async function createConversation(): Promise<string> {
     headers: { "Content-Type": "application/json" },
   });
   if (!res.ok) throw new Error("Failed to create conversation");
-  const data = (await res.json()) as { conv_id: string };
-  return data.conv_id;
+  const data = (await res.json()) as {
+    conversation_id?: string;
+    conv_id?: string;
+  };
+  const id = data.conversation_id || data.conv_id;
+  if (!id) throw new Error("Missing conversation_id in channel response");
+  return id;
 }
 
 export async function sendConversationMessage(
   convId: string,
-  text: string
+  message: string
 ): Promise<ConversationTurnResponse> {
   const res = await fetch(`/api/channel/conversations/${convId}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      text,
-      input_mode: "chat",
+      message,
+      mode: "chat",
     }),
   });
   if (!res.ok) throw new Error("Chat request failed");
@@ -69,17 +79,16 @@ export async function sendConversationMessage(
 
 export async function submitServiceForm(
   convId: string,
-  skillId: string,
-  values: Record<string, unknown>
+  skill: string,
+  formData: Record<string, unknown>
 ): Promise<ConversationTurnResponse> {
   const res = await fetch(`/api/channel/conversations/${convId}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      text: "",
-      input_mode: "form",
-      skill_id: skillId,
-      values,
+      mode: "form",
+      skill,
+      form_data: formData,
     }),
   });
   if (!res.ok) throw new Error("Form submission failed");
@@ -88,33 +97,30 @@ export async function submitServiceForm(
 
 export async function recordConsent(
   convId: string,
-  requestId: string
-): Promise<ConversationTurnResponse> {
+  approvalId: string,
+  decision: "approve" | "reject" = "approve"
+): Promise<ConsentResponse> {
   const res = await fetch(`/api/channel/conversations/${convId}/consent`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ request_id: requestId }),
+    body: JSON.stringify({ approval_id: approvalId, decision }),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { detail?: string };
     throw new Error(err.detail || "Consent submission failed");
   }
-  const data = (await res.json()) as {
-    consented: boolean;
-    result: ConversationTurnResponse;
-  };
-  return data.result;
+  return res.json();
 }
 
 export async function submitOtpCode(
   convId: string,
-  requestId: string,
+  approvalId: string,
   code: string
 ): Promise<OtpVerifyResponse> {
   const res = await fetch(`/api/channel/conversations/${convId}/otp`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ request_id: requestId, code }),
+    body: JSON.stringify({ approval_id: approvalId, code }),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { detail?: string };
@@ -125,12 +131,12 @@ export async function submitOtpCode(
 
 export async function fetchConversationUpdates(
   convId: string
-): Promise<ConversationTurnResponse[]> {
+): Promise<ConversationUpdateItem[]> {
   const res = await fetch(`/api/channel/conversations/${convId}/updates`, {
     cache: "no-store",
   });
   if (!res.ok) return [];
-  const data = (await res.json()) as { updates?: ConversationTurnResponse[] };
+  const data = (await res.json()) as { updates?: ConversationUpdateItem[] };
   return data.updates ?? [];
 }
 
@@ -162,16 +168,14 @@ export async function fetchStaffQueue(): Promise<StaffQueueResponse> {
 }
 
 export async function logStaffCallback(
-  requestId: string,
-  phoneDialed: string,
+  approvalId: string,
   outcome: "reached" | "voicemail" | "no_answer",
   notes = ""
-): Promise<StaffApprovalItem> {
-  const res = await fetch(`/api/staff/approvals/${requestId}/callback`, {
+): Promise<StaffCallbackEntry> {
+  const res = await fetch(`/api/staff/queue/${approvalId}/callback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      phone_dialed: phoneDialed,
       outcome,
       notes,
     }),
@@ -180,29 +184,30 @@ export async function logStaffCallback(
     const err = (await res.json().catch(() => ({}))) as { detail?: string };
     throw new Error(err.detail || "Failed to log call-back");
   }
-  const data = (await res.json()) as { approval: StaffApprovalItem };
-  return data.approval;
+  return res.json();
 }
 
 export async function submitStaffDecision(
-  requestId: string,
-  decision: "approved" | "rejected",
-  notes = ""
+  approvalId: string,
+  decision: "approve" | "reject",
+  reason = ""
 ): Promise<StaffApprovalItem> {
-  const res = await fetch(`/api/staff/approvals/${requestId}/staff-decision`, {
+  const res = await fetch(`/api/staff/queue/${approvalId}/decision`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       decision,
-      notes,
+      reason,
     }),
   });
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { detail?: string };
-    throw new Error(err.detail || "Failed to record staff decision");
+    const err = (await res.json().catch(() => ({}))) as {
+      detail?: string;
+      message?: string;
+    };
+    throw new Error(err.detail || err.message || "Failed to record staff decision");
   }
-  const data = (await res.json()) as { approval: StaffApprovalItem };
-  return data.approval;
+  return res.json();
 }
 
 export async function fetchCatalogEntries(): Promise<CatalogEntryItem[]> {
@@ -277,3 +282,27 @@ export async function suspendCatalogAgent(
   return res.json();
 }
 
+export async function fetchAuditorCheck(): Promise<AuditorCheckReport> {
+  const res = await fetch("/api/staff/records/auditor-check", {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail || "Failed to load auditor check report");
+  }
+  return res.json();
+}
+
+export async function fetchRequestTimeline(
+  requestId: string
+): Promise<RequestTimelineResponse> {
+  const res = await fetch(
+    `/api/staff/records/requests/${encodeURIComponent(requestId)}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail || "Failed to load request audit timeline");
+  }
+  return res.json();
+}

@@ -15,7 +15,11 @@ export function Nav() {
 
   const links =
     session.kind === "staff"
-      ? [{ href: "/staff/queue", label: "Staff Queue" }]
+      ? [
+          { href: "/staff/queue", label: "Staff Queue" },
+          { href: "/staff/catalog", label: "Agent Catalog" },
+          { href: "/staff/auditor", label: "Auditor Check" },
+        ]
       : [
           { href: "/", label: "Chat & Notices" },
           { href: "/services", label: "Services" },
@@ -34,6 +38,7 @@ export function Nav() {
             href={session.kind === "staff" ? "/staff/queue" : "/"}
             className="flex items-center gap-2.5"
           >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/icon.svg"
               alt=""
@@ -42,7 +47,7 @@ export function Nav() {
               className="h-6 w-6 rounded-[5px]"
             />
             <span className="font-semibold text-base tracking-tight text-foreground">
-              Springfield Bank Servicing
+              Springfield Savings
             </span>
           </Link>
           {links.map((link) => (

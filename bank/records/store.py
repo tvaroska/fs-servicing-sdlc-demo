@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import functools
+import os
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
-from bank.common.keys import require_service_keys_present
+from bank.common.canonical import sha256_canonical
+from bank.common.keys import REPO_ROOT, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.records.anchor import append_anchor, verify_anchors_against_events
 from bank.records.chain import (
@@ -186,13 +190,26 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
-DEFAULT_VERSIONS: dict[str, Any] = {
-    "policy_hash": "default",
-    "model_alias": "fs-default",
-    "model_upstream": "vertex_ai/gemini-3.8-flash",
-    "agent_cards": {},
-    "image_digests": {},
-}
+@functools.lru_cache(maxsize=1)
+def _default_policy_hash() -> str:
+    policy_file = REPO_ROOT / "config" / "policy.yaml"
+    if policy_file.is_file():
+        raw = yaml.safe_load(policy_file.read_text(encoding="utf-8")) or {}
+        return f"sha256:{sha256_canonical(raw)}"
+    return f"sha256:{sha256_canonical({})}"
+
+
+def _build_default_versions() -> dict[str, Any]:
+    return {
+        "policy_hash": _default_policy_hash(),
+        "model_alias": os.getenv("FS_MODEL", "fs-default"),
+        "model_upstream": os.getenv("FS_MODEL_UPSTREAM", "vertex_ai/gemini-3.8-flash"),
+        "agent_cards": {},
+        "image_digests": {},
+    }
+
+
+DEFAULT_VERSIONS: dict[str, Any] = _build_default_versions()
 
 
 class RecordsStore:
@@ -205,12 +222,20 @@ class RecordsStore:
         anchor_path: Path | None = None,
         private_key_pem: bytes | None = None,
         public_key_pem: bytes | None = None,
+        version_provider: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self.backend: StorageBackend = backend or InMemoryBackend(RECORDS_METADATA)
         self._anchor_path = anchor_path
         self._private_key_pem = private_key_pem
         self._public_key_pem = public_key_pem
+        self._version_provider = version_provider
         self._append_lock = asyncio.Lock()
+
+    def set_version_provider(
+        self, provider: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> None:
+        """Attach an async catalog/policy version provider for automatic event stamping."""
+        self._version_provider = provider
 
     async def initialize(self) -> None:
         if self._private_key_pem is None or self._public_key_pem is None:
@@ -239,7 +264,14 @@ class RecordsStore:
             msg = f"Event data must not hold customer free text (found keys {sorted(forbidden)})"
             raise ValueError(msg)
 
-        merged_versions = {**DEFAULT_VERSIONS, **model.versions}
+        provider_versions: dict[str, Any] = {}
+        if self._version_provider is not None:
+            provider_versions = await self._version_provider()
+        merged_versions = {
+            **_build_default_versions(),
+            **provider_versions,
+            **model.versions,
+        }
         async with self._append_lock:
             existing = await self.backend.select_rows(
                 "events",
@@ -482,4 +514,23 @@ class RecordsStore:
             "agent_outbound": agent_outbound,
             "agent_inbound": agent_inbound,
             "notices": notices,
+        }
+
+    async def export_all(self) -> dict[str, Any]:
+        """Export all ledger tables and verification status for `auditor_check`."""
+        events = await self.backend.select_rows("events", order_by="seq")
+        model_calls = await self.backend.select_rows("model_calls", order_by="id")
+        outside_calls = await self.backend.select_rows("outside_calls", order_by="id")
+        agent_outbound = await self.backend.select_rows("agent_outbound", order_by="id")
+        agent_inbound = await self.backend.select_rows("agent_inbound", order_by="id")
+        notices = await self.backend.select_rows("notices", order_by="id")
+        verify = await self.verify_all()
+        return {
+            "events": events,
+            "model_calls": model_calls,
+            "outside_calls": outside_calls,
+            "agent_outbound": agent_outbound,
+            "agent_inbound": agent_inbound,
+            "notices": notices,
+            "verify": verify,
         }

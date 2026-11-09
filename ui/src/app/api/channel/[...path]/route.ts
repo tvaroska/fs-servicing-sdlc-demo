@@ -28,7 +28,8 @@ async function proxyChannelRequest(
   const freshToken = await signIdentityToken(
     verified.principal.sub,
     verified.principal.role,
-    120
+    120,
+    verified.sid
   );
 
   const headers: Record<string, string> = {

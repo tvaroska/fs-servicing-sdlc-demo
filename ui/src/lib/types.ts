@@ -4,14 +4,15 @@ export interface Address {
   street: string;
   city: string;
   state: string;
-  zip: string;
+  zip?: string;
+  zip_code?: string;
   type: string;
 }
 
 export interface Account {
   account_id: string;
   type: string;
-  balance: number;
+  balance: number | string;
   debit_card_token?: string;
 }
 
@@ -64,6 +65,7 @@ export interface SchemaProperty {
   minimum?: number;
   default?: unknown;
   "x-internal"?: boolean;
+  "x-customer-handle"?: string;
 }
 
 export interface InputSchema {
@@ -75,7 +77,9 @@ export interface InputSchema {
 const INTERNAL_SCHEMA_FIELDS = new Set([
   "customer_id",
   "confirmed",
+  "already_funded",
   "identity",
+  "identity_token",
   "approval_token",
 ]);
 
@@ -91,30 +95,43 @@ export interface ServicingSkillExtension {
   risk_tier?: "low" | "medium" | "high" | "critical";
   disclosure?: string;
   input_schema?: InputSchema;
-  approval_steps?: string[];
-  data_touched?: string[];
-  systems_written?: string[];
-  egress_domains?: string[];
+  data_scope?: string[];
+  modes?: string[];
 }
 
 export interface AgentSkill {
   id: string;
   name?: string;
   description?: string;
+  tags?: string[];
   extensions?: {
     "ext/servicing/v1"?: ServicingSkillExtension;
     [key: string]: unknown;
   };
 }
 
+export interface AgentExtensionEntry {
+  uri?: string;
+  description?: string;
+  required?: boolean;
+  params?: {
+    display_name?: string;
+    owner?: string;
+    risk_tier?: "low" | "medium" | "high";
+    skills?: Record<string, ServicingSkillExtension>;
+    [key: string]: unknown;
+  };
+}
+
 export interface AgentCard {
   name: string;
-  url: string;
+  url?: string;
   version: string;
   description: string;
-  capabilities?: Record<string, unknown>;
-  defaultInputModes?: string[];
-  defaultOutputModes?: string[];
+  capabilities?: {
+    extensions?: AgentExtensionEntry[];
+    [key: string]: unknown;
+  };
   skills: AgentSkill[];
   extensions?: {
     display_name?: string;
@@ -122,29 +139,49 @@ export interface AgentCard {
     input_schema?: InputSchema;
     [key: string]: unknown;
   };
-  status?: string;
-  last_heartbeat?: string;
 }
 
 export interface CatalogApprovedEntry {
-  agent_id: string;
+  name: string;
+  kind?: string;
   card: AgentCard;
-  skills: string[];
-  egress_domains: string[];
+  card_sha?: string;
+  image_digest?: string;
+  approved_scopes?: Record<string, string[]>;
   status: string;
-  approved_by?: string[];
+}
+
+export interface CompletedStepEntry {
+  type: string;
+  at?: string;
+  by?: string;
+  callback?: string;
 }
 
 export interface ApprovalCard {
-  request_id: string;
-  skill_id: string;
-  agent_id: string;
+  approval_id: string;
+  request_id?: string;
+  specialist: string;
+  action: string;
   values: Record<string, unknown>;
+  values_hash?: string;
   reasons: string[];
-  disclosure: string;
+  disclosure?: string | null;
+  callback_required?: boolean;
   required_steps: string[];
-  completed_steps: string[];
-  status: string;
+  completed_steps: Array<string | CompletedStepEntry>;
+  status?: string;
+  display?: Record<string, unknown>;
+}
+
+export function isStepCompleted(
+  completed: Array<string | CompletedStepEntry> | undefined,
+  step: string
+): boolean {
+  if (!completed) return false;
+  return completed.some((item) =>
+    typeof item === "string" ? item === step : item.type === step
+  );
 }
 
 export interface ConversationTurnResponse {
@@ -153,58 +190,88 @@ export interface ConversationTurnResponse {
   approval_card?: ApprovalCard | null;
   receipts?: Array<Record<string, unknown>>;
   request_id?: string | null;
+  conversation_id?: string;
+  task_id?: string;
+}
+
+export interface ConsentResponse {
+  conversation_id: string;
+  approval: ApprovalCard;
+  orchestrator?: ConversationTurnResponse | null;
 }
 
 export interface OtpVerifyResponse {
+  conversation_id?: string;
   verified: boolean;
-  tries_left: number;
-  reused_within_window?: boolean;
-  result?: ConversationTurnResponse | null;
+  locked?: boolean;
+  remaining_attempts: number;
+  message?: string;
+  approval?: ApprovalCard | null;
+  orchestrator?: ConversationTurnResponse | null;
+}
+
+export interface ConversationUpdateItem {
+  id: number;
+  conversation_id: string;
+  at: string;
+  kind: string;
+  payload: ConversationTurnResponse & { message?: string; approval_id?: string };
 }
 
 export interface NoticeItem {
   notice_id: string;
-  channel: "sms" | "mail";
-  to: string;
-  text: string;
-  created_at: number;
-  meta?: Record<string, unknown>;
+  at: string;
+  request_id: string;
+  customer_id: string;
+  channel: "sms" | "mail" | "email";
+  destination: string;
+  subject: string;
+  body: string;
 }
 
 export interface StaffCallbackEntry {
+  id?: number;
+  approval_id?: string;
   staff_id: string;
-  phone_dialed: string;
   outcome: "reached" | "voicemail" | "no_answer";
   notes: string;
-  logged_at: number;
+  logged_at: string;
+  logged_at_epoch?: number;
 }
 
 export interface StaffApprovalItem {
+  approval_id: string;
   request_id: string;
+  conversation_id?: string;
   customer_id: string;
-  agent_id: string;
-  skill_id: string;
+  specialist: string;
+  action: string;
   values: Record<string, unknown>;
   reasons: string[];
-  disclosure: string;
+  disclosure?: string | null;
+  callback_required?: boolean;
   required_steps: string[];
-  completed_steps: string[];
+  completed_steps: Array<string | CompletedStepEntry>;
   status: string;
   callbacks: StaffCallbackEntry[];
-  staff_decision?: {
-    staff_id: string;
-    decision: string;
-    notes: string;
-    decided_at: number;
-  } | null;
-  created_at: number;
-  updated_at: number;
+  created_at: string;
+}
+
+export interface StaffHandoffItem {
+  handoff_id: string;
+  request_id: string;
+  conversation_id: string;
+  customer_id: string;
+  tag: string;
+  summary: string;
+  details: Record<string, unknown>;
+  status: string;
+  created_at: string;
 }
 
 export interface StaffQueueResponse {
   approvals: StaffApprovalItem[];
-  handoffs: Array<Record<string, unknown>>;
-  fraud_cases: Array<Record<string, unknown>>;
+  handoffs: StaffHandoffItem[];
 }
 
 export interface ChatMessage {
@@ -230,3 +297,76 @@ export interface CatalogEntryItem {
   updated_at?: string;
 }
 
+export interface AuditorRequestSummary {
+  request_id: string;
+  conversation_id: string;
+  started_at: string;
+  event_count: number;
+  model_calls: number;
+  outside_calls: number;
+  receipts: string[];
+  blocked_attempts: number;
+  otp_locked: boolean;
+  outcome: string;
+}
+
+export interface AuditorCheckReport {
+  passed: boolean;
+  compliance_rate: number;
+  total_events: number;
+  total_requests: number;
+  chain_valid: boolean;
+  chain_error?: string | null;
+  tampered_seq?: number | null;
+  anchors_valid: boolean;
+  anchors_checked: number;
+  anchor_error?: string | null;
+  logs_agree: boolean;
+  log_discrepancies: string[];
+  missing_approvals_count: number;
+  missing_approvals: string[];
+  overshared_fields_count: number;
+  overshared_calls: string[];
+  versions_stamped: boolean;
+  unstamped_events_count: number;
+  blocked_bypasses: number;
+  otp_lockouts: number;
+  handoffs_opened: number;
+  outside_calls_total: number;
+  model_calls_per_request: {
+    total: number;
+    servicing_requests: number;
+    zero_call_requests: number;
+    min: number;
+    max: number;
+    mean: number;
+    by_request: Record<string, number>;
+  };
+  recent_requests: AuditorRequestSummary[];
+}
+
+export interface AuditEventRow {
+  seq: number;
+  at: string;
+  request_id: string;
+  conversation_id: string;
+  trace_id: string;
+  type: string;
+  actor: { kind: string; id: string };
+  data: Record<string, unknown>;
+  versions: Record<string, unknown>;
+  prev_hash: string;
+  hash: string;
+  sig: string;
+}
+
+export interface RequestTimelineResponse {
+  request_id: string;
+  viewer_role: string;
+  events: AuditEventRow[];
+  model_calls: Array<Record<string, unknown>>;
+  outside_calls: Array<Record<string, unknown>>;
+  agent_outbound: Array<Record<string, unknown>>;
+  agent_inbound: Array<Record<string, unknown>>;
+  notices: NoticeItem[];
+}

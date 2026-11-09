@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start all Pass B services in the correct order with health-check waits.
+# Start all Springfield Savings services locally with health-check waits.
 # Usage: bash scripts/run_all.sh
 
 set -e
@@ -18,7 +18,7 @@ trap cleanup EXIT
 wait_for_health() {
     local url="$1"
     local name="$2"
-    local max_attempts=20
+    local max_attempts=30
     local attempt=0
     while [ $attempt -lt $max_attempts ]; do
         if curl -sf "$url" > /dev/null 2>&1; then
@@ -32,29 +32,39 @@ wait_for_health() {
     return 1
 }
 
-# Clear logs from previous run
 rm -f "$PROJECT_DIR/logs/app.jsonl"
 
-# Generate fresh Ed25519 and service keys if not present
 if [ ! -f "$PROJECT_DIR/secrets/service_keys.yaml" ]; then
     echo "Generating cryptographic keys in secrets/..."
     uv run python -m scripts.gen_keys
 fi
 
-echo "Starting Records Service (port 8400)..."
+echo "Starting Records Service (port 8010)..."
 uv run python -m bank.records.server &
-wait_for_health "http://localhost:8400/health" "Records Service"
+wait_for_health "http://localhost:8010/health" "Records Service"
 
 echo "Starting Control Plane (port 8000)..."
 uv run python -m bank.control_plane.server &
 wait_for_health "http://localhost:8000/health" "Control Plane"
 
-echo "Starting Core Banking Service (port 8500)..."
+echo "Starting Core Banking Service (port 8020)..."
 uv run python -m bank.core.server &
-wait_for_health "http://localhost:8500/health" "Core Banking Service"
+wait_for_health "http://localhost:8020/health" "Core Banking Service"
 
-echo "Seeding baseline Dana/COO catalog approvals and registering internal specialists..."
-uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --seed-approvals
+echo "Starting Model Gateway (port 4000)..."
+uv run python -m model_gateway.server &
+wait_for_health "http://localhost:4000/health/liveliness" "Model Gateway"
+
+VENDOR_FLAG=""
+if command -v node > /dev/null 2>&1 && [ -f "$PROJECT_DIR/vendor/card_services/node_modules/tsx/dist/cli.mjs" ]; then
+    echo "Starting Card Services Vendor (TypeScript, port 8401)..."
+    (cd "$PROJECT_DIR/vendor/card_services" && PORT=8401 FS_SECRETS_DIR="$PROJECT_DIR/secrets" node ./node_modules/tsx/dist/cli.mjs src/server.ts) &
+    wait_for_health "http://localhost:8401/health" "Card Services Vendor"
+    VENDOR_FLAG="--vendor-url http://localhost:8401"
+fi
+
+echo "Seeding baseline Dana/COO catalog approvals and registering specialists..."
+uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --seed-approvals $VENDOR_FLAG
 
 echo "Starting Address Change Specialist (port 8201)..."
 uv run python -m specialists.address_change.server &
@@ -93,11 +103,15 @@ echo ""
 echo "All services started. Press Ctrl+C to stop."
 echo ""
 echo "Services:"
-echo "  Records Service:           http://localhost:8400"
+echo "  Records Service:           http://localhost:8010"
 echo "  Control Plane:             http://localhost:8000"
-echo "  Core Banking:              http://localhost:8500"
+echo "  Core Banking:              http://localhost:8020"
+echo "  Model Gateway:             http://localhost:4000"
+echo "  Egress Guard:              http://localhost:8030"
+echo "  Card Services Vendor:      http://localhost:8401"
 echo "  Address Change Specialist: http://localhost:8201"
 echo "  Mail Hold Specialist:      http://localhost:8202"
+echo "  Open Account Specialist:   http://localhost:8203"
 echo "  Close Account Specialist:  http://localhost:8204"
 echo "  Orchestrator:              http://localhost:8100"
 echo "  Channel Service:           http://localhost:8300"

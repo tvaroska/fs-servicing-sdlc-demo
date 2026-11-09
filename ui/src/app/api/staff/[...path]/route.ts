@@ -26,15 +26,22 @@ async function proxyStaffRequest(
   }
 
   const { path } = await context.params;
-  const subpath = path.join("/");
   const reqUrl = new URL(request.url);
-  // Route through channel's internal control-plane proxy so UI stays strictly in the front zone
-  const targetUrl = `${getChannelBackendUrl()}/proxy/control-plane/${subpath}${reqUrl.search}`;
+  // Route through channel's internal proxies so UI stays strictly in the front zone
+  let targetUrl: string;
+  if (path[0] === "records") {
+    const recSubpath = path.slice(1).join("/");
+    targetUrl = `${getChannelBackendUrl()}/proxy/records/${recSubpath}${reqUrl.search}`;
+  } else {
+    const subpath = path.join("/");
+    targetUrl = `${getChannelBackendUrl()}/proxy/control-plane/${subpath}${reqUrl.search}`;
+  }
 
   const freshToken = await signIdentityToken(
     verified.principal.sub,
     verified.principal.role,
-    120
+    120,
+    verified.sid
   );
 
   const headers: Record<string, string> = {

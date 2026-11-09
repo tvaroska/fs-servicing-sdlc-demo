@@ -1,197 +1,83 @@
-# Adding New Agents
+# Adding Specialist & Vendor Agents
 
-The platform supports adding new service workflows without modifying the Command Agent, Channel Gateway, Agent Registry, or Web UI. This guide walks through the process.
+Springfield Savings treats every specialist as an untrusted or least-privilege A2A v1.0 service governed by the catalog, declarative policy, and network zones. You can add **internal specialists** (any Python framework or language running inside an isolated `internal: true` network) or **external vendor agents** (running outside the bank behind `bank/egress`).
 
-## How It Works
+---
 
-Each specialist agent is an independent microservice that:
+## 1. Servicing Protocol v1 Contract (`ext/servicing/v1`)
 
-1. Self-registers its A2A Agent Card (`extensions.display_name`, `extensions.risk_level`, `extensions.input_schema`) with the Agent Registry (`:8000`) on startup
-2. Sends 30-second heartbeat signals (`POST /agents/{name}/heartbeat`)
-3. Serves **A2A Protocol v1.0** (`SendMessage` JSON-RPC + `/.well-known/agent-card.json`, with v0.3 compatibility enabled)
+Every specialist exposes a standard A2A v1.0 server (`GET /.well-known/agent-card.json` and `POST /` JSON-RPC `SendMessage`) carrying capability extension URI:
 
-When a new agent registers, the rest of the platform picks it up automatically:
-- The **Command Agent** discovers it within 30 seconds and synthesizes a typed Gemini function tool
-- The **Web UI** renders it in the **Services** directory with a dynamically generated form
-- If `risk_level="high"`, free-text chat requests automatically pause for structured customer approval
+`https://github.com/tvaroska/fs-servicing/ext/servicing/v1`
 
-## Step-by-Step
+### 1.1 Agent Card Skill Metadata
 
-### 1. Create the Agent Directory
+Each skill in `capabilities.extensions[].params.skills[skill_id]` declares:
 
-Create a new package under `agents/`:
-
-```
-agents/
-  my_new_agent/
-    __init__.py
-    agent.py      # Validation & execution pipeline (plain Python or LangGraph StateGraph)
-    server.py     # A2A v1.0 server, Agent Card, and Registry registration
-```
-
-### 2. Implement the Business Logic (`agent.py`)
-
-Write an `execute(data: dict) -> dict` function (or compiled `langgraph.graph.StateGraph` wrapped by `execute`):
-
-```python
-def execute(data: dict) -> dict:
-    """Process a service request.
-
-    Args:
-        data: Dictionary matching your input_schema, plus customer_id
-              (injected server-side by the Command Agent).
-
-    Returns:
-        Dictionary with "status" in {"completed", "needs_confirmation", "error"}.
-    """
-    customer_id = data.get("customer_id", "")
-    if not customer_id:
-        return {"status": "error", "message": "customer_id is required"}
-
-    if not data.get("required_field"):
-        return {"status": "error", "message": "required_field is required"}
-
-    return {
-        "status": "completed",
-        "customer_id": customer_id,
-        "message": "Request processed successfully",
-    }
-```
-
-### 3. Set Up the A2A v1.0 Server (`server.py`)
-
-Use `build_a2a_agent_card`, `build_sdk_agent_card`, and `build_a2a_app` from `agents.common.a2a_server`:
-
-```python
-from agents.common.a2a_server import (
-    build_a2a_agent_card,
-    build_a2a_app,
-    build_sdk_agent_card,
-)
-from agents.common.config import get_self_url
-from agents.common.logging import setup_logging
-from agents.common.metrics import setup_metrics
-from agents.common.tracing import setup_tracing
-
-from .agent import execute
-
-AGENT_NAME = "my_new_agent"
-PORT = 8205
-
-setup_logging(AGENT_NAME)
-setup_tracing(AGENT_NAME)
-setup_metrics(AGENT_NAME)
-
-_INPUT_SCHEMA = {
-    "type": "object",
-    "required": ["customer_id", "required_field"],
-    "properties": {
-        "customer_id": {
-            "type": "string",
-            "description": "System-provided customer identifier",
-            "x-internal": True,
-        },
-        "required_field": {
-            "type": "string",
-            "description": "What this field is for",
-        },
-        "optional_field": {
-            "type": "number",
-            "description": "An optional numeric field",
-            "default": 0,
-        },
-    },
-}
-
-AGENT_CARD = build_a2a_agent_card(
-    name=AGENT_NAME,
-    url=get_self_url(PORT),
-    version="1.0.0",
-    description="Clear, specific description of what this specialist handles",
-    display_name="My New Agent",
-    risk_level="low",  # "low" or "high"
-    input_schema=_INPUT_SCHEMA,
-)
-
-_sdk_card = build_sdk_agent_card(
-    name=AGENT_NAME,
-    url=get_self_url(PORT),
-    version="1.0.0",
-    description="Clear, specific description of what this specialist handles",
-    display_name="My New Agent",
-    risk_level="low",
-    input_schema=_INPUT_SCHEMA,
-)
-
-app = build_a2a_app(
-    agent_card=_sdk_card,
-    execute_fn=execute,
-    agent_name=AGENT_NAME,
-    port=PORT,
-    registry_card=AGENT_CARD,
-)
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
-```
-
-### 4. Write Tests
-
-Create `tests/test_my_new_agent.py`:
-
-```python
-from agents.my_new_agent.agent import execute
-
-
-def test_execute_success():
-    result = execute({"customer_id": "CUST001", "required_field": "example"})
-    assert result["status"] == "completed"
-
-
-def test_execute_missing_field():
-    result = execute({"customer_id": "CUST001"})
-    assert result["status"] == "error"
-```
-
-Run the test suite:
-
-```bash
-uv run pytest tests/test_my_new_agent.py -v
-```
-
-### 5. Add to Startup & Docker Compose
-
-Add the service to `scripts/run_all.sh` and `docker-compose.yaml`, then verify discovery:
-
-```bash
-bash scripts/run_all.sh
-curl -s http://localhost:8000/agents | python3 -m json.tool
-```
-
-## Agent Metadata Reference
-
-### Input Schema
-
-The `input_schema` follows [JSON Schema](https://json-schema.org/) and drives three consumers simultaneously:
-
-1. **Command Agent** — builds typed Gemini tool signatures via `inspect.Parameter`
-2. **Web UI** — renders `Services` input forms and high-risk chat approval cards
-3. **Specialist Agent** — documents expected payload structure
-
-| JSON Schema Property | UI Renders As | Notes |
+| Field | Type | Purpose |
 | :--- | :--- | :--- |
-| `"type": "string"` | Text input | Supports `pattern` validation |
-| `"type": "string", "enum": [...]` | Select dropdown | Enumerated options |
-| `"type": "number"` / `"integer"` | Number input | Supports `minimum` |
-| `"type": "string", "format": "date"` | Date picker | ISO `YYYY-MM-DD` |
-| `"type": "boolean"` | Checkbox | Coerced to `bool` |
-| `"x-internal": true` | _Hidden in UI_ | Reserved for system-injected fields (`customer_id`, `confirmed`) |
+| `display_name` | `string` | Human-readable label shown in `/services` and approval cards |
+| `risk_tier` | `"low" \| "medium" \| "high" \| "critical"` | Default risk classification surfaced in UI and catalog review |
+| `modes` | `list["prepare" \| "execute"]` | Supported two-phase servicing protocol stages (defaults to `["prepare", "execute"]`) |
+| `data_scope` | `list[string]` | Allowed field names when routed outside the bank via `bank/egress` |
+| `disclosure` | `string` (optional) | Disclosure ID (e.g., `savings-v1`) displayed before customer consent |
+| `input_schema` | JSON Schema `object` | Strict parameter schema (**never** include `customer_id`; mark account/card handles with `x-customer-handle: "account"` or `"card"`) |
 
-### Risk Levels
+### 1.2 Two-Phase Execution (`prepare` and `execute`)
 
-| Level | Behavior |
-| :--- | :--- |
-| `low` | Conversational requests execute immediately once required fields are collected (or confirmed after enrichment). |
-| `high` | Free-text chat requests pause (`TASK_STATE_INPUT_REQUIRED`) and render an editable approval card in the UI. Direct `Services` form submissions execute immediately. |
+`bank/orchestrator` sends request-level metadata (`SendMessageRequest.metadata`) under `fs.*`:
+
+- `fs.mode`: `"prepare"` or `"execute"`
+- `fs.request_id`: `req_<ulid>` correlation ID
+- `fs.conversation_id`: `conv_<ulid>` session ID
+- `fs.identity_token`: Ed25519 JWS (`x-fs-identity`) for internal specialists (stripped by `bank/egress` for external vendors)
+- `fs.approval_token`: Single-use Ed25519 JWS (`x-fs-approval-token`) on `"execute"` when required by `config/policy.yaml`
+
+Your specialist returns a `DataPart` matching `ServiceResult` (`bank/common/servicing.py`):
+
+- On **`prepare`**:
+  - `status="input_required"` + `question` -> asks the customer a clarifying question on the same `specialist_task_id`.
+  - `status="ready"` + canonical `values` + `facts` -> ready for policy evaluation and customer/staff sign-off.
+  - `status="refused"` + `code` + `reason` -> deterministic validation or business-rule refusal.
+- On **`execute`**:
+  - Verify `fs.approval_token` (`verify_approval_token` with `expected_action` and `expected_values`) whenever policy requires approval.
+  - Call `bank/core` passing `x-fs-agent-key`, `x-fs-identity`, `x-fs-approval-token`, `x-fs-request-id`, and `x-fs-idempotency-step`.
+  - Return `status="completed"` with `receipt`.
+
+---
+
+## 2. Adding an Internal Bank Specialist (Python)
+
+1. **Create `specialists/<your_agent>/`:**
+   - Implement your domain logic using plain Python (`specialists/mail_hold/`), Google ADK `LlmAgent` (`specialists/address_change/`), Google ADK `Workflow` + `FunctionNode` (`specialists/close_account/`), or compiled LangGraph `StateGraph` (`specialists/open_account/`).
+   - Wrap it in `ServicingAgentExecutor` and `create_servicing_app` (`bank/common/a2a_server.py`), which automatically logs inbound A2A calls (`POST /agent-inbound`) to `bank/records` so `auditor_check.py` reconciles `agent_outbound == agent_inbound`.
+2. **Declare Policy & Templates:**
+   - Add the action rule (`none`, `consent`, `otp`, `staff`, `callback_required`, and `plan_order`) to [`config/policy.yaml`](../config/policy.yaml).
+   - Add deterministic receipt and refusal formatting to [`bank/orchestrator/templates.py`](../bank/orchestrator/templates.py).
+3. **Provision Least-Privilege Keys & Isolated Network:**
+   - Register the agent's core banking scopes in [`scripts/gen_keys.py`](../scripts/gen_keys.py) so `secrets/services/<your_agent>.yaml` receives only its own `agent_key` and `records_service_key` (plus `model_key` or `egress_key` only if needed).
+   - Add a dedicated `internal: true` bridge network `sp_<your_agent>` in [`docker-compose.yaml`](../docker-compose.yaml) and mount only `./secrets/services/<your_agent>.yaml` + `.ed25519.pub` public keys (enforced by `test_compose_secret_mounts_least_privilege`).
+4. **Register & Approve in the Catalog:**
+   - Add the service URL and image digest to [`scripts/register_agents.py`](../scripts/register_agents.py). New or changed digests land in `pending` until reviewed by `dana` (`risk`) and second-approved by `coo` (`/staff/catalog`).
+5. **Add Contract & Scenario Tests:**
+   - Add protocol fixtures in `tests/unit/test_specialists.py` and an end-to-end scenario in `tests/scenarios/` asserting on `bank/records`.
+
+---
+
+## 3. Adding an External Vendor Agent (TypeScript or Any Language)
+
+`vendor/card_services/` shows how a third-party processor runs outside the bank in TypeScript (`@a2a-js/sdk` + `jose`) with zero code shared with `bank/`:
+
+1. **Sign the Vendor Agent Card (Ed25519 Flattened JWS):**
+   - Generate a vendor Ed25519 keypair and register only the public key path and pinned URL in [`config/vendors.yaml`](../config/vendors.yaml).
+   - Compute canonical JCS/sorted-key JSON of the `AgentCard` (excluding `signatures`) and attach an A2A v1.0 `AgentCardSignature` (`protected`, `signature`) under `card.signatures` (see [`vendor/card_services/src/card.ts`](../vendor/card_services/src/card.ts)).
+2. **Authenticate Bank Egress Calls & Expose `/reconciliation`:**
+   - Require the shared vendor credential on inbound A2A calls (`Authorization: Bearer <credential>` attached by `bank/egress`).
+   - Store state against opaque tokens (`card_token`, `vcall_<ulid>`) — never accept raw PANs or bank `customer_id`s.
+   - Optionally expose a read-only reconciliation summary (`GET /reconciliation`) so `scripts/auditor_check.py` can cross-check bank records against vendor state.
+3. **Allowlist the Route in `config/egress.yaml`:**
+   - Add the vendor destination and permitted caller (`orchestrator`) in [`config/egress.yaml`](../config/egress.yaml). Any unlisted destination or unapproved field is blocked with `403` and recorded as `blocked_attempt`.
+4. **Onboard via Four-Eyes Catalog Review (`/staff/catalog`):**
+   - Upload the signed JSON Agent Card in `/staff/catalog` (or via `POST /catalog/vendor-cards`).
+   - Sign in as `dana` (`risk`) to assign per-skill `approved_scopes` (for example, granting `mailing_address` to `replace_card` only, never `*`).
+   - Sign in as `coo` to review any `broad_personal_data` flag and click **Second Approve (Go Live)**.

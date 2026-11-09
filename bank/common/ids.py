@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import secrets
 
-from ulid import ULID
+try:
+    from ulid import ULID
+except ImportError:  # pragma: no cover - fallback inside standalone LiteLLM image
+    ULID = None  # type: ignore[assignment,misc]
 
 HEADER_REQUEST_ID = "x-fs-request-id"
 HEADER_CONVERSATION_ID = "x-fs-conversation-id"
@@ -26,7 +30,9 @@ META_VENDOR_CALL_ID = "vendor.call_id"
 
 
 def _ulid_str() -> str:
-    return str(ULID()).lower()
+    if ULID is not None:
+        return str(ULID()).lower()
+    return secrets.token_hex(13)
 
 
 def new_request_id() -> str:

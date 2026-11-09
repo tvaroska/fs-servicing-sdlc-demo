@@ -166,7 +166,7 @@ export default function StaffCatalogPage() {
         <div className="space-y-4">
           {entries.map((entry) => (
             <CatalogEntryCard
-              key={entry.name}
+              key={`${entry.name}:${entry.card_sha}:${entry.status}`}
               entry={entry}
               staffRole={session.role}
               onUpdated={loadCatalog}

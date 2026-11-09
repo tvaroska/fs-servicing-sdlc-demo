@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from bank.common.approval import ApprovalStepRecord, issue_approval_token
 from bank.common.identity import issue_identity_token
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.rules import get_customer_facts
 from bank.core.server import create_core_app
@@ -22,6 +22,9 @@ from specialists.open_account.graph import build_open_account_graph
 
 @pytest.fixture(params=["memory", "sqlite"])
 async def open_account_env(request: pytest.FixtureRequest, tmp_path: Path):
+    rec_backend: StorageBackend
+    cp_backend: StorageBackend
+    core_backend: StorageBackend
     if request.param == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)

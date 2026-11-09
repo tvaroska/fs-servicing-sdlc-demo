@@ -1,4 +1,4 @@
-# Google Cloud Build verification & container build pipeline for fs-servicing
+# Google Cloud Build verification & end-to-end compose pipeline for fs-servicing
 substitutions:
   _REGION: us-central1
   _AR_REPO: containers
@@ -10,9 +10,25 @@ options:
   machineType: E2_HIGHCPU_8
 
 steps:
-  - id: python-lint-and-tests
-    name: ghcr.io/astral-sh/uv:0.6-python3.12-bookworm-slim
+  - id: vendor-checks
+    name: node:22-bookworm-slim
     waitFor: ["-"]
+    dir: vendor/card_services
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        npm ci
+        npm run typecheck
+        npm test
+        npm run build
+        mkdir -p /workspace/.ci-bin
+        cp "$(command -v node)" /workspace/.ci-bin/node
+
+  - id: python-and-contract-checks
+    name: ghcr.io/astral-sh/uv:0.6-python3.12-bookworm
+    waitFor: ["vendor-checks"]
     entrypoint: bash
     env:
       - PYTHONDONTWRITEBYTECODE=1
@@ -21,13 +37,25 @@ steps:
       - -c
       - |
         set -euo pipefail
+        export PATH="/workspace/.ci-bin:$PATH"
+        node --version
         uv venv /workspace/.venv
         uv pip install --python /workspace/.venv/bin/python -e ".[dev]"
         /workspace/.venv/bin/ruff check --no-cache .
+        /workspace/.venv/bin/mypy bank specialists model_gateway scripts tests
+        # Enforce that TypeScript<->Python card vendor contract tests run unskipped
+        CONTRACT_OUT=$(/workspace/.venv/bin/pytest -p no:cacheprovider -v -rs tests/contracts/test_card_vendor_contract.py)
+        echo "$CONTRACT_OUT"
+        echo "$CONTRACT_OUT" | grep -q "2 passed"
+        if echo "$CONTRACT_OUT" | grep -qi "skipped"; then
+          echo "ERROR: test_card_vendor_contract.py unexpectedly skipped in CI!"
+          exit 1
+        fi
         /workspace/.venv/bin/pytest -p no:cacheprovider -v
+        rm -rf /workspace/.ci-bin
 
-  - id: ui-typecheck-and-build
-    name: node:22-slim
+  - id: ui-checks
+    name: node:22-bookworm-slim
     waitFor: ["-"]
     dir: ui
     entrypoint: bash
@@ -36,12 +64,13 @@ steps:
       - |
         set -euo pipefail
         npm ci
+        npm run lint
         npx tsc --noEmit
         npm run build
 
-  - id: docker-build-backend
+  - id: compose-e2e
     name: gcr.io/cloud-builders/docker
-    waitFor: ["python-lint-and-tests", "ui-typecheck-and-build"]
+    waitFor: ["python-and-contract-checks", "ui-checks"]
     entrypoint: bash
     env:
       - DOCKER_BUILDKIT=1
@@ -50,4 +79,61 @@ steps:
       - |
         set -euo pipefail
         docker build -t fs-servicing-backend:ci -f Dockerfile .
+        docker build -t fs-servicing-vendor:ci -f vendor/card_services/Dockerfile ./vendor/card_services
+        docker build -t fs-servicing-model-gateway:ci -f model_gateway/Dockerfile .
         docker build -t fs-servicing-ui:ci -f ui/Dockerfile ./ui
+
+        HOST_WS=$(docker inspect "$(hostname)" --format '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' || true)
+        HOST_WS="${HOST_WS:-/workspace}"
+
+        cleanup_compose() {
+          local code=$?
+          if [ "$code" -ne 0 ]; then
+            docker run --rm --network=host \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "${HOST_WS}:${HOST_WS}" -w "${HOST_WS}" \
+              gcr.io/cloud-builders/docker compose logs --tail=80 || true
+          fi
+          docker run --rm --network=host \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${HOST_WS}:${HOST_WS}" -w "${HOST_WS}" \
+            gcr.io/cloud-builders/docker compose down -v || true
+          rm -rf /workspace/secrets
+        }
+        trap cleanup_compose EXIT
+
+        rm -rf /workspace/secrets && mkdir -p /workspace/secrets
+        docker run --rm -v "${HOST_WS}/secrets:/app/secrets" \
+          fs-servicing-backend:ci uv run --no-sync python -m scripts.gen_keys
+
+        docker run --rm --network=host \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v "${HOST_WS}:${HOST_WS}" -w "${HOST_WS}" \
+          gcr.io/cloud-builders/docker compose up -d --build --wait
+
+        # Verify Docker `internal: true` network isolation across specialist & vendor zones
+        run_compose() {
+          docker run --rm --network=host \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${HOST_WS}:${HOST_WS}" -w "${HOST_WS}" \
+            gcr.io/cloud-builders/docker compose "$@"
+        }
+        if run_compose exec -T mail-hold python -c "import urllib.request; urllib.request.urlopen('http://control-plane:8000/health', timeout=2)" 2>/dev/null; then
+          echo "FAIL: mail-hold reached control-plane:8000 across internal network boundary!"
+          exit 1
+        fi
+        if run_compose exec -T mail-hold python -c "import urllib.request; urllib.request.urlopen('http://card-vendor:8401/health', timeout=2)" 2>/dev/null; then
+          echo "FAIL: mail-hold reached card-vendor:8401 across internal network boundary!"
+          exit 1
+        fi
+        if run_compose exec -T card-vendor node -e "fetch('http://core:8020/health',{signal:AbortSignal.timeout(2000)}).then(()=>process.exit(0)).catch(()=>process.exit(1))" 2>/dev/null; then
+          echo "FAIL: card-vendor reached core:8020 across internal network boundary!"
+          exit 1
+        fi
+        echo "Docker network isolation checks PASSED."
+
+        # Run full E2E UC1 (Form + LiteLLM Chat) + unapproved core bypass + anchor + auditor_check
+        docker run --rm --network=host \
+          -v "${HOST_WS}/secrets:/app/secrets:ro" \
+          fs-servicing-backend:ci \
+          uv run --no-sync python -m scripts.compose_e2e_check --skip-docker-exec

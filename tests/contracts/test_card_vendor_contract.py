@@ -9,12 +9,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+from a2a.types import AgentSkill
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
-from bank.common.keys import load_egress_keys, load_public_key_pem
+from bank.common.keys import load_egress_keys, load_private_key_pem, load_public_key_pem
 from bank.common.servicing import (
+    SkillExtensionSpec,
+    agent_card_to_dict,
+    build_servicing_agent_card,
     extract_servicing_extension,
+    sign_agent_card,
     verify_agent_card_signature,
 )
 from bank.common.store import InMemoryBackend
@@ -27,11 +33,78 @@ VENDOR_DIR = REPO_ROOT / "vendor" / "card_services"
 TSX_CLI = VENDOR_DIR / "node_modules" / "tsx" / "dist" / "cli.mjs"
 
 
-def _resolve_node_bin() -> str:
-    which_node = shutil.which("node")
-    if which_node:
-        return which_node
-    return str(Path.home() / ".local" / "bin" / "node")
+def build_python_signed_vendor_card(
+    version: str = "1",
+    *,
+    url: str = "http://localhost:8401",
+) -> dict[str, Any]:
+    """Build and sign a `card_services` AgentCard in Python without requiring Node.js."""
+    is_v2 = version in {"2", "2.0.0"}
+    semver = "2.0.0" if is_v2 else "1.0.0"
+    skills = [
+        AgentSkill(
+            id="freeze_card",
+            name="Freeze Card",
+            description="Freeze an active debit or credit card immediately.",
+            tags=["card", "security"],
+        )
+    ]
+    skill_specs: dict[str, SkillExtensionSpec] = {
+        "freeze_card": SkillExtensionSpec(
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "card_token": {
+                        "type": "string",
+                        "description": "Tokenized card identifier",
+                    }
+                },
+                "required": ["card_token"],
+            },
+            data_scope=["card_token"],
+            modes=["prepare", "execute"],
+        )
+    }
+    if is_v2:
+        skills.append(
+            AgentSkill(
+                id="replace_card",
+                name="Replace Card",
+                description="Freeze card and ship a replacement to the customer mailing address.",
+                tags=["card", "replacement"],
+            )
+        )
+        skill_specs["replace_card"] = SkillExtensionSpec(
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "card_token": {
+                        "type": "string",
+                        "description": "Tokenized card identifier",
+                    },
+                    "mailing_address": {
+                        "type": "string",
+                        "description": "Customer mailing address for card delivery",
+                    },
+                },
+                "required": ["card_token", "mailing_address"],
+            },
+            data_scope=["card_token", "mailing_address"],
+            modes=["prepare", "execute"],
+        )
+    unsigned = build_servicing_agent_card(
+        name="card_services",
+        description="External card processor",
+        url=url,
+        version=semver,
+        display_name="Card Services Vendor",
+        owner="External Card Processor Inc.",
+        risk_tier="low",
+        skills=skills,
+        skill_specs=skill_specs,
+    )
+    signed = sign_agent_card(unsigned, load_private_key_pem("card_vendor"), kid="card-vendor-v1")
+    return agent_card_to_dict(signed)
 
 
 def create_recorded_card_vendor_app(
@@ -189,8 +262,14 @@ def create_recorded_card_vendor_app(
 
 
 def generate_ts_signed_vendor_card(version: str = "1") -> dict[str, Any]:
-    """Invoke the TypeScript `src/card.ts` generator and parse the signed JSON card."""
-    node_bin = _resolve_node_bin()
+    """Invoke the TypeScript `src/card.ts` generator using `node` on PATH."""
+    node_bin = shutil.which("node")
+    if node_bin is None or not TSX_CLI.is_file():
+        msg = (
+            "node or vendor/card_services/node_modules missing; "
+            "run npm ci in vendor/card_services"
+        )
+        raise RuntimeError(msg)
     env = dict(os.environ)
     res = subprocess.run(
         [node_bin, str(TSX_CLI), str(VENDOR_DIR / "src" / "card.ts"), version],
@@ -204,7 +283,32 @@ def generate_ts_signed_vendor_card(version: str = "1") -> dict[str, Any]:
     return data
 
 
+async def test_python_signed_v1_and_v2_cards_verify_and_upload() -> None:
+    pub_pem = load_public_key_pem("card_vendor")
+
+    v1_card = build_python_signed_vendor_card("1")
+    assert v1_card["version"] == "1.0.0"
+    assert verify_agent_card_signature(v1_card, pub_pem) is True
+    v1_ext = extract_servicing_extension(v1_card)
+    assert list(v1_ext.skills.keys()) == ["freeze_card"]
+    assert v1_ext.skills["freeze_card"].data_scope == ["card_token"]
+
+    v2_card = build_python_signed_vendor_card("2")
+    assert v2_card["version"] == "2.0.0"
+    assert verify_agent_card_signature(v2_card, pub_pem) is True
+    v2_ext = extract_servicing_extension(v2_card)
+    assert sorted(v2_ext.skills.keys()) == ["freeze_card", "replace_card"]
+    assert v2_ext.skills["replace_card"].data_scope == ["card_token", "mailing_address"]
+
+
 async def test_typescript_signed_v1_and_v2_cards_verify_in_python() -> None:
+    if shutil.which("node") is None:
+        pytest.skip("Skipping TypeScript card vendor contract check: node binary not found on PATH")
+    if not TSX_CLI.is_file():
+        pytest.skip(
+            "Skipping TypeScript card vendor contract check: "
+            "vendor/card_services/node_modules missing (run npm ci in vendor/card_services)"
+        )
     pub_pem = load_public_key_pem("card_vendor")
 
     v1_card = generate_ts_signed_vendor_card("1")

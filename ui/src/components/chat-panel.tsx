@@ -21,12 +21,22 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type {
-  ApprovalCard,
-  ChatMessage,
-  ConversationTurnResponse,
-  NoticeItem,
+import {
+  isStepCompleted,
+  type ApprovalCard,
+  type ChatMessage,
+  type ConversationTurnResponse,
+  type NoticeItem,
 } from "@/lib/types";
+
+function formatTimestamp(isoOrEpoch: string | number): string {
+  const d =
+    typeof isoOrEpoch === "number"
+      ? new Date(isoOrEpoch * 1000)
+      : new Date(isoOrEpoch);
+  if (Number.isNaN(d.getTime())) return String(isoOrEpoch);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
 
 export function ChatPanel() {
   const { customer } = useAuth();
@@ -36,6 +46,7 @@ export function ChatPanel() {
   const [sending, setSending] = useState(false);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const seenUpdateIdsRef = useRef<Set<number>>(new Set());
 
   const refreshNotices = useCallback(async () => {
     try {
@@ -46,14 +57,25 @@ export function ChatPanel() {
     }
   }, []);
 
+  const syncSeenUpdates = useCallback(async (activeConvId: string) => {
+    try {
+      const updates = await fetchConversationUpdates(activeConvId);
+      for (const u of updates) {
+        seenUpdateIdsRef.current.add(u.id);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
   useEffect(() => {
     if (!customer) return;
-    refreshNotices();
-    const timer = setInterval(refreshNotices, 2500);
+    void refreshNotices();
+    const timer = setInterval(() => void refreshNotices(), 2500);
     return () => clearInterval(timer);
   }, [customer, refreshNotices]);
 
@@ -67,7 +89,6 @@ export function ChatPanel() {
   const applyTurnResult = useCallback(
     (result: ConversationTurnResponse) => {
       setMessages((prev) => {
-        // Clear any previous active approval_card on earlier messages (P8: no stale approval cards)
         const cleaned = prev.map((m) =>
           m.approval_card ? { ...m, approval_card: null } : m
         );
@@ -90,12 +111,32 @@ export function ChatPanel() {
     [refreshNotices]
   );
 
-  // Poll conversation updates when an approval card is waiting on staff approval
+  const applyCardUpdate = useCallback(
+    (updatedCard: ApprovalCard) => {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.approval_card &&
+          m.approval_card.approval_id === updatedCard.approval_id
+            ? {
+                ...m,
+                approval_card: {
+                  ...m.approval_card,
+                  ...updatedCard,
+                },
+              }
+            : m
+        )
+      );
+      void refreshNotices();
+    },
+    [refreshNotices]
+  );
+
   const hasPendingStaffApproval = messages.some(
     (m) =>
       m.approval_card &&
-      m.approval_card.required_steps.includes("staff_approval") &&
-      !m.approval_card.completed_steps.includes("staff_approval")
+      m.approval_card.required_steps.includes("staff") &&
+      !isStepCompleted(m.approval_card.completed_steps, "staff")
   );
 
   useEffect(() => {
@@ -104,12 +145,21 @@ export function ChatPanel() {
       try {
         const updates = await fetchConversationUpdates(convId);
         for (const update of updates) {
-          applyTurnResult(update);
+          if (seenUpdateIdsRef.current.has(update.id)) continue;
+          seenUpdateIdsRef.current.add(update.id);
+          if (update.kind === "approval_executed" && update.payload.response) {
+            applyTurnResult(update.payload);
+          } else if (update.kind === "approval_locked" && update.payload.message) {
+            applyTurnResult({
+              status: "failed",
+              response: update.payload.message,
+            });
+          }
         }
       } catch {
         // ignore transient poll errors
       }
-    }, 2500);
+    }, 2000);
     return () => clearInterval(interval);
   }, [convId, hasPendingStaffApproval, applyTurnResult]);
 
@@ -125,6 +175,7 @@ export function ChatPanel() {
     try {
       const activeConvId = await ensureConversation();
       const result = await sendConversationMessage(activeConvId, text);
+      await syncSeenUpdates(activeConvId);
       applyTurnResult(result);
     } catch {
       setMessages((prev) => [
@@ -141,6 +192,7 @@ export function ChatPanel() {
 
   const smsNotices = notices.filter((n) => n.channel === "sms");
   const mailNotices = notices.filter((n) => n.channel === "mail");
+  const emailNotices = notices.filter((n) => n.channel === "email");
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 p-4">
@@ -154,7 +206,7 @@ export function ChatPanel() {
           </div>
           {customer && (
             <Badge variant="outline" className="text-xs">
-              {customer.customer_id} &middot; {customer.phone}
+              {customer.full_name} &middot; {customer.phone}
             </Badge>
           )}
         </div>
@@ -166,10 +218,10 @@ export function ChatPanel() {
                 How can we help you today?
               </p>
               <p className="text-sm">
-                Try: &quot;Change my address to 742 Evergreen Terrace,
-                Springfield, IL 62701&quot;, &quot;Put a mail hold from
-                2026-06-01 to 2026-06-15&quot;, or &quot;Close my checking
-                account and transfer the balance to savings&quot;
+                Try: &quot;Please freeze my credit card ending 4821&quot;,
+                &quot;I&apos;m moving to 742 Evrgreen Ter on the 15th. Hold my
+                mail until then, and close my checking&quot;, or &quot;Open a
+                savings account&quot;
               </p>
             </div>
           )}
@@ -191,7 +243,9 @@ export function ChatPanel() {
                     convId={convId}
                     card={msg.approval_card}
                     onTurnUpdate={applyTurnResult}
+                    onCardUpdate={applyCardUpdate}
                     onNoticesUpdated={refreshNotices}
+                    onSyncSeenUpdates={syncSeenUpdates}
                   />
                 )}
               </div>
@@ -223,7 +277,7 @@ export function ChatPanel() {
         </div>
       </div>
 
-      {/* Simulated Phone & Physical Mail Panels */}
+      {/* Simulated Phone & Written Notices Panels */}
       <div className="flex flex-col gap-4">
         <Card className="flex-1 flex flex-col">
           <CardHeader className="pb-2">
@@ -252,12 +306,10 @@ export function ChatPanel() {
                     className="rounded-md border bg-muted/40 p-2.5 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span>To: {item.to}</span>
-                      <span>
-                        {new Date(item.created_at * 1000).toLocaleTimeString()}
-                      </span>
+                      <span>To: {item.destination}</span>
+                      <span>{formatTimestamp(item.at)}</span>
                     </div>
-                    <p className="font-mono text-foreground">{item.text}</p>
+                    <p className="font-mono text-foreground">{item.body}</p>
                   </div>
                 ))
             )}
@@ -268,21 +320,23 @@ export function ChatPanel() {
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <CardTitle className="text-sm font-semibold">
-                Mail Panel (Physical Letters)
+                Mail &amp; Email Notices
               </CardTitle>
-              <Badge variant="secondary">{mailNotices.length}</Badge>
+              <Badge variant="secondary">
+                {mailNotices.length + emailNotices.length}
+              </Badge>
             </div>
             <CardDescription className="text-xs">
-              Dual-address confirmation letters &amp; written notices
+              Dual-address confirmation letters &amp; security alerts
             </CardDescription>
           </CardHeader>
           <CardContent className="flex-1 overflow-y-auto space-y-2 max-h-64">
-            {mailNotices.length === 0 ? (
+            {mailNotices.length === 0 && emailNotices.length === 0 ? (
               <p className="text-xs text-muted-foreground italic">
-                No physical mail notices queued yet.
+                No written mail or email notices queued yet.
               </p>
             ) : (
-              mailNotices
+              [...mailNotices, ...emailNotices]
                 .slice()
                 .reverse()
                 .map((item) => (
@@ -291,14 +345,16 @@ export function ChatPanel() {
                     className="rounded-md border bg-muted/40 p-2.5 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span className="truncate max-w-[180px]" title={item.to}>
-                        To: {item.to}
+                      <span
+                        className="truncate max-w-[180px]"
+                        title={item.destination}
+                      >
+                        [{item.channel.toUpperCase()}] {item.destination}
                       </span>
-                      <span>
-                        {new Date(item.created_at * 1000).toLocaleTimeString()}
-                      </span>
+                      <span>{formatTimestamp(item.at)}</span>
                     </div>
-                    <p className="text-foreground">{item.text}</p>
+                    <p className="font-medium text-foreground">{item.subject}</p>
+                    <p className="text-muted-foreground">{item.body}</p>
                   </div>
                 ))
             )}
@@ -313,29 +369,32 @@ export function ApprovalCardView({
   convId,
   card,
   onTurnUpdate,
+  onCardUpdate,
   onNoticesUpdated,
+  onSyncSeenUpdates,
 }: {
   convId: string;
   card: ApprovalCard;
   onTurnUpdate: (result: ConversationTurnResponse) => void;
+  onCardUpdate?: (updatedCard: ApprovalCard) => void;
   onNoticesUpdated?: () => void;
+  onSyncSeenUpdates?: (convId: string) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [triesLeft, setTriesLeft] = useState<number>(3);
   const [otpError, setOtpError] = useState("");
-  const [reusedWindow, setReusedWindow] = useState(false);
 
   const needsConsent =
     card.required_steps.includes("consent") &&
-    !card.completed_steps.includes("consent");
+    !isStepCompleted(card.completed_steps, "consent");
   const needsOtp =
     card.required_steps.includes("otp") &&
-    !card.completed_steps.includes("otp") &&
+    !isStepCompleted(card.completed_steps, "otp") &&
     !needsConsent;
   const needsStaff =
-    card.required_steps.includes("staff_approval") &&
-    !card.completed_steps.includes("staff_approval") &&
+    card.required_steps.includes("staff") &&
+    !isStepCompleted(card.completed_steps, "staff") &&
     !needsConsent &&
     !needsOtp;
 
@@ -343,9 +402,17 @@ export function ApprovalCardView({
     setBusy(true);
     setOtpError("");
     try {
-      const res = await recordConsent(convId, card.request_id);
+      const res = await recordConsent(convId, card.approval_id, "approve");
       onNoticesUpdated?.();
-      onTurnUpdate(res);
+      if (res.orchestrator) {
+        await onSyncSeenUpdates?.(convId);
+        onTurnUpdate(res.orchestrator);
+      } else if (res.approval) {
+        onCardUpdate?.({
+          ...card,
+          ...res.approval,
+        });
+      }
     } catch (err) {
       setOtpError(err instanceof Error ? err.message : "Consent failed");
     } finally {
@@ -361,25 +428,38 @@ export function ApprovalCardView({
     try {
       const otpRes = await submitOtpCode(
         convId,
-        card.request_id,
+        card.approval_id,
         otpCode.trim()
       );
-      setTriesLeft(otpRes.tries_left);
-      if (otpRes.reused_within_window) {
-        setReusedWindow(true);
-      }
+      setTriesLeft(otpRes.remaining_attempts);
+      onNoticesUpdated?.();
       if (!otpRes.verified) {
+        if (otpRes.locked) {
+          await onSyncSeenUpdates?.(convId);
+          onTurnUpdate({
+            status: "failed",
+            response:
+              otpRes.message ||
+              "Verification locked after 3 failed attempts. A specialist has been notified.",
+          });
+          return;
+        }
         setOtpError(
-          otpRes.tries_left > 0
-            ? `Invalid verification code. ${otpRes.tries_left} ${
-                otpRes.tries_left === 1 ? "try" : "tries"
-              } left.`
-            : "Verification failed: no tries remaining."
+          otpRes.message ||
+            `Invalid verification code. ${otpRes.remaining_attempts} ${
+              otpRes.remaining_attempts === 1 ? "attempt" : "attempts"
+            } left.`
         );
-      } else if (otpRes.result) {
+      } else if (otpRes.orchestrator) {
         setOtpCode("");
-        onNoticesUpdated?.();
-        onTurnUpdate(otpRes.result);
+        await onSyncSeenUpdates?.(convId);
+        onTurnUpdate(otpRes.orchestrator);
+      } else if (otpRes.approval) {
+        setOtpCode("");
+        onCardUpdate?.({
+          ...card,
+          ...otpRes.approval,
+        });
       }
     } catch (err) {
       setOtpError(err instanceof Error ? err.message : "OTP check failed");
@@ -393,10 +473,11 @@ export function ApprovalCardView({
       <div className="flex items-center justify-between gap-2">
         <div>
           <span className="font-semibold text-foreground text-sm">
-            Approval Required: {card.skill_id}
+            Approval Required: {card.action}
           </span>
-          <p className="text-[11px] text-muted-foreground">
-            Request {card.request_id}
+          <p className="text-[11px] text-muted-foreground font-mono">
+            {card.approval_id}
+            {card.request_id ? ` · ${card.request_id}` : ""}
           </p>
         </div>
         <Badge variant="destructive">Step-Up Verification</Badge>
@@ -436,7 +517,7 @@ export function ApprovalCardView({
       {/* Step Badges */}
       <div className="flex flex-wrap gap-1.5 pt-1">
         {card.required_steps.map((step) => {
-          const done = card.completed_steps.includes(step);
+          const done = isStepCompleted(card.completed_steps, step);
           return (
             <Badge
               key={step}
@@ -444,17 +525,11 @@ export function ApprovalCardView({
               className="text-[11px]"
             >
               {done ? "✓ " : "○ "}
-              {step.replace("_", " ")}
+              {step === "staff" ? "staff review" : step}
             </Badge>
           );
         })}
       </div>
-
-      {reusedWindow && (
-        <p className="text-xs text-emerald-600 font-medium">
-          10-minute verification window reused.
-        </p>
-      )}
 
       {otpError && <p className="text-xs text-destructive">{otpError}</p>}
 
@@ -463,7 +538,7 @@ export function ApprovalCardView({
         <div className="pt-1">
           <Button
             size="sm"
-            onClick={handleConsent}
+            onClick={() => void handleConsent()}
             disabled={busy}
             className="w-full"
           >
@@ -476,17 +551,17 @@ export function ApprovalCardView({
       {needsOtp && (
         <form onSubmit={handleVerifyOtp} className="space-y-2 pt-1">
           <div className="flex items-center justify-between">
-            <Label htmlFor={`otp-${card.request_id}`} className="text-xs">
+            <Label htmlFor={`otp-${card.approval_id}`} className="text-xs">
               Enter 6-digit SMS verification code (see Phone Panel)
             </Label>
             <span className="text-[11px] font-medium text-muted-foreground">
-              {triesLeft} {triesLeft === 1 ? "try" : "tries"} left (10-min reuse
-              window)
+              {triesLeft} {triesLeft === 1 ? "attempt" : "attempts"} left (10-min
+              reuse window)
             </span>
           </div>
           <div className="flex gap-2">
             <Input
-              id={`otp-${card.request_id}`}
+              id={`otp-${card.approval_id}`}
               value={otpCode}
               onChange={(e) => setOtpCode(e.target.value)}
               placeholder="6-digit code"

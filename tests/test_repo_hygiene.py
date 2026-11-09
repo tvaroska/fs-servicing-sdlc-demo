@@ -203,9 +203,23 @@ def test_markdown_relative_links_resolve() -> None:
 
 def test_demo_screenshots_exist_and_have_valid_dimensions() -> None:
     images_dir = REPO_ROOT / "docs" / "images"
-    pngs = sorted(images_dir.glob("*.png"))
-    assert len(pngs) == 11, f"Expected 11 demo screenshots, found {len(pngs)}"
-    for png in pngs:
+    expected_pngs = [
+        "01-sign-in.png",
+        "02-uc1-card-freeze-chat.png",
+        "03-services-catalog-forms.png",
+        "04-uc2-open-savings-disclosure.png",
+        "05-uc3-moving-otp-and-notices.png",
+        "06-priya-queue-callback-gate.png",
+        "07-catalog-broad-scope-review.png",
+        "08-auditor-scorecard.png",
+        "09-request-audit-timeline.png",
+    ]
+    pngs = sorted(p.name for p in images_dir.glob("*.png"))
+    assert pngs == expected_pngs, (
+        f"Expected Pass D scripted PNGs {expected_pngs}, found {pngs}"
+    )
+    for png_name in expected_pngs:
+        png = images_dir / png_name
         raw = png.read_bytes()
         assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG header: {png.name}"
         width, height = struct.unpack(">II", raw[16:24])
@@ -214,6 +228,15 @@ def test_demo_screenshots_exist_and_have_valid_dimensions() -> None:
         )
         assert b"Pel" + b"ham" not in raw, f"Metadata leak in {png.name}"
         assert b"Col" + b"onial" not in raw, f"Metadata leak in {png.name}"
+
+    gif = images_dir / "demo.gif"
+    assert gif.is_file(), "Missing animated docs/images/demo.gif"
+    gif_raw = gif.read_bytes()
+    assert gif_raw[:6] in {b"GIF89a", b"GIF87a"}, "Invalid GIF header in demo.gif"
+    gif_w, gif_h = struct.unpack("<HH", gif_raw[6:10])
+    assert (gif_w, gif_h) == (1280, 800), (
+        f"demo.gif must be 1280x800, got {gif_w}x{gif_h}"
+    )
 
 
 def test_no_legacy_agents_package_or_imports() -> None:

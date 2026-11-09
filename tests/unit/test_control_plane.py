@@ -18,7 +18,7 @@ from bank.common.servicing import (
     build_servicing_agent_card,
     sign_agent_card,
 )
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.policy import PolicyEngine
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
@@ -27,6 +27,8 @@ from bank.records.store import RECORDS_METADATA, RecordsStore
 
 @pytest.fixture(params=["memory", "sqlite"])
 async def cp_env(request: pytest.FixtureRequest, tmp_path: Path):
+    rec_backend: StorageBackend
+    cp_backend: StorageBackend
     if request.param == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)

@@ -3,7 +3,7 @@ services:
     build: .
     command: uv run --no-sync python -m bank.records.server
     ports:
-      - "8400:8400"
+      - "8010:8010"
     env_file:
       - docker/common.env
     volumes:
@@ -11,6 +11,7 @@ services:
       - ./secrets/records_signing.ed25519.pub:/app/secrets/records_signing.ed25519.pub:ro
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
+      - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
     networks:
       - core
       - sp_address
@@ -18,7 +19,7 @@ services:
       - sp_open
       - sp_close
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8400/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/health')"]
       interval: 5s
       retries: 10
 
@@ -52,7 +53,7 @@ services:
     build: .
     command: uv run --no-sync python -m bank.core.server
     ports:
-      - "8500:8500"
+      - "8020:8020"
     env_file:
       - docker/common.env
     volumes:
@@ -72,16 +73,21 @@ services:
       control-plane:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8500/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8020/health')"]
       interval: 5s
       retries: 10
 
   model-gateway:
-    build: ./model_gateway
+    build:
+      context: .
+      dockerfile: model_gateway/Dockerfile
     ports:
       - "4000:4000"
     env_file:
       - docker/common.env
+    environment:
+      - FS_MODEL_UPSTREAM=${FS_MODEL_UPSTREAM:-${FS_UPSTREAM_MODEL:-scripted/fs-default}}
+      - GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT:-}
     volumes:
       - ./secrets/model_keys.yaml:/app/secrets/model_keys.yaml:ro
       - ./secrets/services/model_gateway.yaml:/app/secrets/services/model_gateway.yaml:ro
@@ -95,6 +101,10 @@ services:
         condition: service_healthy
       control-plane:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"]
+      interval: 5s
+      retries: 15
 
   egress:
     build: .
@@ -115,6 +125,10 @@ services:
         condition: service_healthy
       control-plane:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8030/health')"]
+      interval: 5s
+      retries: 10
 
   card-vendor:
     build: ./vendor/card_services
@@ -123,6 +137,7 @@ services:
     environment:
       - PORT=8401
       - CARD_AGENT_VERSION=1
+      - CARD_VENDOR_URL=http://card-vendor:8401
       - FS_SECRETS_DIR=/app/secrets
     volumes:
       - ./secrets/card_vendor.ed25519:/app/secrets/card_vendor.ed25519:ro
@@ -130,6 +145,10 @@ services:
       - ./secrets/services/card_vendor.yaml:/app/secrets/services/card_vendor.yaml:ro
     networks:
       - internet
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8401/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      retries: 10
 
   address-change:
     build: .
@@ -243,7 +262,9 @@ services:
       close-account:
         condition: service_started
       egress:
-        condition: service_started
+        condition: service_healthy
+      model-gateway:
+        condition: service_healthy
 
   channel:
     build: .

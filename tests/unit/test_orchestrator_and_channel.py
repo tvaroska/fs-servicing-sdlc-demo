@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 from unittest.mock import MagicMock
 
 import httpx
@@ -14,7 +14,7 @@ from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
 from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.catalog import seed_catalog_approval, suspend_catalog_agent
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.store import CORE_METADATA, CoreStore
@@ -108,8 +108,8 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
         "conversation_id": "conv_ts_1",
     }
 
-    tools = await toolset.get_tools(ro_ctx)
-    tool_by_name = {t.name: t for t in tools}
+    tools: list[Any] = await toolset.get_tools(ro_ctx)
+    tool_by_name: dict[str, Any] = {t.name: t for t in tools}
     assert {"find_account", "address_change", "mail_hold", "close_account"} <= set(
         tool_by_name.keys()
     )
@@ -155,6 +155,7 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
 async def test_channel_conversation_ownership_and_idle_ttl(
     backend_kind: str, tmp_path: Path
 ) -> None:
+    backend: StorageBackend
     if backend_kind == "memory":
         backend = InMemoryBackend(CHANNEL_METADATA)
     else:

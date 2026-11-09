@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
 from bank.common.keys import load_service_keys
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
@@ -24,6 +24,7 @@ def _svc_headers() -> dict[str, str]:
 @pytest.fixture(params=["memory", "sqlite"])
 async def records_env(request: pytest.FixtureRequest, tmp_path: Path):
     anchor_file = tmp_path / "anchors" / "anchors.log"
+    backend: StorageBackend
     if request.param == "memory":
         backend = InMemoryBackend(RECORDS_METADATA)
     else:

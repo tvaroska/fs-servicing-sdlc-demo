@@ -196,15 +196,18 @@ export function resolvePrincipalBySub(
 export async function signIdentityToken(
   sub: string,
   role: UserRole,
-  ttlSeconds = 900
+  ttlSeconds = 900,
+  sid?: string
 ): Promise<string> {
   const privPath = path.join(getSecretsDir(), "web_identity.ed25519");
   const pem = fs.readFileSync(privPath, "utf-8");
   const privateKey = await importPKCS8(pem, "EdDSA");
   const now = Math.floor(Date.now() / 1000);
   const jti = `id_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+  const sessionId =
+    sid || `sid_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
 
-  return new SignJWT({ role })
+  return new SignJWT({ role, sid: sessionId })
     .setProtectedHeader({ alg: "EdDSA", typ: "JWT" })
     .setIssuer(IDENTITY_ISSUER)
     .setAudience(IDENTITY_AUDIENCE)
@@ -217,7 +220,7 @@ export async function signIdentityToken(
 
 export async function verifySessionCookieToken(
   token: string | undefined
-): Promise<{ principal: SessionPrincipal; token: string } | null> {
+): Promise<{ principal: SessionPrincipal; token: string; sid?: string } | null> {
   if (!token) return null;
   try {
     const pubPath = path.join(getSecretsDir(), "web_identity.ed25519.pub");
@@ -230,10 +233,11 @@ export async function verifySessionCookieToken(
     });
     const sub = typeof payload.sub === "string" ? payload.sub : "";
     const role = typeof payload.role === "string" ? (payload.role as UserRole) : null;
+    const sid = typeof payload.sid === "string" ? payload.sid : undefined;
     if (!sub || !role) return null;
     const principal = resolvePrincipalBySub(sub, role);
     if (!principal) return null;
-    return { principal, token };
+    return { principal, token, sid };
   } catch {
     return null;
   }

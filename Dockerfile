@@ -9,6 +9,6 @@ COPY model_gateway/ model_gateway/
 COPY scripts/ scripts/
 COPY config/ config/
 
-RUN uv sync --no-dev && uv run --no-sync python -m scripts.gen_keys
+RUN uv sync --no-dev && mkdir -p /app/secrets/services /app/data/anchors /app/logs
 
 CMD ["uv", "run", "--no-sync", "python", "-m", "bank.control_plane.server"]

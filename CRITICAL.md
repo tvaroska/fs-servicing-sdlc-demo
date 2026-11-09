@@ -2,24 +2,25 @@
 
 Every change to `fs-servicing` must preserve these six invariants:
 
-1. **Uniform A2A v1.0 Inter-Service Transport (`ADR-001`)**
-   - All Gateway -> Command Agent and Command Agent -> Execution Agent calls speak **A2A Protocol v1.0** (`SendMessage` JSON-RPC with `A2A-Version: 1.0` header and `/.well-known/agent-card.json` discovery, keeping `enable_v0_3_compat=True` for legacy v0.3 clients).
-   - Never hardcode execution agent URLs in the Command Agent or Web UI; discover active agents dynamically from the Agent Registry (`GET /agents?status=available`).
+1. **Cryptographic Identity Binding & Opaque Handles (`G1`)**
+   - Customer and staff identities come exclusively from Ed25519 JWS session tokens (`x-fs-identity`) signed by the Next.js BFF (`secrets/web_identity.ed25519`) and re-verified by `bank.channel`, `bank.control_plane`, `bank.records`, and `bank.core`.
+   - No LLM tool schema may expose `customer_id`, raw account numbers, or raw card tokens. `ServicingToolset` offers only session-scoped opaque handles (e.g., `acct_chk_1001`, `card_cc_4821`) resolved server-side against `bank.core`.
 
-2. **LLM Routes, Deterministic Code Validates & Executes (`ADR-002`, `ADR-004`)**
-   - The Command Agent LLM classifies intent, extracts parameters, and formats responses, while deterministic Python / `LangGraph` `StateGraph` nodes enforce business rules (ISO dates, `1–90` day hold cap, `>= 25` minimum deposit, closure reasons).
-   - Free-text requests targeting `extensions.risk_level == "high"` agents **must** be intercepted by `before_tool_callback` (`pending_approval` -> `TASK_STATE_INPUT_REQUIRED`) so the customer explicitly approves structured parameters before execution.
+2. **One Approval Authority & Deterministic Code Checks (`G2`, `G3`, `ADR-008`)**
+   - `bank.control_plane` (`:8000`) is the sole policy and approval authority (`config/policy.yaml`), managing 6-digit one-time codes (5-minute TTL, 3 tries before `otp_locked` + `possible_takeover` handoff, 10-minute request reuse window), staff call-back gates (`callback_required`), and single-use Ed25519 JWS approval tokens (`x-fs-approval-token`) bound to the SHA-256 of canonical exact values (`vals`).
+   - Specialists never pause on private framework approval state. `bank.core` (`:8020`) and specialists verify approval tokens locally with `control_plane_approval.ed25519.pub` and enforce `(jti, step)` idempotency. All money uses `Decimal` (rejecting floats, `NaN`, `Infinity`, booleans, and negative amounts), and customer confirmations come from deterministic templates over core receipts.
 
-3. **Authenticated Identity & Internal Field Isolation**
-   - `customer_id` is resolved exclusively by the Channel Gateway (`config/identity.yaml`) and injected server-side by the Command Agent — never trusted from LLM extraction or exposed in customer-facing UI forms.
-   - Internal orchestration properties (`customer_id`, `confirmed`, or any JSON Schema property with `"x-internal": true`) must remain hidden from `SchemaForm` and `ApprovalFormCard`.
+3. **Two Doors Out, Dual-Approved Catalog & Network Isolation (`G4`, `G7`, `ADR-006`, `ADR-007`, `ADR-011`)**
+   - Data leaves the bank through two doors only: `model-gateway` (`:4000`, per-agent keys, PAN/account/`CUST*` masking, pinned `fs-default` alias) and `egress` (`:8030`, `config/egress.yaml` allowlists, approved & unsuspended catalog check, per-skill `approved_scopes` field filtering, `fs.*` metadata stripping, and `vcall_<ulid>` correlation).
+   - No agent runs live until reviewed by `risk` and second-approved by `coo` (`broad_personal_data` flagged when personal data spans multiple skills); suspending an agent revokes its keys across `core`, `model-gateway`, and `egress` immediately.
+   - Every specialist runs on its own `internal: true` Docker network and mounts only its scoped secret bundle (`secrets/services/<name>.yaml`) plus public verification keys.
 
-4. **Event-Loop Safety in Execution Agents**
-   - `SimpleAgentExecutor.execute` runs inside an async Starlette server; synchronous `execute(payload)` handlers (such as `address_change.execute`, which calls USPS enrichment) must always be dispatched via `asyncio.to_thread(...)` so `asyncio.run(...)` or blocking I/O never stalls or crashes the event loop.
+4. **Separate Append-Only, Signed & Anchored Records (`G5`, `ADR-009`)**
+   - `bank.records` (`:8010`) is separate from `bank.control_plane` and exposes zero `PUT`, `PATCH`, or `DELETE` routes. Every event chains `prev_hash` (`SHA-256` over canonical JSON), carries an Ed25519 signature (`records_signing.ed25519`), stamps policy/model/card versions, and anchors chain heads to `data/anchors/anchors.log`.
+   - `scripts/auditor_check.py` and `/staff/auditor` must reconcile `events`, `model_calls`, `outside_calls`, `agent_outbound`, `agent_inbound`, core receipts, and vendor `/reconciliation` with zero unexplained calls, zero unapproved actions, and zero over-shared fields.
 
-5. **Zero-Credential Test & Telemetry Defaults**
-   - `OTEL_EXPORTER` defaults to `"none"` so unit/integration tests and local quickstarts run cleanly offline without noisy span dumps or cloud credentials (`"console"` and `"otlp"` opt-in via environment).
-   - CI/CD runs exclusively via [`cloudbuild.yaml`](cloudbuild.yaml) (zero `.github/workflows/`).
+5. **Model-Independent Compliance (`G6`)**
+   - Safety, authorization, money limits, disclosures, and audit rules live in deterministic Python and TypeScript code rather than prompts. Every scenario must achieve 100% compliance under both the offline `scripted` provider and live models on the Gemini platform (`gemini-3.8-flash`).
 
-6. **Public Showcase Air Gap & Fictional Fixtures (`ADR-005`)**
-   - All sample customers, accounts, and addresses across code, `config/*.yaml`, tests, docs, and screenshots must remain 100% synthetic (e.g., `742 Evergreen Ter, Springfield, IL 62704`, `example.com`). Never commit `.env` files, API keys, real residential addresses, or enterprise customer identifiers.
+6. **Synthetic Data & Portable Showcase Air Gap (`ADR-005`)**
+   - All customers, accounts, cards, sanctions entries, and addresses across code, `config/*.yaml`, tests, docs, and `docs/images/*` must remain 100% synthetic (e.g., `742 Evergreen Ter, Springfield, IL 62704`, `example.com`). Never commit `.env` files, generated `secrets/`, workstation paths, or `.github/workflows/` (CI runs solely via [`cloudbuild.yaml`](cloudbuild.yaml)).

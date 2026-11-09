@@ -376,13 +376,41 @@ def create_channel_app(
         if not otp_res.get("verified"):
             if is_locked:
                 msg = format_otp_lockout()
+                appr_locked = (
+                    otp_res.get("approval") or await _fetch_cp_approval(req.approval_id) or {}
+                )
+                req_id = str(appr_locked.get("request_id") or conv.get("latest_request_id") or "")
+                try:
+                    orch_locked = await orch_client.send_message(
+                        conversation_id=conversation_id,
+                        identity_token=token_str,
+                        request_id=req_id,
+                        data={"event": "approval_locked", "approval_id": req.approval_id},
+                        task_id=conv.get("active_task_id"),
+                    )
+                    next_task_id = orch_locked.get("task_id") or conv.get("active_task_id")
+                except (httpx.HTTPError, RuntimeError, ValueError, KeyError):
+                    orch_locked = None
+                    next_task_id = conv.get("active_task_id")
+                await conv_store.touch_conversation(
+                    conversation_id,
+                    active_task_id=next_task_id,
+                    latest_request_id=req_id,
+                    pending_approval_id=None,
+                )
+                await conv_store.append_update(
+                    conversation_id,
+                    kind="approval_locked",
+                    payload={"approval_id": req.approval_id, "message": msg},
+                )
                 return {
                     "conversation_id": conversation_id,
                     "verified": False,
                     "locked": True,
                     "remaining_attempts": 0,
                     "message": msg,
-                    "approval": otp_res.get("approval"),
+                    "approval": appr_locked or otp_res.get("approval"),
+                    "orchestrator": orch_locked,
                 }
             msg = format_otp_retry(rem)
             return {

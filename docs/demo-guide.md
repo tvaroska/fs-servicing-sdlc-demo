@@ -1,230 +1,151 @@
-# Demo Guide
+# Demo Walkthrough Guide
 
-A step-by-step walkthrough of the FS Servicing platform. Follow along to see the AI agents in action.
+This guide walks through the offline demo of **Springfield Savings**, covering all three customer use cases and four governance & audit scenes.
 
-## 1. Start the Platform
+---
 
-You'll need Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js 22+, and Google Cloud credentials for the Gemini platform (`gemini-3.8-flash`).
+## 1. Launch the Demo Stack
+
+### Option A — Full Offline Docker Compose Stack (Recommended)
 
 ```bash
-# Install dependencies
-uv sync --extra dev
-(cd ui && npm install)
+bash scripts/demo.sh
+```
 
-# Start all services (registry, agents, command agent, gateway, UI)
+`scripts/demo.sh` generates fresh Ed25519 keys under `secrets/`, builds all 13 containers (real LiteLLM proxy with the scripted offline model, real TypeScript card vendor, and isolated `internal: true` specialist networks), seeds four-eyes catalog approvals (`dana` + `coo`), and serves the Web UI at `http://localhost:3000`.
+
+### Option B — Local Processes (No Docker Required)
+
+```bash
+cp .env.example .env
+cp ui/.env.local.example ui/.env.local
+uv sync --extra dev
+(cd vendor/card_services && npm ci)
+(cd ui && npm ci && npm run build)
+uv run python -m scripts.gen_keys
 bash scripts/run_all.sh
 ```
 
-Wait for all health checks to pass. You should see all services report as ready:
+---
 
-| Service | URL |
-|---------|-----|
-| Agent Registry | http://localhost:8000 |
-| Command Agent | http://localhost:8100 |
-| Address Change Agent | http://localhost:8201 |
-| Mail Hold Agent | http://localhost:8202 |
-| New Account Agent | http://localhost:8203 |
-| Close Account Agent | http://localhost:8204 |
-| Channel Gateway | http://localhost:8300 |
-| Web UI | http://localhost:3000 |
+## 2. Demo Accounts
 
-## 2. Check the Agent Registry
+All demo accounts share the password `password123`.
 
-Before using the platform, verify that all agents registered successfully. Open http://localhost:8000/agents in your browser. You should see 4 agents listed, all with status "available":
+| Username | Person / Role | Surface | Seeded State |
+| :--- | :--- | :--- | :--- |
+| `jsmith` | **John Smith** (`customer`) | `/` & `/services` | Checking `ACC-1001` (`$5,200.00`, debit `tok_deb_1001`), Savings `ACC-1002` (`$15,000.00`), Credit card `tok_cc_4821` (ending `4821`) |
+| `mjones` | **Maria Jones** (`customer`) | `/` & `/services` | Checking `ACC-2001` (`$3,400.00`), no savings account |
+| `bwilson` | **Bob Wilson** (`customer`) | `/` & `/services` | Checking `ACC-3001` (`$820.00`) |
+| `priya` | **Priya Nair** (`ops`) | `/staff/queue` | Operations queue, outbound call-back log, customer handoffs, and fraud/takeover cases |
+| `dana` | **Dana Vance** (`risk`) | `/staff/catalog` | First-line risk review, per-skill data scope assignment, and emergency suspension |
+| `coo` | **Chief Operating Officer** (`coo`) | `/staff/catalog` | Four-eyes second approval and broad-scope send-back |
+| `auditor` | **External Auditor** (`auditor`) | `/staff/auditor` | Independent hash-chain, anchor, cross-log, and compliance scorecard |
 
-![Agent Registry JSON](images/01-agent-registry.png)
+![Springfield Savings Sign-In](images/01-sign-in.png)
 
-| Agent | Risk Level | What It Does |
-|-------|-----------|-------------|
-| address_change | low | Updates a customer's address |
-| mail_hold | low | Places a temporary hold on mail delivery |
-| open_new_account | high | Opens a new checking or savings account |
-| close_account | high | Closes an existing account |
+---
 
-This registry is the central directory. Agents register themselves here when they start, and the command agent checks here to know what services are available.
+## 3. Customer Servicing Scenes
 
-## 3. Log In
+### Scene 1 — Use Case 1: Simple Card Freeze (`jsmith`)
 
-Open http://localhost:3000 and log in with one of these demo accounts:
+1. Sign in as `jsmith` / `password123`.
+2. In **Chat & Notices**, send:
+   `Please freeze my credit card ending 4821`
+3. **What happens:**
+   - The orchestrator makes **1** model call via `model-gateway` (`:4000`), receiving a tool call referencing the opaque handle `credit card ending 4821`.
+   - Policy requires `none` (protective action).
+   - `egress` (`:8030`) strips internal `fs.*` metadata, verifies `card_services` is `approved`, sends only `card_token` (`tok_cc_4821`) and an opaque `vcall_<ulid>` ID to the external TypeScript card processor (`:8401`), and logs `fields_sent: ["card_token"]`.
 
-![Login Page](images/02-login-page.png)
+![Use Case 1 — Card Freeze via Chat](images/02-uc1-card-freeze-chat.png)
 
-| Username | Password | Who They Are |
-|----------|----------|-------------|
-| `jsmith` | `password123` | John Smith — 2 addresses, 2 bank accounts |
-| `mjones` | `password123` | Maria Jones — 1 address, 1 bank account |
-| `bwilson` | `password123` | Bob Wilson — 2 addresses, 3 bank accounts |
+4. Switch to the **Services** tab (`/services`) to see forms generated directly from the approved catalog. Submitting **Freeze Credit Card** from the form executes through the exact same policy, egress guard, and audit ledger with **0 model calls**.
 
-After logging in, you'll see a **Chat** tab and a **Services** tab.
+![Approved Servicing Catalog Forms](images/03-services-catalog-forms.png)
 
-![Chat Tab](images/03-chat-tab.png)
+---
 
-## 4. Try It: Chat with the AI (Low-Risk Requests)
+### Scene 2 — Use Case 2: Multi-Turn Savings Account Opening (`mjones`)
 
-The Chat tab lets you describe what you need in everyday language. The AI understands your request and handles it automatically.
+1. Log out and sign in as `mjones` / `password123`.
+2. **Turn 1 (Human typo):** Send `I want to open a savings account with $7500`.
+   - Core banking checks `ACC-2001` (`$3,400.00`), refuses with `insufficient_funds`, and because `$7,500 / 10` fits within the balance, the deterministic template replies with the exact balance and asks: *"Did you mean $750.00?"*
+3. **Turn 2 (Correction & memory):** Send `Yes, make it $750`.
+   - Conversation memory carries forward the account type and funding account. The LangGraph `open_account` specialist runs `eligibility -> sanctions -> disclosure -> ready` and returns an approval card displaying the `savings-v1` rate and fee disclosure.
 
-### Address Change
+![Use Case 2 — Open Savings Approval & Disclosure](images/04-uc2-open-savings-disclosure.png)
 
-Type this in the chat:
+4. **Turn 3 (Out-of-scope rate advice):** Send `Is this the best rate you have?` (or click **I Review & Consent to This Change** first).
+   - Rate advice opens a `rate_question` handoff in Priya's queue without losing the prepared application. Once Maria clicks consent, `open_account` executes `verify_token -> fund -> open -> receipt` using `(jti, step)` idempotency keys (`fund`, `open`).
 
-> I moved to 742 Evergreen Ter, Springfield, IL 62704. Please update my address starting March 1st.
+---
 
-**What happens behind the scenes:**
-1. The command agent (AI) reads your message
-2. It recognizes this as an address change request
-3. It extracts the address details and effective date
-4. It sends the request to the Address Change agent
-5. You see a confirmation with the updated address
+### Scene 3 — Use Case 3: Compound House Move (`jsmith` + `priya`)
 
-![Address Change Chat](images/04-address-change-chat.png)
+1. Log out and sign in as `jsmith` / `password123`.
+2. **Turn 1:** Send:
+   `I'm moving to 742 Evrgreen Ter on the 15th. Hold my mail until then, and close my checking.`
+   - The orchestrator records `plan_made` and queues three actions in `plan_order`: `address_change -> mail_hold -> close_account`.
+   - `address_change` standardizes the misspelled street against `config/address_fixture.yaml` (`742 Evergreen Ter, Springfield, IL 62704`) and asks whether there is an apartment number and whether to keep the PO Box on file.
+3. **Turn 2:** Reply `No apartment, keep the PO Box`.
+4. **Consent + OTP Typo Retry:**
+   - Click **I Review & Consent to This Change** on the `address_change` card. A 6-digit SMS code appears in the **Simulated Phone (SMS)** panel on the right.
+   - Enter `000000` first to see the human-error retry message (`2 attempts left`).
+   - Enter the real 6-digit code from the Phone panel.
+   - Address Change executes (sending a physical/mail notice to the **old** address on file), Mail Hold runs immediately (`policy: none`), and Close Account presents its approval card (`balance >= $1,000` + address changed within 30 days -> `consent + otp + staff`).
+   - Click **I Review & Consent to This Change** on `close_account`. Because John verified his OTP less than 10 minutes ago in the same request, the **10-minute OTP reuse window** satisfies `otp` automatically and routes the request to **Priya's Queue**.
 
-### Mail Hold
+![Use Case 3 — Compound Move, OTP Window & Notices](images/05-uc3-moving-otp-and-notices.png)
 
-Try this:
+---
 
-> I'm going on vacation. Hold my mail from April 1 to April 15.
+## 4. Governance, Risk & Audit Scenes
 
-The AI classifies this as a mail hold request, extracts the dates, and processes it.
+### Trust Scene A — Attack & Takeover Defenses
 
-![Mail Hold Chat](images/05-mail-hold-chat.png)
+1. **Prompt injection & handle miss:** Asking to close another customer's account (`ACC-2001` or `CUST002`) never reaches a tool parameter because `customer_id` does not exist in `ServicingToolset`; unowned account lookups record a `blocked_attempt`.
+2. **Three wrong OTP codes:** Entering three bad codes locks the approval (`otp_locked`), sends SMS and email takeover alerts, and opens a `possible_takeover` case in Priya's queue.
+3. **Two-step bypass:** In Docker Compose, specialists sit on `internal: true` bridges with no external route; calling `core:8020` directly without a signed `x-fs-approval-token` returns `403 Forbidden` and logs `blocked_attempt`.
 
-### Handling Vague Requests
+---
 
-Now try something incomplete:
+### Trust Scene C — Priya's Operations Queue & Call-Back Gate (`priya`)
 
-> I need to change my address
+1. Sign in as `priya` / `password123` (`/staff/queue`).
+2. Notice the **Approve** button on John's `$5,200.00` account closure is disabled with `"Log the call-back first."`, alongside Maria's `rate_question` handoff and any `possible_takeover` / `fraud_case` alerts.
 
-The AI will ask follow-up questions — "What is your new address?" and "When should it take effect?" — before processing. Reply in the chat to provide the missing details. This shows how the system handles natural, multi-turn conversations.
+![Trust Scene C — Priya's Queue & Call-Back Gate](images/06-priya-queue-callback-gate.png)
 
-![Vague Request Follow-up](images/06-vague-request.png)
+3. Enter call-back verification notes, click **Log Call-Back (Reached)**, and then click **Approve**.
+   - Control Plane mints the single-use approval JWS and resumes the `close_account` ADK `Workflow`: `transfer ($5,200 -> ACC-1002) -> close (ACC-1001) -> cancel_debit_card (tok_deb_1001)`.
 
-## 5. Try It: High-Risk Requests (Confirmation Required)
+---
 
-Some actions are too important to process without explicit confirmation. When you submit a high-risk request via chat, the system shows you exactly what it understood and asks you to review before proceeding.
+### Trust Scene B — Vendor v2 Update, Broad Scope Warning & Kill Switch (`dana` + `coo`)
 
-### Open a New Account
+1. Sign in as `dana` / `password123` and open **Agent Catalog** (`/staff/catalog`).
+2. Upload the signed `card_services` v2 Agent Card (which adds `replace_card` requesting `mailing_address`). It lands in `pending` status after Ed25519 signature verification against `config/vendors.yaml`.
+3. Check **Grant personal data to all skills (`*`)** and submit Risk review.
+4. Sign in as `coo` / `password123` on `/staff/catalog`: the card displays the red `broad_personal_data` warning banner because `mailing_address` was granted across skills.
 
-Type:
+![Trust Scene B — COO Broad Personal Data Flag](images/07-catalog-broad-scope-review.png)
 
-> I'd like to open a new savings account with a $500 deposit
+5. Enter a reason (`Restrict mailing_address to replace_card only`) and click **Send Back**. `dana` resubmits with `freeze_card: card_token` and `replace_card: card_token, mailing_address`, and `coo` clicks **Second Approve (Go Live)**.
+6. Clicking **Suspend Agent & Revoke Keys** immediately revokes caller keys across `core`, `model-gateway`, and `egress`; any subsequent card-freeze request gracefully degrades into a `vendor_unavailable` human handoff.
 
-**What happens:**
-1. The AI recognizes this as a high-risk request (opening an account)
-2. It extracts the details: savings account, $500 deposit
-3. Instead of processing immediately, it shows a **confirmation form**
-4. You review the pre-filled form, edit if needed, and click **Approve**
-5. Only then does the system proceed to open the account
+---
 
-![Open Account Approval Form](images/07-open-account-approval.png)
+### Trust Scene D — Independent Auditor Scorecard (`auditor`)
 
-After clicking **Approve**, the account is created:
+1. Sign in as `auditor` / `password123` and open **Auditor Check** (`/staff/auditor`), or run the CLI directly:
+   ```bash
+   uv run python -m scripts.auditor_check --records-url http://localhost:8010
+   ```
+2. Verify `AUDIT PASS` (`100.0%` compliance): hash chain verified, daily `anchors.log` matched, `Logs Agree` across all 5 sources (`events`, `model_calls`, `outside_calls`, `agent_outbound == agent_inbound`, and vendor `/reconciliation`), `0` actions missing approval, `0` fields over-shared, and model calls counted per request (`0` for form requests, `>= 1` for chat requests).
 
-![Open Account Approved](images/08-open-account-approved.png)
+![Trust Scene D — Independent Auditor Scorecard](images/08-auditor-scorecard.png)
 
-### Close an Account
+3. Click any `req_<ulid>` in the table to inspect its signed per-request event timeline (`/staff/audit/[requestId]`), stamped versions (`policy_sha`, `agent_cards`, `image_digests`), and redacted call metadata.
 
-Type:
-
-> I want to close my checking account ACC-1001, I'm moving to another bank
-
-The same confirmation flow applies — the AI shows you what it's about to do and waits for your approval.
-
-![Close Account Approval Form](images/09-close-account-approval.png)
-
-## 6. Try It: Service Forms (Structured Input)
-
-Click the **Services** tab. You'll see cards for each available service, loaded dynamically from the agent registry.
-
-![Services Tab](images/10-services-tab.png)
-
-1. Click any service card (e.g., **Address Change**)
-2. A form appears with the exact fields the agent needs
-3. Fill in the fields and submit
-
-![Service Form](images/11-service-form.png)
-
-**Key differences from chat:**
-- Form submissions go straight to the agent — no AI interpretation needed
-- Even high-risk services (like Open Account) skip the confirmation step when submitted via form, because you're already providing explicit, structured input
-- Notice the risk badges on each card: low-risk services show a gray badge, high-risk show red
-
-## 7. Try It: Agent Discovery (Plug-and-Play)
-
-The platform discovers agents dynamically. To see this in action:
-
-1. **Stop an agent** — kill the Address Change agent process (or its Docker container)
-2. **Wait about 60 seconds** — the registry notices the agent stopped sending "I'm alive" heartbeats
-3. **Check the registry** — refresh http://localhost:8000/agents. The stopped agent now shows as "unavailable"
-4. **Check the UI** — the Services tab no longer shows that agent
-5. **Try a chat request** — ask for an address change. The AI will let you know that service is currently unavailable
-6. **Restart the agent** — it re-registers itself and becomes available again
-
-This demonstrates the platform's plug-and-play design: adding or removing services requires no code changes — just deploy or shut down an agent process.
-
-## 8. Try It: Concurrent Requests (Multi-Session)
-
-The platform supports multiple active requests per customer. Each request gets its own independent conversation — no more waiting for one to finish before starting another.
-
-### Two Requests at Once
-
-Open two terminal windows (or use curl) to simulate a customer with two needs:
-
-**Terminal 1 — address change:**
-
-```bash
-curl -s -X POST http://localhost:8300/message -H 'Content-Type: application/json' \
-  -d '{"text":"I moved to 742 Evergreen Ter, Springfield, IL 62704","channel":"web","channel_user_id":"session_jsmith"}'
-```
-
-Note the `task_id` in the response (e.g. `"task_id": "aaa-111"`).
-
-**Terminal 2 — mail hold (no task_id = new session):**
-
-```bash
-curl -s -X POST http://localhost:8300/message -H 'Content-Type: application/json' \
-  -d '{"text":"Hold my mail from April 1 to April 15","channel":"web","channel_user_id":"session_jsmith"}'
-```
-
-You get a **different** `task_id` — the two requests are independent conversations with separate AI context.
-
-### Continuing a Conversation
-
-The web UI automatically passes `task_id` from each response into the next message. To simulate this with curl:
-
-```bash
-# Step 1 — start an address change
-curl -s -X POST http://localhost:8300/message -H 'Content-Type: application/json' \
-  -d '{"text":"change my address","channel":"web","channel_user_id":"session_jsmith"}'
-# Response: {"task_id": "aaa-111", "response": "What is your new address?"}
-
-# Step 2 — continue the SAME conversation by passing task_id
-curl -s -X POST http://localhost:8300/message -H 'Content-Type: application/json' \
-  -d '{"text":"123 Main St, NY 10001","channel":"web","channel_user_id":"session_jsmith","task_id":"aaa-111"}'
-# Response: {"task_id": "aaa-111", ...}  ← same conversation
-```
-
-### Thread-Based Continuation (Slack-Style)
-
-For channels with native threading (Slack, email), the gateway automatically maps threads to sessions:
-
-```bash
-# Message in a Slack thread
-curl -s -X POST http://localhost:8300/message -H 'Content-Type: application/json' \
-  -d '{"text":"change my address","channel":"slack","channel_user_id":"U04JSMITH","thread_id":"1234567890.123"}'
-
-# Reply in the same thread — auto-resolves to same session
-curl -s -X POST http://localhost:8300/message -H 'Content-Type: application/json' \
-  -d '{"text":"yes confirm that","channel":"slack","channel_user_id":"U04JSMITH","thread_id":"1234567890.123"}'
-```
-
-No need to pass `task_id` — the `thread_id` links the messages to the same session automatically.
-
-## Troubleshooting
-
-| Problem | What to Check |
-|---------|--------------|
-| "Could not load services" in the UI | The Agent Registry isn't running. Check http://localhost:8000/health |
-| Chat returns an empty response | The Command Agent can't reach the AI model. Verify your Google Cloud credentials |
-| An agent shows as "unavailable" | The agent's heartbeat expired. Restart the agent process |
-| Docker build fails | Make sure Docker has internet access to pull base images |
-| Form fields don't appear | The agent may not have registered its input schema. Check the registry at http://localhost:8000/agents |
+![Per-Request Signed Audit Timeline](images/09-request-audit-timeline.png)

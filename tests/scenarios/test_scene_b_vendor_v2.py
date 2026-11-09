@@ -11,7 +11,7 @@ from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
 from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.store import CORE_METADATA, CoreStore
@@ -20,8 +20,8 @@ from bank.orchestrator.server import create_orchestrator_app
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from tests.contracts.test_card_vendor_contract import (
+    build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
-    generate_ts_signed_vendor_card,
 )
 
 
@@ -31,6 +31,10 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
     backend_kind: str, tmp_path: Path
 ) -> None:
     """Verify Trust Scene B: v2 upload, broad-scope flag, send-back, narrow, approve, suspend."""
+    rec_backend: StorageBackend
+    cp_backend: StorageBackend
+    core_backend: StorageBackend
+    chan_backend: StorageBackend
     if backend_kind == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)
@@ -104,7 +108,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                     auditor_tok = issue_identity_token("auditor", "auditor")
 
                     # 1. Start with v1 uploaded and approved
-                    v1_card = generate_ts_signed_vendor_card("1")
+                    v1_card = build_python_signed_vendor_card("1")
                     up_v1 = await cp_client.post(
                         "/catalog/vendor-cards",
                         headers={HEADER_IDENTITY: dana_tok},
@@ -130,7 +134,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                     assert app_v1.json()["status"] == "approved"
 
                     # 2. Upload v2 signed card (adds replace_card) -> goes back to pending
-                    v2_card = generate_ts_signed_vendor_card("2")
+                    v2_card = build_python_signed_vendor_card("2")
                     up_v2 = await cp_client.post(
                         "/catalog/vendor-cards",
                         headers={HEADER_IDENTITY: dana_tok},

@@ -133,6 +133,24 @@ class ControlPlaneStore:
         self.records_store = records_store
         self.records_url = records_url
         self.records_client = records_client
+        if self.records_store is not None:
+            self.records_store.set_version_provider(self.get_catalog_version_stamps)
+
+    async def get_catalog_version_stamps(self) -> dict[str, Any]:
+        """Return current policy hash and catalog `card_sha` / `image_digest` maps."""
+        rows = await self.backend.select_rows("catalog", order_by="name")
+        agent_cards: dict[str, str] = {}
+        image_digests: dict[str, str] = {}
+        for row in rows:
+            if row.get("status") == "approved":
+                name = str(row["name"])
+                agent_cards[name] = str(row["card_sha"])
+                image_digests[name] = str(row["image_digest"])
+        return {
+            "policy_hash": self.policy.policy_hash,
+            "agent_cards": agent_cards,
+            "image_digests": image_digests,
+        }
 
     async def initialize(self) -> None:
         require_service_keys_present(
@@ -157,7 +175,7 @@ class ControlPlaneStore:
         versions: Mapping[str, Any] | None = None,
     ) -> None:
         """Emit an audit event to `RecordsStore` (in-process) or `records_url` (HTTP)."""
-        merged_versions: dict[str, Any] = {"policy_hash": self.policy.policy_hash}
+        merged_versions: dict[str, Any] = await self.get_catalog_version_stamps()
         if versions:
             merged_versions.update(versions)
         payload = AuditEventCreate(

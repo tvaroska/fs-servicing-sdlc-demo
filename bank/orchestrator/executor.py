@@ -24,8 +24,10 @@ from bank.common.ids import (
     META_REQUEST_ID,
     new_request_id,
 )
+from bank.common.llm import set_litellm_context
 from bank.control_plane.policy import PolicyEngine
 from bank.orchestrator.dispatch import SpecialistDispatcher
+from bank.orchestrator.templates import format_otp_lockout
 from bank.orchestrator.toolset import FORBIDDEN_TOOL_PARAMS, ServicingToolset
 from model_gateway.scripted import ScriptedGatewayLlm
 
@@ -242,6 +244,25 @@ class OrchestratorExecutor(AgentExecutor):
         if not user_text and isinstance(raw_data, dict):
             user_text = str(raw_data.get("message") or "").strip()
 
+        # Case 0: Halting plan after 3-strike OTP lockout (`{"event": "approval_locked"}`)
+        if isinstance(raw_data, dict) and raw_data.get("event") == "approval_locked":
+            plan = self._plans.get(conversation_id)
+            existing_receipts = list(plan.get("receipts") or []) if plan else []
+            if plan is not None:
+                plan["active_step"] = None
+                plan["pending_steps"] = []
+            await self._emit(
+                updater,
+                {
+                    "status": "stopped",
+                    "code": "otp_locked",
+                    "response": format_otp_lockout(),
+                    "approval_card": None,
+                    "receipts": existing_receipts,
+                },
+            )
+            return
+
         # Case 1: Resuming after approval completion (`{"event": "approval_ready"}`)
         if isinstance(raw_data, dict) and raw_data.get("event") == "approval_ready":
             approval_id = str(raw_data.get("approval_id") or "")
@@ -416,6 +437,13 @@ class OrchestratorExecutor(AgentExecutor):
 
         if isinstance(self.agent.model, ScriptedGatewayLlm):
             self.agent.model.set_context(
+                request_id=request_id,
+                conversation_id=conversation_id,
+            )
+        else:
+            set_litellm_context(
+                self.agent.model,
+                agent_name="orchestrator",
                 request_id=request_id,
                 conversation_id=conversation_id,
             )

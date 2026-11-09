@@ -11,7 +11,7 @@ from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
 from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.catalog import (
     review_catalog_agent,
     second_approve_catalog_agent,
@@ -25,8 +25,8 @@ from bank.orchestrator.server import create_orchestrator_app
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from tests.contracts.test_card_vendor_contract import (
+    build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
-    generate_ts_signed_vendor_card,
 )
 
 
@@ -34,6 +34,10 @@ from tests.contracts.test_card_vendor_contract import (
 @pytest.mark.asyncio
 async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) -> None:
     """Verify UC1 Form (0 model calls) and Chat (1 model call) through Egress to Card Vendor."""
+    rec_backend: StorageBackend
+    cp_backend: StorageBackend
+    core_backend: StorageBackend
+    chan_backend: StorageBackend
     if backend_kind == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)
@@ -60,8 +64,8 @@ async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) 
     chan_store = ConversationStore(backend=chan_backend)
     await chan_store.initialize()
 
-    # Upload and approve the TypeScript-signed v1 vendor card (Dana reviews -> COO approves)
-    v1_card = generate_ts_signed_vendor_card("1")
+    # Upload and approve the signed v1 vendor card (Dana reviews -> COO approves)
+    v1_card = build_python_signed_vendor_card("1")
     await upload_vendor_card(cp_store, card=v1_card, staff_id="dana", request_id="req_upload_v1")
     await review_catalog_agent(
         cp_store,

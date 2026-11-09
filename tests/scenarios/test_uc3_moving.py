@@ -12,7 +12,7 @@ from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY
 from bank.common.keys import load_agent_keys
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.catalog import seed_catalog_approval
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
@@ -45,6 +45,10 @@ from specialists.mail_hold.server import (
 @pytest.mark.asyncio
 async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> None:
     """Run the complete Use Case 3 ('I'm moving') 3-step plan and verify all audit invariants."""
+    rec_backend: StorageBackend
+    cp_backend: StorageBackend
+    core_backend: StorageBackend
+    chan_backend: StorageBackend
     if backend_kind == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)

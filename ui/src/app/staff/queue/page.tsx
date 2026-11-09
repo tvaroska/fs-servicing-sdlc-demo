@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -20,7 +21,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import type { StaffApprovalItem, StaffQueueResponse } from "@/lib/types";
+import {
+  isStepCompleted,
+  type StaffApprovalItem,
+  type StaffQueueResponse,
+} from "@/lib/types";
 
 export default function StaffQueuePage() {
   const { session } = useAuth();
@@ -28,7 +33,6 @@ export default function StaffQueuePage() {
   const [queue, setQueue] = useState<StaffQueueResponse>({
     approvals: [],
     handoffs: [],
-    fraud_cases: [],
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -57,11 +61,24 @@ export default function StaffQueuePage() {
       return;
     }
     void loadQueue();
-    const timer = setInterval(loadQueue, 3000);
+    const timer = setInterval(() => void loadQueue(), 3000);
     return () => clearInterval(timer);
   }, [session, router, loadQueue]);
 
   if (!session || session.kind !== "staff") return null;
+
+  const pendingApprovals = queue.approvals.filter(
+    (a) => a.status === "pending"
+  );
+  const resolvedApprovals = queue.approvals.filter(
+    (a) => a.status !== "pending"
+  );
+  const fraudCases = queue.handoffs.filter(
+    (h) => h.tag === "fraud_case" || h.tag === "possible_takeover"
+  );
+  const customerHandoffs = queue.handoffs.filter(
+    (h) => h.tag !== "fraud_case" && h.tag !== "possible_takeover"
+  );
 
   return (
     <main className="flex-1 max-w-5xl mx-auto w-full p-6 space-y-6">
@@ -76,6 +93,13 @@ export default function StaffQueuePage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push("/staff/auditor")}
+          >
+            Auditor Check
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -101,18 +125,18 @@ export default function StaffQueuePage() {
               <h2 className="text-base font-semibold">
                 Pending Staff Approvals
               </h2>
-              <Badge variant="secondary">{queue.approvals.length}</Badge>
+              <Badge variant="secondary">{pendingApprovals.length}</Badge>
             </div>
-            {queue.approvals.length === 0 ? (
+            {pendingApprovals.length === 0 ? (
               <Card>
                 <CardContent className="p-6 text-sm text-muted-foreground">
                   No pending staff approval requests right now.
                 </CardContent>
               </Card>
             ) : (
-              queue.approvals.map((item) => (
+              pendingApprovals.map((item) => (
                 <StaffApprovalCard
-                  key={item.request_id}
+                  key={item.approval_id}
                   item={item}
                   onUpdated={loadQueue}
                 />
@@ -127,29 +151,38 @@ export default function StaffQueuePage() {
                   <CardTitle className="text-sm font-semibold">
                     Customer Handoffs
                   </CardTitle>
-                  <Badge variant="outline">{queue.handoffs.length}</Badge>
+                  <Badge variant="outline">{customerHandoffs.length}</Badge>
                 </div>
                 <CardDescription className="text-xs">
-                  Escalated conversations &amp; retention transfers
+                  Escalated conversations &amp; specialist assistance
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
-                {queue.handoffs.length === 0 ? (
+                {customerHandoffs.length === 0 ? (
                   <p className="text-muted-foreground italic">
                     No active handoffs.
                   </p>
                 ) : (
-                  queue.handoffs.map((h, i) => (
+                  customerHandoffs.map((h) => (
                     <div
-                      key={i}
+                      key={h.handoff_id}
                       className="rounded border p-2.5 bg-muted/40 space-y-1"
                     >
-                      <p className="font-medium">
-                        Customer: {String(h.customer_id ?? "unknown")}
-                      </p>
-                      <p className="text-muted-foreground">
-                        Reason: {String(h.reason ?? "")}
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">
+                          Customer {h.customer_id} &middot;{" "}
+                          <Badge variant="outline" className="text-[10px]">
+                            {h.tag}
+                          </Badge>
+                        </span>
+                        <Link
+                          href={`/staff/audit/${encodeURIComponent(h.request_id)}`}
+                          className="font-mono text-primary hover:underline"
+                        >
+                          {h.request_id}
+                        </Link>
+                      </div>
+                      <p className="text-muted-foreground">{h.summary}</p>
                     </div>
                   ))
                 )}
@@ -160,37 +193,89 @@ export default function StaffQueuePage() {
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardTitle className="text-sm font-semibold">
-                    Fraud &amp; Risk Cases
+                    Fraud &amp; Security Cases
                   </CardTitle>
-                  <Badge variant="outline">{queue.fraud_cases.length}</Badge>
+                  <Badge
+                    variant={fraudCases.length > 0 ? "destructive" : "outline"}
+                  >
+                    {fraudCases.length}
+                  </Badge>
                 </div>
                 <CardDescription className="text-xs">
-                  Flagged anomalies for risk review
+                  Policy stops, fraud triggers, and OTP takeover lockouts
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
-                {queue.fraud_cases.length === 0 ? (
+                {fraudCases.length === 0 ? (
                   <p className="text-muted-foreground italic">
-                    No open fraud cases.
+                    No open fraud or security cases.
                   </p>
                 ) : (
-                  queue.fraud_cases.map((f, i) => (
+                  fraudCases.map((f) => (
                     <div
-                      key={i}
-                      className="rounded border p-2.5 bg-muted/40 space-y-1"
+                      key={f.handoff_id}
+                      className="rounded border border-destructive/30 p-2.5 bg-destructive/5 space-y-1"
                     >
-                      <p className="font-medium">
-                        Customer: {String(f.customer_id ?? "unknown")}
-                      </p>
-                      <p className="text-muted-foreground">
-                        Summary: {String(f.summary ?? "")}
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium">
+                          Customer {f.customer_id} &middot;{" "}
+                          <Badge variant="destructive" className="text-[10px]">
+                            {f.tag}
+                          </Badge>
+                        </span>
+                        <Link
+                          href={`/staff/audit/${encodeURIComponent(f.request_id)}`}
+                          className="font-mono text-primary hover:underline"
+                        >
+                          {f.request_id}
+                        </Link>
+                      </div>
+                      <p className="text-muted-foreground">{f.summary}</p>
                     </div>
                   ))
                 )}
               </CardContent>
             </Card>
           </div>
+
+          {resolvedApprovals.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="text-sm font-semibold text-muted-foreground">
+                Recently Resolved Staff Approvals ({resolvedApprovals.length})
+              </h2>
+              <div className="grid gap-2">
+                {resolvedApprovals.map((item) => (
+                  <div
+                    key={item.approval_id}
+                    className="rounded border bg-card px-4 py-2.5 text-xs flex items-center justify-between"
+                  >
+                    <div>
+                      <span className="font-medium">{item.action}</span> &middot;
+                      Customer {item.customer_id} &middot;{" "}
+                      <span className="font-mono text-muted-foreground">
+                        {item.approval_id}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <Badge
+                        variant={
+                          item.status === "approved" ? "default" : "secondary"
+                        }
+                      >
+                        {item.status}
+                      </Badge>
+                      <Link
+                        href={`/staff/audit/${encodeURIComponent(item.request_id)}`}
+                        className="font-mono text-primary hover:underline"
+                      >
+                        Audit Trail &rarr;
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </main>
@@ -204,7 +289,6 @@ function StaffApprovalCard({
   item: StaffApprovalItem;
   onUpdated: () => Promise<void>;
 }) {
-  const [phoneDialed, setPhoneDialed] = useState("555-0101");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [cardError, setCardError] = useState("");
@@ -220,10 +304,9 @@ function StaffApprovalCard({
     setCardError("");
     try {
       await logStaffCallback(
-        item.request_id,
-        phoneDialed.trim() || "555-0101",
+        item.approval_id,
         outcome,
-        notes.trim() || `Call-back outcome: ${outcome}`
+        notes.trim() || `Verified customer phone on file (${outcome})`
       );
       await onUpdated();
     } catch (err) {
@@ -235,12 +318,12 @@ function StaffApprovalCard({
     }
   }
 
-  async function handleDecision(decision: "approved" | "rejected") {
+  async function handleDecision(decision: "approve" | "reject") {
     setBusy(true);
     setCardError("");
     try {
       await submitStaffDecision(
-        item.request_id,
+        item.approval_id,
         decision,
         notes.trim() || `Staff ${decision}`
       );
@@ -260,10 +343,18 @@ function StaffApprovalCard({
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="text-base">
-              {item.skill_id} &middot; Customer {item.customer_id}
+              {item.action} &middot; Customer {item.customer_id}
             </CardTitle>
             <CardDescription className="text-xs">
-              Request ID: {item.request_id} &middot; Specialist: {item.agent_id}
+              Approval{" "}
+              <span className="font-mono">{item.approval_id}</span> &middot;
+              Specialist: {item.specialist} &middot;{" "}
+              <Link
+                href={`/staff/audit/${encodeURIComponent(item.request_id)}`}
+                className="font-mono text-primary hover:underline"
+              >
+                {item.request_id}
+              </Link>
             </CardDescription>
           </div>
           <Badge variant={hasReachedCallback ? "default" : "destructive"}>
@@ -293,18 +384,19 @@ function StaffApprovalCard({
               ))}
             </ul>
             <div className="flex flex-wrap gap-1.5 pt-2">
-              {item.required_steps.map((s) => (
-                <Badge
-                  key={s}
-                  variant={
-                    item.completed_steps.includes(s) ? "default" : "outline"
-                  }
-                  className="text-[10px]"
-                >
-                  {item.completed_steps.includes(s) ? "✓ " : "○ "}
-                  {s}
-                </Badge>
-              ))}
+              {item.required_steps.map((s) => {
+                const done = isStepCompleted(item.completed_steps, s);
+                return (
+                  <Badge
+                    key={s}
+                    variant={done ? "default" : "outline"}
+                    className="text-[10px]"
+                  >
+                    {done ? "✓ " : "○ "}
+                    {s}
+                  </Badge>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -319,13 +411,12 @@ function StaffApprovalCard({
                 className="flex items-center justify-between rounded border px-3 py-1.5 bg-background"
               >
                 <span>
-                  Dialed <code className="font-mono">{cb.phone_dialed}</code>{" "}
-                  by {cb.staff_id}:{" "}
+                  Logged by <code className="font-mono">{cb.staff_id}</code>:{" "}
                   <strong className="uppercase">{cb.outcome}</strong>
                   {cb.notes ? ` — ${cb.notes}` : ""}
                 </span>
-                <span className="text-muted-foreground">
-                  {new Date(cb.logged_at * 1000).toLocaleTimeString()}
+                <span className="text-muted-foreground font-mono">
+                  {cb.logged_at}
                 </span>
               </div>
             ))}
@@ -334,32 +425,18 @@ function StaffApprovalCard({
 
         {/* Call-back logger & Decision Gate */}
         <div className="rounded-md border p-3 space-y-3 bg-card">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label htmlFor={`phone-${item.request_id}`} className="text-xs">
-                Customer Phone on File
-              </Label>
-              <Input
-                id={`phone-${item.request_id}`}
-                value={phoneDialed}
-                onChange={(e) => setPhoneDialed(e.target.value)}
-                className="h-8 text-xs font-mono"
-                disabled={busy}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`notes-${item.request_id}`} className="text-xs">
-                Call-Back / Decision Notes
-              </Label>
-              <Input
-                id={`notes-${item.request_id}`}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Verified customer identity and transfer target"
-                className="h-8 text-xs"
-                disabled={busy}
-              />
-            </div>
+          <div className="space-y-1">
+            <Label htmlFor={`notes-${item.approval_id}`} className="text-xs">
+              Call-Back / Decision Notes (Outbound to Customer Phone on File)
+            </Label>
+            <Input
+              id={`notes-${item.approval_id}`}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Confirmed customer identity and payout account on file"
+              className="h-8 text-xs"
+              disabled={busy}
+            />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -399,7 +476,7 @@ function StaffApprovalCard({
                     ? "Log the call-back first."
                     : "Approve request"
                 }
-                onClick={() => void handleDecision("approved")}
+                onClick={() => void handleDecision("approve")}
               >
                 Approve
               </Button>
@@ -408,7 +485,7 @@ function StaffApprovalCard({
                 variant="destructive"
                 size="sm"
                 disabled={busy}
-                onClick={() => void handleDecision("rejected")}
+                onClick={() => void handleDecision("reject")}
               >
                 Reject
               </Button>

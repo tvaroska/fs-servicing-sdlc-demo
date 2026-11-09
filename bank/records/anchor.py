@@ -16,7 +16,7 @@ def get_anchor_log_path(anchor_path: Path | None = None) -> Path:
     """Resolve the write-once anchor log path (`FS_ANCHOR_LOG` or `data/anchors/anchors.log`)."""
     if anchor_path is not None:
         return anchor_path
-    override = os.getenv("FS_ANCHOR_LOG")
+    override = os.getenv("FS_ANCHOR_LOG") or os.getenv("FS_ANCHOR_PATH")
     if override:
         return Path(override)
     return REPO_ROOT / "data" / "anchors" / "anchors.log"

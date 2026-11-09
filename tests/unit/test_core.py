@@ -17,7 +17,7 @@ from bank.common.ids import (
     HEADER_REQUEST_ID,
 )
 from bank.common.keys import load_agent_keys
-from bank.common.store import InMemoryBackend, SqlBackend
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
@@ -27,6 +27,9 @@ from bank.records.store import RECORDS_METADATA, RecordsStore
 
 @pytest.fixture(params=["memory", "sqlite"])
 async def core_env(request: pytest.FixtureRequest, tmp_path: Path):
+    rec_backend: StorageBackend
+    cp_backend: StorageBackend
+    core_backend: StorageBackend
     if request.param == "memory":
         rec_backend = InMemoryBackend(RECORDS_METADATA)
         cp_backend = InMemoryBackend(CONTROL_PLANE_METADATA)

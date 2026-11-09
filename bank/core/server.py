@@ -396,6 +396,20 @@ def create_core_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    @app.get("/reconciliation/receipts")
+    async def get_reconciliation_receipts(
+        agent_key: str | None = Header(default=None, alias=HEADER_AGENT_KEY),
+        request_id: str = Header(default="req_core", alias=HEADER_REQUEST_ID),
+    ) -> Any:
+        try:
+            await verify_agent_caller(
+                core_store, agent_key, "reconciliation:read", request_id=request_id
+            )
+            receipts = await core_store.backend.select_rows("receipts", order_by="at")
+            return {"receipts": receipts}
+        except (CoreAuthError, CoreRuleError) as exc:
+            return _error_response(exc)
+
     return app
 
 

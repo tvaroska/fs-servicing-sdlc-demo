@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 import jwt
@@ -57,7 +57,7 @@ def issue_approval_token(
     sub: str,
     act: str,
     values: Mapping[str, Any],
-    steps: list[ApprovalStepRecord | dict[str, Any]],
+    steps: Sequence[ApprovalStepRecord | Mapping[str, Any]],
     policy_hash: str,
     request_id: str,
     jti: str | None = None,

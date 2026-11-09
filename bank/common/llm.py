@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from google.adk.models.lite_llm import LiteLlm
 
@@ -54,3 +55,25 @@ def build_litellm_model(
         kwargs["extra_headers"] = extra_headers
 
     return LiteLlm(model=f"openai/{alias}", **kwargs)
+
+
+def set_litellm_context(
+    llm: Any,
+    *,
+    agent_name: str,
+    request_id: str,
+    conversation_id: str,
+) -> None:
+    """Attach per-turn `x-litellm-spend-logs-metadata` headers to an ADK `LiteLlm` instance."""
+    if isinstance(llm, LiteLlm):
+        extra = dict(getattr(llm, "_additional_args", {}) or {})
+        hdrs = dict(extra.get("extra_headers") or {})
+        hdrs.update(
+            build_litellm_metadata_header(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                agent=agent_name,
+            )
+        )
+        extra["extra_headers"] = hdrs
+        llm._additional_args = extra

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from bank.common.keys import load_model_keys
-from bank.control_plane.store import ControlPlaneStore
+
+if TYPE_CHECKING:
+    from bank.control_plane.store import ControlPlaneStore
 
 DEFAULT_CONTROL_PLANE_URL = "http://localhost:8000"
 REVOKED_CACHE_TTL_SECONDS = 2.0
@@ -107,8 +109,31 @@ async def verify_model_caller_key(
     return matched_agent
 
 
-async def user_api_key_auth(request: Any, api_key: str) -> dict[str, Any]:
-    """LiteLLM proxy `custom_auth` hook."""
+async def user_api_key_auth(request: Any, api_key: str) -> Any:
+    """LiteLLM proxy `general_settings.custom_auth` hook."""
     del request
-    agent_name = await verify_model_caller_key(api_key)
-    return {"api_key": api_key, "user_id": agent_name, "agent": agent_name}
+    try:
+        agent_name = await verify_model_caller_key(api_key)
+    except ModelAuthError as exc:
+        try:
+            from litellm.proxy._types import ProxyException
+        except ImportError:
+            raise exc from None
+        status_code = 403 if exc.code == "revoked_model_key" else 401
+        raise ProxyException(
+            message=exc.message,
+            type="authentication_error",
+            param="api_key",
+            code=status_code,
+        ) from exc
+
+    try:
+        from litellm.proxy._types import UserAPIKeyAuth
+
+        return UserAPIKeyAuth(
+            api_key=api_key,
+            user_id=agent_name,
+            user_email=agent_name,
+        )
+    except ImportError:
+        return {"api_key": api_key, "user_id": agent_name, "agent": agent_name}

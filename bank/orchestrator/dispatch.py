@@ -75,6 +75,32 @@ class SpecialistDispatcher:
         self.egress_url = egress_url
         self.specialist_clients: dict[str, httpx.AsyncClient] = dict(specialist_clients or {})
 
+    async def _fetch_catalog_versions(self) -> dict[str, Any]:
+        if self.control_plane_store is not None:
+            return await self.control_plane_store.get_catalog_version_stamps()
+        rows: list[dict[str, Any]] = []
+        try:
+            if self.control_plane_client is not None:
+                resp = await self.control_plane_client.get("/catalog/approved")
+                if resp.status_code == 200:
+                    rows = list(resp.json().get("agents") or [])
+            else:
+                base: str = (
+                    self.control_plane_url
+                    or os.getenv("FS_CONTROL_PLANE_URL")
+                    or DEFAULT_CONTROL_PLANE_URL
+                )
+                async with httpx.AsyncClient(base_url=base, timeout=3.0) as client:
+                    resp = await client.get("/catalog/approved")
+                    if resp.status_code == 200:
+                        rows = list(resp.json().get("agents") or [])
+        except httpx.HTTPError:
+            rows = []
+        return {
+            "agent_cards": {str(r["name"]): str(r["card_sha"]) for r in rows if "name" in r},
+            "image_digests": {str(r["name"]): str(r["image_digest"]) for r in rows if "name" in r},
+        }
+
     async def record_event(
         self,
         *,
@@ -85,12 +111,14 @@ class SpecialistDispatcher:
         actor_id: str = "orchestrator",
         data: Mapping[str, Any],
     ) -> None:
+        versions = await self._fetch_catalog_versions()
         payload = AuditEventCreate(
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
             actor=EventActor(kind=actor_kind, id=actor_id),  # type: ignore[arg-type]
             data=dict(data),
+            versions=versions,
         )
         if self.records_store is not None:
             await self.records_store.append_event(payload)
@@ -142,8 +170,9 @@ class SpecialistDispatcher:
         headers = {HEADER_SERVICE_KEY: svc_key}
         if self.records_client is not None:
             await self.records_client.post("/agent-outbound", json=entry, headers=headers)
-        elif self.records_url:
-            async with httpx.AsyncClient(base_url=self.records_url, timeout=5.0) as client:
+        else:
+            base: str = self.records_url or os.getenv("FS_RECORDS_URL") or DEFAULT_RECORDS_URL
+            async with httpx.AsyncClient(base_url=base, timeout=5.0) as client:
                 await client.post("/agent-outbound", json=entry, headers=headers)
 
     async def call_specialist(
@@ -677,6 +706,24 @@ class SpecialistDispatcher:
                     "result": prep_res,
                 }
 
+            if prep_res.code in {
+                "account_not_found_or_closed",
+                "payout_account_not_on_file",
+                "card_not_found",
+            }:
+                await self.record_event(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    event_type="blocked_attempt",
+                    actor_kind="service",
+                    actor_id=agent_name,
+                    data={
+                        "reason": prep_res.code,
+                        "skill": skill,
+                        "customer_id": customer_id,
+                    },
+                )
+
             err_msg = "; ".join(prep_res.errors) if prep_res.errors else "Request was refused."
             return {
                 "phase": "refused",
@@ -744,6 +791,7 @@ class SpecialistDispatcher:
         )
         approval_card = {
             "approval_id": approval["approval_id"],
+            "request_id": request_id,
             "specialist": agent_name,
             "action": skill,
             "values": prepared_values,
@@ -793,6 +841,15 @@ class SpecialistDispatcher:
             task_id=specialist_task_id,
         )
         if exec_res.status == "completed" and exec_res.receipt is not None:
+            if await self._is_vendor_agent(agent_name):
+                await self.record_event(
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                    event_type="receipt",
+                    actor_kind="service",
+                    actor_id="egress",
+                    data=dict(exec_res.receipt),
+                )
             msg = format_receipt_confirmation(exec_res.receipt)
             return {
                 "phase": "completed",

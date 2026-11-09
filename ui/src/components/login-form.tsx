@@ -47,7 +47,7 @@ export function LoginForm() {
       <CardHeader>
         <CardTitle>Sign in</CardTitle>
         <CardDescription>
-          Enter your Springfield Bank customer or staff credentials
+          Enter your Springfield Savings customer or staff credentials
         </CardDescription>
       </CardHeader>
       <CardContent>
