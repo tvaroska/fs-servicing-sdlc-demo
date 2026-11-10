@@ -29,6 +29,33 @@ import {
 const SERVICING_EXTENSION_URI =
   "https://github.com/tvaroska/fs-servicing/ext/servicing/v1";
 
+const SERVICE_VERIFICATION_BADGES: Record<
+  string,
+  { label: string; variant: "secondary" | "outline" | "default" }
+> = {
+  freeze_card: { label: "Instant · No code needed", variant: "secondary" },
+  mail_hold: { label: "Instant · No code needed", variant: "secondary" },
+  open_account: { label: "Review & consent", variant: "secondary" },
+  address_change: { label: "Verification code", variant: "outline" },
+  replace_card: { label: "Verification code", variant: "outline" },
+  close_account: {
+    label: "Verification & banker review",
+    variant: "outline",
+  },
+};
+
+function getServiceVerificationBadge(svc: ServiceOption): {
+  label: string;
+  variant: "secondary" | "outline" | "default";
+} {
+  return (
+    SERVICE_VERIFICATION_BADGES[svc.skillId] || {
+      label: "Verification required",
+      variant: "outline",
+    }
+  );
+}
+
 export interface ServiceOption {
   skillId: string;
   agentName: string;
@@ -115,7 +142,13 @@ export function ServicePicker() {
 
   useEffect(() => {
     fetchAgents()
-      .then((cards) => setServices(extractServiceOptions(cards)))
+      .then((cards) => {
+        const opts = extractServiceOptions(cards);
+        setServices(opts);
+        if (opts.length > 0) {
+          setSelected(opts[0]);
+        }
+      })
       .catch(() =>
         setError("Could not load approved services. Is the channel running?")
       )
@@ -173,112 +206,119 @@ export function ServicePicker() {
     return <p className="text-destructive p-4">{error}</p>;
   }
 
-  if (selected) {
-    return (
-      <div className="max-w-lg mx-auto">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setSelected(null);
-            setTurnResult(null);
-          }}
-          className="mb-4"
-        >
-          &larr; Back to services
-        </Button>
-        <Card>
-          <CardHeader>
-            <CardTitle>{selected.displayName}</CardTitle>
-            <CardDescription>{selected.description}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {turnResult ? (
-              <div className="space-y-4">
-                <div className="bg-muted rounded-lg p-4 text-sm whitespace-pre-wrap">
-                  {turnResult.response}
-                </div>
-                {turnResult.approval_card &&
-                  convId &&
-                  turnResult.status !== "completed" &&
-                  turnResult.status !== "failed" && (
-                    <ApprovalCardView
-                      convId={convId}
-                      card={turnResult.approval_card}
-                      onTurnUpdate={(updated) => setTurnResult(updated)}
-                      onCardUpdate={(updatedCard) =>
-                        setTurnResult((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                approval_card: updatedCard,
-                              }
-                            : prev
-                        )
-                      }
-                      onSyncSeenUpdates={syncSeenUpdates}
-                    />
-                  )}
-                <Button
-                  variant="outline"
-                  onClick={() => setTurnResult(null)}
-                  className="w-full"
-                >
-                  Submit another request
-                </Button>
-              </div>
-            ) : (
-              <SchemaForm
-                service={selected}
-                ensureConvId={ensureConvId}
-                onResult={async (res) => {
-                  if (convId) await syncSeenUpdates(convId);
-                  setTurnResult(res);
-                }}
-              />
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold">Approved Servicing Catalog</h2>
+        <h2 className="text-lg font-semibold">Banking Services</h2>
         <p className="text-sm text-muted-foreground">
-          Select an approved specialist service to submit a structured form
-          (zero model calls)
+          Choose a service below to complete your request directly
         </p>
       </div>
       <Separator />
-      <div className="grid gap-4 sm:grid-cols-2">
-        {services.map((svc) => (
-          <Card
-            key={`${svc.agentName}-${svc.skillId}`}
-            className="cursor-pointer transition-colors hover:bg-accent"
-            onClick={() => setSelected(svc)}
-          >
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <CardTitle className="text-base">{svc.displayName}</CardTitle>
-                <Badge
-                  variant={
-                    svc.riskTier === "high" || svc.riskTier === "critical"
-                      ? "destructive"
-                      : "secondary"
-                  }
-                >
-                  {svc.riskTier}
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-muted-foreground">{svc.description}</p>
-            </CardContent>
-          </Card>
-        ))}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 grid gap-4 sm:grid-cols-2">
+          {services.map((svc) => {
+            const badge = getServiceVerificationBadge(svc);
+            const isSelected =
+              selected?.agentName === svc.agentName &&
+              selected?.skillId === svc.skillId;
+            return (
+              <Card
+                key={`${svc.agentName}-${svc.skillId}`}
+                className={`cursor-pointer transition-colors hover:bg-accent ${
+                  isSelected ? "border-primary ring-1 ring-primary/30 bg-accent/30" : ""
+                }`}
+                onClick={() => {
+                  setSelected(svc);
+                  setTurnResult(null);
+                }}
+              >
+                <CardHeader className="pb-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <CardTitle className="text-base">{svc.displayName}</CardTitle>
+                    <Badge variant={badge.variant} className="shrink-0 whitespace-nowrap">
+                      {badge.label}
+                    </Badge>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <p className="text-sm text-muted-foreground">
+                    {svc.description}
+                  </p>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+
+        <div className="lg:col-span-5">
+          {selected ? (
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle>{selected.displayName}</CardTitle>
+                  <Badge variant={getServiceVerificationBadge(selected).variant}>
+                    {getServiceVerificationBadge(selected).label}
+                  </Badge>
+                </div>
+                <CardDescription>{selected.description}</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {turnResult ? (
+                  <div className="space-y-4">
+                    <div className="bg-muted rounded-lg p-4 text-sm whitespace-pre-wrap">
+                      {turnResult.response}
+                    </div>
+                    {turnResult.approval_card &&
+                      convId &&
+                      turnResult.status !== "completed" &&
+                      turnResult.status !== "failed" && (
+                        <ApprovalCardView
+                          convId={convId}
+                          card={turnResult.approval_card}
+                          onTurnUpdate={(updated) => setTurnResult(updated)}
+                          onCardUpdate={(updatedCard) =>
+                            setTurnResult((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    approval_card: updatedCard,
+                                  }
+                                : prev
+                            )
+                          }
+                          onSyncSeenUpdates={syncSeenUpdates}
+                        />
+                      )}
+                    <Button
+                      variant="outline"
+                      onClick={() => setTurnResult(null)}
+                      className="w-full"
+                    >
+                      Submit another request
+                    </Button>
+                  </div>
+                ) : (
+                  <SchemaForm
+                    key={`${selected.agentName}-${selected.skillId}`}
+                    service={selected}
+                    ensureConvId={ensureConvId}
+                    onResult={async (res) => {
+                      if (convId) await syncSeenUpdates(convId);
+                      setTurnResult(res);
+                    }}
+                  />
+                )}
+              </CardContent>
+            </Card>
+          ) : (
+            <Card>
+              <CardContent className="p-6 text-sm text-muted-foreground">
+                Select a service on the left to begin.
+              </CardContent>
+            </Card>
+          )}
+        </div>
       </div>
     </div>
   );

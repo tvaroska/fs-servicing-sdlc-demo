@@ -170,7 +170,10 @@ export default function StaffQueuePage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium">
-                          Customer {h.customer_id} &middot;{" "}
+                          {h.customer_name
+                            ? `${h.customer_name} (${h.customer_id})`
+                            : `Customer ${h.customer_id}`}
+                          {h.customer_phone ? ` · ${h.customer_phone}` : ""} &middot;{" "}
                           <Badge variant="outline" className="text-[10px]">
                             {h.tag}
                           </Badge>
@@ -218,7 +221,10 @@ export default function StaffQueuePage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium">
-                          Customer {f.customer_id} &middot;{" "}
+                          {f.customer_name
+                            ? `${f.customer_name} (${f.customer_id})`
+                            : `Customer ${f.customer_id}`}
+                          {f.customer_phone ? ` · ${f.customer_phone}` : ""} &middot;{" "}
                           <Badge variant="destructive" className="text-[10px]">
                             {f.tag}
                           </Badge>
@@ -300,14 +306,16 @@ function StaffApprovalCard({
   async function handleLogCallback(
     outcome: "reached" | "voicemail" | "no_answer"
   ) {
+    if (!notes.trim()) {
+      setCardError(
+        "Please enter call-back verification notes before logging the outbound call."
+      );
+      return;
+    }
     setBusy(true);
     setCardError("");
     try {
-      await logStaffCallback(
-        item.approval_id,
-        outcome,
-        notes.trim() || `Verified customer phone on file (${outcome})`
-      );
+      await logStaffCallback(item.approval_id, outcome, notes.trim());
       await onUpdated();
     } catch (err) {
       setCardError(
@@ -329,8 +337,12 @@ function StaffApprovalCard({
       );
       await onUpdated();
     } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to submit decision";
       setCardError(
-        err instanceof Error ? err.message : "Failed to submit decision"
+        !hasReachedCallback && decision === "approve"
+          ? "Log a reached customer call-back before approving (Log the call-back first.)"
+          : msg
       );
     } finally {
       setBusy(false);
@@ -343,7 +355,13 @@ function StaffApprovalCard({
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="text-base">
-              {item.action} &middot; Customer {item.customer_id}
+              {item.action} &middot;{" "}
+              {item.customer_name
+                ? `${item.customer_name} (${item.customer_id})`
+                : `Customer ${item.customer_id}`}
+              {item.customer_phone
+                ? ` · Phone on file: ${item.customer_phone}`
+                : ""}
             </CardTitle>
             <CardDescription className="text-xs">
               Approval{" "}
@@ -470,7 +488,7 @@ function StaffApprovalCard({
               <Button
                 type="button"
                 size="sm"
-                disabled={busy || !hasReachedCallback}
+                disabled={busy}
                 title={
                   !hasReachedCallback
                     ? "Log the call-back first."
@@ -492,7 +510,14 @@ function StaffApprovalCard({
             </div>
           </div>
 
-          {cardError && <p className="text-xs text-destructive">{cardError}</p>}
+          {cardError && (
+            <div
+              role="alert"
+              className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive"
+            >
+              {cardError}
+            </div>
+          )}
         </div>
       </CardContent>
     </Card>

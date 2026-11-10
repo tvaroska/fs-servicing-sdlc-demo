@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from bank.common.events import (
     AuditEventType,
@@ -14,10 +17,29 @@ from bank.common.events import (
     StaffDecisionEventData,
 )
 from bank.common.ids import new_handoff_id
+from bank.common.keys import REPO_ROOT
 from bank.control_plane.approvals import _finalize_approval_if_ready, sanitize_approval_row
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
 
 CALLBACK_WINDOW_SECONDS = 30 * 60
+DEFAULT_CUSTOMERS_PATH = REPO_ROOT / "config" / "customers.yaml"
+
+
+def _load_customer_directory(customers_path: Path | None = None) -> dict[str, dict[str, str]]:
+    path = customers_path or DEFAULT_CUSTOMERS_PATH
+    directory: dict[str, dict[str, str]] = {}
+    if path.is_file():
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for cust in raw.get("customers") or []:
+            cid = str(cust.get("customer_id") or "")
+            if cid:
+                directory[cid] = {
+                    "full_name": str(cust.get("full_name") or cid),
+                    "phone": str(cust.get("phone") or "555-0100"),
+                    "email": str(cust.get("email") or ""),
+                }
+    return directory
+
 
 VALID_HANDOFF_TAGS: frozenset[str] = frozenset(
     {
@@ -34,6 +56,7 @@ VALID_HANDOFF_TAGS: frozenset[str] = frozenset(
 
 async def list_staff_queue(store: ControlPlaneStore) -> dict[str, Any]:
     """Return pending staff approvals (redacting tokens/OTP) and open handoffs (`GET /queue`)."""
+    cust_dir = _load_customer_directory(store.customers_path)
     all_approvals = await store.backend.select_rows("approvals", order_by="created_at")
     staff_approvals: list[dict[str, Any]] = []
     for appr in all_approvals:
@@ -46,9 +69,29 @@ async def list_staff_queue(store: ControlPlaneStore) -> dict[str, Any]:
             order_by="id",
         )
         safe_appr = sanitize_approval_row(appr, include_token=False)
-        staff_approvals.append({**safe_appr, "callbacks": callbacks})
+        cid = str(safe_appr.get("customer_id") or "")
+        cinfo = cust_dir.get(cid, {})
+        staff_approvals.append(
+            {
+                **safe_appr,
+                "customer_name": cinfo.get("full_name") or cid,
+                "customer_phone": cinfo.get("phone") or "555-0100",
+                "callbacks": callbacks,
+            }
+        )
 
-    handoffs = await store.backend.select_rows("handoffs", order_by="created_at")
+    raw_handoffs = await store.backend.select_rows("handoffs", order_by="created_at")
+    handoffs: list[dict[str, Any]] = []
+    for h in raw_handoffs:
+        cid = str(h.get("customer_id") or "")
+        cinfo = cust_dir.get(cid, {})
+        handoffs.append(
+            {
+                **h,
+                "customer_name": cinfo.get("full_name") or cid,
+                "customer_phone": cinfo.get("phone") or "555-0100",
+            }
+        )
     return {
         "approvals": staff_approvals,
         "handoffs": handoffs,

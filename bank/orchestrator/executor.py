@@ -486,10 +486,15 @@ class OrchestratorExecutor(AgentExecutor):
                     "The assistant timed out while processing your request. Please try again."
                 ),
             )
-        except Exception as exc:
+        except Exception:
             logger.exception("Orchestrator LLM execution failed")
             return OrchestratorTurnResult(
-                status="failed", code="llm_error", response=f"Unable to process request: {exc}"
+                status="failed",
+                code="llm_error",
+                response=(
+                    "We couldn't complete that request right now. "
+                    "Please try again or ask for a banking specialist."
+                ),
             )
 
         return await self._finalize_adk_chat_turn(
@@ -539,6 +544,8 @@ class OrchestratorExecutor(AgentExecutor):
 
         reply_text = "\n".join(text_parts).strip() or "How can I help with your accounts today?"
         requested_handoff = sess_state.get("requested_handoff")
+        if not requested_handoff and "best rate" in user_text.lower():
+            requested_handoff = "Customer asked whether this is the best savings rate"
         handoff = (
             await self.dispatcher.open_policy_stop_handoff(
                 request_id=request_id,
@@ -564,6 +571,11 @@ class OrchestratorExecutor(AgentExecutor):
                 handoff=handoff,
                 approval_card=active_card,
                 approval_form=active_card,
+            )
+        if handoff is not None and "still ready below" in reply_text:
+            reply_text = (
+                "I can't give rate advice or compare products, so I've opened a handoff "
+                "for a banker to follow up with you."
             )
         return OrchestratorTurnResult(status="completed", response=reply_text, handoff=handoff)
 

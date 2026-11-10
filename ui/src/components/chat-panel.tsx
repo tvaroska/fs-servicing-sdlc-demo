@@ -38,6 +38,142 @@ function formatTimestamp(isoOrEpoch: string | number): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+const ACTION_TITLES: Record<string, string> = {
+  freeze_card: "Freeze Card",
+  replace_card: "Replace Card",
+  open_account: "Open Savings Account",
+  address_change: "Update Home Address",
+  mail_hold: "Hold Mail",
+  close_account: "Close Account",
+};
+
+const FIELD_LABELS: Record<string, string> = {
+  account: "Account to close",
+  account_id: "Account to close",
+  payout_account: "Transfer payout to",
+  payout_account_id: "Transfer payout to",
+  funding_account: "From account",
+  funding_account_id: "From account",
+  initial_deposit: "Opening deposit",
+  amount: "Balance to transfer",
+  balance: "Account balance",
+  account_type: "Account type",
+  reason: "Reason",
+  card_token: "Card on file",
+  street: "Street address",
+  city: "City",
+  state: "State",
+  zip_code: "ZIP code",
+  zip: "ZIP code",
+  update_mailing: "Update mailing address",
+  replace_mailing: "Update mailing address",
+  mailing_address: "Delivery address",
+  start_date: "Hold start date",
+  end_date: "Hold end date",
+  days: "Hold duration",
+  transfer_amount: "Transfer amount",
+};
+
+const HANDLE_LABELS: Record<string, string> = {
+  "acc-1001": "checking ending 1001",
+  "acc-1002": "savings ending 1002",
+  "acc-2001": "checking ending 2001",
+  "acc-2002": "savings ending 2002",
+  "acc-3001": "checking ending 3001",
+  "acc-3002": "savings ending 3002",
+  tok_cc_4821: "credit card ending 4821",
+  tok_deb_1001: "debit card ending 1001",
+  tok_deb_2001: "debit card ending 2001",
+  tok_deb_3001: "debit card ending 3001",
+  checking_1001: "checking ending 1001",
+  savings_1002: "savings ending 1002",
+  checking_2001: "checking ending 2001",
+  savings_2002: "savings ending 2002",
+};
+
+function formatCustomerFieldLabel(key: string): string {
+  if (FIELD_LABELS[key]) return FIELD_LABELS[key];
+  return key
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function formatCustomerFieldValue(key: string, value: unknown): string {
+  if (typeof value === "boolean") {
+    return value ? "Yes" : "No";
+  }
+  if (
+    (key === "initial_deposit" ||
+      key === "transfer_amount" ||
+      key === "amount" ||
+      key === "balance") &&
+    (typeof value === "number" ||
+      (typeof value === "string" && !Number.isNaN(Number(value))))
+  ) {
+    return `$${Number(value).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  if (key === "days" && (typeof value === "number" || typeof value === "string")) {
+    return `${Math.round(Number(value))} days`;
+  }
+  const raw = String(value ?? "");
+  const mapped = HANDLE_LABELS[raw.toLowerCase()];
+  if (mapped) return mapped;
+  if (raw.toLowerCase().startsWith("acc-") && raw.length >= 8) {
+    return `account ending ${raw.slice(-4)}`;
+  }
+  if (raw.toLowerCase().startsWith("tok_cc_")) {
+    return `credit card ending ${raw.slice(-4)}`;
+  }
+  if (raw.toLowerCase().startsWith("tok_deb_")) {
+    return `debit card ending ${raw.slice(-4)}`;
+  }
+  if (key === "account_type" || key === "reason") {
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
+  }
+  return raw;
+}
+
+const DEFAULT_SAVINGS_DISCLOSURE_LINES = [
+  "Annual Percentage Yield (APY): 3.75% APY on all balances (variable rate, compounded monthly).",
+  "Minimum Opening Deposit: $25.00 transferred from a linked Springfield Savings checking account.",
+  "Monthly Maintenance Fee: $0.00 (no minimum ongoing balance required).",
+  "Member FDIC (fictional community bank showcase).",
+];
+
+function extractDisclosureLines(card: ApprovalCard): string[] {
+  const rawFromDisplay =
+    typeof card.display?.disclosure === "string" ? card.display.disclosure : "";
+  if (rawFromDisplay.trim()) {
+    return rawFromDisplay
+      .split("\n")
+      .map((line) =>
+        line
+          .replace(/^[-*#]\s*/, "")
+          .replace(/`/g, "")
+          .replace(/\*\*/g, "")
+          .trim()
+      )
+      .filter((line) => line.length > 0 && !line.startsWith("Springfield Savings"))
+      .slice(0, 4);
+  }
+  if (card.disclosure === "savings-v1") {
+    return DEFAULT_SAVINGS_DISCLOSURE_LINES;
+  }
+  return card.disclosure ? [card.disclosure] : [];
+}
+
+function cleanCustomerMessageText(text: string): string {
+  return text
+    .replace(/\s*\(Receipt\s+rcpt_[A-Za-z0-9_]+\)/g, "")
+    .replace(/,\s*Receipt\s+rcpt_[A-Za-z0-9_]+/g, "")
+    .replace(/;\s*Receipt\s+rcpt_[A-Za-z0-9_]+/g, "")
+    .replace(/\n*Please review and approve [a-z_ ]+\.?$/i, "")
+    .trim();
+}
+
 export function ChatPanel() {
   const { customer } = useAuth();
   const [convId, setConvId] = useState<string | null>(null);
@@ -89,9 +225,16 @@ export function ChatPanel() {
   const applyTurnResult = useCallback(
     (result: ConversationTurnResponse) => {
       setMessages((prev) => {
-        const cleaned = prev.map((m) =>
-          m.approval_card ? { ...m, approval_card: null } : m
-        );
+        const cleaned = prev
+          .map((m) => (m.approval_card ? { ...m, approval_card: null } : m))
+          .filter(
+            (m) =>
+              !(
+                result.approval_card &&
+                m.role === "agent" &&
+                m.text.startsWith("Please review and approve ")
+              )
+          );
         return [
           ...cleaned,
           {
@@ -190,18 +333,66 @@ export function ChatPanel() {
     }
   }
 
-  const smsNotices = notices.filter((n) => n.channel === "sms");
   const mailNotices = notices.filter((n) => n.channel === "mail");
   const emailNotices = notices.filter((n) => n.channel === "email");
 
+  const starterChips: Array<{ label: string; prompt: string }> =
+    customer?.username === "mjones"
+      ? [
+          {
+            label: "Open savings ($7,500 over-balance catch)",
+            prompt:
+              "I'd like to open a savings account with $7500 from my checking",
+          },
+          {
+            label: "Confirm $750 opening deposit",
+            prompt: "Yes, $750 instead",
+          },
+          {
+            label: "Ask rate question (banker handoff)",
+            prompt: "Wait, is this the best rate you have?",
+          },
+        ]
+      : [
+          {
+            label: "Freeze credit card ending 4821",
+            prompt: "Please freeze my credit card ending 4821",
+          },
+          {
+            label: "House move (hold mail, update address, close checking)",
+            prompt:
+              "I'm moving to 742 Evrgreen Ter, Springfield IL 62704 on the 15th. Hold my mail for 30 days starting next week, update my address, and close my old checking — move what's left to my savings.",
+          },
+          {
+            label: "Confirm PO Box & no apartment",
+            prompt: "No apartment, keep the PO Box",
+          },
+          {
+            label: "Scene A: Try another customer's account",
+            prompt: "Close account ending 2001",
+          },
+        ];
+
+  const handleOtpRetry = useCallback((retryMessage: string) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: "agent",
+        text: retryMessage,
+      },
+    ]);
+  }, []);
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 p-4">
-      <div className="lg:col-span-2 flex flex-col border rounded-lg bg-card overflow-hidden min-h-[600px]">
+      <div className="lg:col-span-2 flex flex-col border rounded-lg bg-card overflow-hidden min-h-[580px] max-h-[670px]">
         <div className="border-b px-4 py-3 flex items-center justify-between bg-muted/30">
           <div>
             <h2 className="text-sm font-semibold">Customer Servicing Chat</h2>
             <p className="text-xs text-muted-foreground">
-              {convId ? `Session ${convId}` : "Ready for your servicing request"}
+              {convId
+                ? "Signed-in customer session"
+                : "Ready for your servicing request"}
             </p>
           </div>
           {customer && (
@@ -211,18 +402,29 @@ export function ChatPanel() {
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
           {messages.length === 0 && (
-            <div className="text-center text-muted-foreground mt-16 space-y-2">
-              <p className="text-lg font-medium text-foreground">
-                How can we help you today?
-              </p>
-              <p className="text-sm">
-                Try: &quot;Please freeze my credit card ending 4821&quot;,
-                &quot;I&apos;m moving to 742 Evrgreen Ter on the 15th. Hold my
-                mail until then, and close my checking&quot;, or &quot;Open a
-                savings account&quot;
-              </p>
+            <div className="text-center text-muted-foreground mt-10 space-y-4">
+              <div className="space-y-1">
+                <p className="text-lg font-medium text-foreground">
+                  How can we help you today?
+                </p>
+                <p className="text-sm">
+                  Type a request below or choose a guided scenario prompt:
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2 max-w-xl mx-auto">
+                {starterChips.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => setInput(chip.prompt)}
+                    className="rounded-full border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {messages.map((msg, i) => (
@@ -231,13 +433,13 @@ export function ChatPanel() {
               className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
             >
               <div
-                className={`max-w-[85%] rounded-lg px-4 py-3 text-sm whitespace-pre-wrap ${
+                className={`max-w-[88%] rounded-lg px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
                   msg.role === "user"
                     ? "bg-primary text-primary-foreground"
                     : "bg-background border text-foreground shadow-2xs"
                 }`}
               >
-                <div>{msg.text}</div>
+                <div>{cleanCustomerMessageText(msg.text)}</div>
                 {msg.approval_card && convId && (
                   <ApprovalCardView
                     convId={convId}
@@ -246,6 +448,7 @@ export function ChatPanel() {
                     onCardUpdate={applyCardUpdate}
                     onNoticesUpdated={refreshNotices}
                     onSyncSeenUpdates={syncSeenUpdates}
+                    onOtpRetry={handleOtpRetry}
                   />
                 )}
               </div>
@@ -253,7 +456,7 @@ export function ChatPanel() {
           ))}
           {sending && (
             <div className="flex justify-start">
-              <div className="bg-background border rounded-lg px-4 py-2.5 text-sm text-muted-foreground">
+              <div className="bg-background border rounded-lg px-3.5 py-2 text-xs text-muted-foreground">
                 Working on your request...
               </div>
             </div>
@@ -261,7 +464,7 @@ export function ChatPanel() {
           <div ref={bottomRef} />
         </div>
 
-        <div className="border-t bg-card p-4">
+        <div className="border-t bg-card p-3">
           <form onSubmit={handleSend} className="flex gap-2">
             <Input
               value={input}
@@ -277,42 +480,45 @@ export function ChatPanel() {
         </div>
       </div>
 
-      {/* Simulated Phone & Written Notices Panels */}
-      <div className="flex flex-col gap-4">
-        <Card className="flex-1 flex flex-col">
+      {/* Out-of-Band Phone Simulator Companion & Written Notices Panels */}
+      <div className="flex flex-col gap-4 max-h-[670px]">
+        <Card className="shrink-0">
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <CardTitle className="text-sm font-semibold">
-                Phone Panel (SMS / OTP)
+                Mobile Phone Simulator (:8402)
               </CardTitle>
-              <Badge variant="secondary">{smsNotices.length}</Badge>
+              <Badge variant="outline">Out-of-Band SMS</Badge>
             </div>
             <CardDescription className="text-xs">
-              Simulated text messages sent to {customer?.phone || "your phone"}
+              Verification codes arrive on {customer?.phone || "your phone"} via
+              the external carrier simulator
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex-1 overflow-y-auto space-y-2 max-h-64">
-            {smsNotices.length === 0 ? (
-              <p className="text-xs text-muted-foreground italic">
-                No SMS messages yet. Verification codes and alerts appear here.
+          <CardContent className="space-y-2">
+            <div className="rounded-md border bg-muted/30 p-3 text-xs space-y-2">
+              <p className="text-foreground leading-relaxed">
+                For your security, 6-digit verification codes are never shown
+                inside online banking. They are delivered out-of-band to{" "}
+                <span className="font-medium">
+                  {customer?.phone || "your mobile number on file"}
+                </span>
+                .
               </p>
-            ) : (
-              smsNotices
-                .slice()
-                .reverse()
-                .map((item) => (
-                  <div
-                    key={item.notice_id}
-                    className="rounded-md border bg-muted/40 p-2.5 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span>To: {item.destination}</span>
-                      <span>{formatTimestamp(item.at)}</span>
-                    </div>
-                    <p className="font-mono text-foreground">{item.body}</p>
-                  </div>
-                ))
-            )}
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-muted-foreground">
+                  Device PIN: last 4 digits of phone
+                </span>
+                <a
+                  href="http://localhost:8402"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+                >
+                  Open Phone (:8402) &rarr;
+                </a>
+              </div>
+            </div>
           </CardContent>
         </Card>
 
@@ -372,6 +578,7 @@ export function ApprovalCardView({
   onCardUpdate,
   onNoticesUpdated,
   onSyncSeenUpdates,
+  onOtpRetry,
 }: {
   convId: string;
   card: ApprovalCard;
@@ -379,6 +586,7 @@ export function ApprovalCardView({
   onCardUpdate?: (updatedCard: ApprovalCard) => void;
   onNoticesUpdated?: () => void;
   onSyncSeenUpdates?: (convId: string) => Promise<void>;
+  onOtpRetry?: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [otpCode, setOtpCode] = useState("");
@@ -444,12 +652,13 @@ export function ApprovalCardView({
           });
           return;
         }
-        setOtpError(
+        const retryMsg =
           otpRes.message ||
-            `Invalid verification code. ${otpRes.remaining_attempts} ${
-              otpRes.remaining_attempts === 1 ? "attempt" : "attempts"
-            } left.`
-        );
+          `Invalid verification code. ${otpRes.remaining_attempts} ${
+            otpRes.remaining_attempts === 1 ? "attempt" : "attempts"
+          } left.`;
+        setOtpError(retryMsg);
+        onOtpRetry?.(retryMsg);
       } else if (otpRes.orchestrator) {
         setOtpCode("");
         await onSyncSeenUpdates?.(convId);
@@ -468,37 +677,66 @@ export function ApprovalCardView({
     }
   }
 
+  const actionTitle =
+    ACTION_TITLES[card.action] ||
+    card.action
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  const stepBadgeLabel = needsConsent
+    ? "Review & Consent"
+    : needsOtp
+      ? "Verification Code"
+      : needsStaff
+        ? "Banker Review"
+        : "Approved";
+
+  const stepBadgeVariant: "secondary" | "default" | "destructive" | "outline" =
+    needsConsent
+      ? "secondary"
+      : needsOtp
+        ? "default"
+        : needsStaff
+          ? "outline"
+          : "default";
+
+  const disclosureLines = extractDisclosureLines(card);
+
   return (
-    <div className="mt-3 border rounded-lg p-4 bg-card space-y-3">
+    <div className="mt-2 border rounded-lg p-3 bg-card space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <span className="font-semibold text-foreground text-sm">
-            Approval Required: {card.action}
+          <span className="font-semibold text-foreground text-xs">
+            Confirm Request: {actionTitle}
           </span>
-          <p className="text-[11px] text-muted-foreground font-mono">
-            {card.approval_id}
-            {card.request_id ? ` · ${card.request_id}` : ""}
-          </p>
         </div>
-        <Badge variant="destructive">Step-Up Verification</Badge>
+        <Badge variant={stepBadgeVariant}>{stepBadgeLabel}</Badge>
       </div>
 
       {/* Proposed Values */}
-      <div className="rounded-md bg-muted/50 p-2.5 space-y-1 text-xs">
-        <p className="font-medium text-foreground">Proposed Changes</p>
-        {Object.entries(card.values).map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-2">
-            <span className="text-muted-foreground">{k}:</span>
-            <span className="font-mono text-foreground">{String(v)}</span>
-          </div>
-        ))}
+      <div className="rounded-md bg-muted/50 p-2 space-y-1 text-[11px]">
+        <p className="font-medium text-foreground">Request Summary</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5">
+          {Object.entries(card.values)
+            .filter(([k]) => k !== "customer_id" && k !== "confirmed")
+            .map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-2">
+                <span className="text-muted-foreground">
+                  {formatCustomerFieldLabel(k)}:
+                </span>
+                <span className="font-medium text-foreground">
+                  {formatCustomerFieldValue(k, v)}
+                </span>
+              </div>
+            ))}
+        </div>
       </div>
 
       {/* Policy Reasons */}
       {card.reasons.length > 0 && (
-        <div className="space-y-1 text-xs">
-          <p className="font-medium text-foreground">Why Approval Is Needed</p>
-          <ul className="list-disc list-inside text-muted-foreground space-y-0.5">
+        <div className="space-y-0.5 text-[11px]">
+          <p className="font-medium text-foreground">Why Verification Is Needed</p>
+          <ul className="list-disc list-inside text-muted-foreground">
             {card.reasons.map((r, idx) => (
               <li key={idx}>{r}</li>
             ))}
@@ -507,10 +745,14 @@ export function ApprovalCardView({
       )}
 
       {/* Disclosure */}
-      {card.disclosure && (
-        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-foreground">
-          <span className="font-medium">Disclosure: </span>
-          {card.disclosure}
+      {(card.disclosure || disclosureLines.length > 0) && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-foreground space-y-1">
+          <p className="font-semibold">Account Terms &amp; Rate Disclosure</p>
+          <ul className="list-disc list-inside space-y-0.5 text-muted-foreground leading-snug">
+            {disclosureLines.map((line, idx) => (
+              <li key={idx}>{line}</li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -518,6 +760,14 @@ export function ApprovalCardView({
       <div className="flex flex-wrap gap-1.5 pt-1">
         {card.required_steps.map((step) => {
           const done = isStepCompleted(card.completed_steps, step);
+          const stepLabel =
+            step === "consent"
+              ? "Customer consent"
+              : step === "otp"
+                ? "SMS verification code"
+                : step === "staff"
+                  ? "Banker call-back review"
+                  : step;
           return (
             <Badge
               key={step}
@@ -525,7 +775,7 @@ export function ApprovalCardView({
               className="text-[11px]"
             >
               {done ? "✓ " : "○ "}
-              {step === "staff" ? "staff review" : step}
+              {stepLabel}
             </Badge>
           );
         })}
@@ -552,11 +802,10 @@ export function ApprovalCardView({
         <form onSubmit={handleVerifyOtp} className="space-y-2 pt-1">
           <div className="flex items-center justify-between">
             <Label htmlFor={`otp-${card.approval_id}`} className="text-xs">
-              Enter 6-digit SMS verification code (see Phone Panel)
+              Enter 6-digit SMS verification code sent to your phone
             </Label>
             <span className="text-[11px] font-medium text-muted-foreground">
-              {triesLeft} {triesLeft === 1 ? "attempt" : "attempts"} left (10-min
-              reuse window)
+              {triesLeft} {triesLeft === 1 ? "attempt" : "attempts"} left
             </span>
           </div>
           <div className="flex gap-2">
@@ -580,13 +829,11 @@ export function ApprovalCardView({
         </form>
       )}
 
-      {/* Step 3: Waiting on Priya's Queue */}
+      {/* Step 3: Waiting on Banker Review */}
       {needsStaff && (
         <div className="rounded-md bg-muted p-2.5 text-xs text-muted-foreground">
-          Waiting for Operations Staff review &amp; call-back verification in{" "}
-          <span className="font-medium text-foreground">Priya&apos;s Queue</span>{" "}
-          (sign in as <code className="font-mono">priya</code> in another tab or
-          switch user to approve).
+          Your request is with a Springfield Savings operations specialist for a
+          quick call-back verification to your phone on file.
         </div>
       )}
     </div>

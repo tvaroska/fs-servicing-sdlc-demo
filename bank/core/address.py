@@ -110,7 +110,8 @@ async def update_customer_address(
                 "subject": "Address Change Confirmation Notice",
                 "body": (
                     "Your primary address on file was updated to "
-                    f"{street}, {city}, {state} {zip_code}."
+                    f"{street}, {city}, {state} {zip_code}. "
+                    "Didn't request this change? Call Springfield Savings immediately at 555-0199."
                 ),
             }
         return MutationOutcome(

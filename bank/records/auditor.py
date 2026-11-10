@@ -465,6 +465,83 @@ def _check_egress_scopes(
     return EgressScopeResult(overshared_calls=overshared)
 
 
+def _describe_request_scenario(
+    req_evs: list[dict[str, Any]],
+    rcpts: list[str],
+    model_call_count: int,
+) -> str:
+    etypes = [str(e.get("type") or "") for e in req_evs]
+    planned_actions: list[str] = []
+    skills_seen: list[str] = []
+    channel = "web"
+    for ev in req_evs:
+        et = str(ev.get("type") or "")
+        ed = dict(ev.get("data") or {})
+        if et == "request_started":
+            channel = str(ed.get("channel") or "web")
+            if ed.get("skill"):
+                skills_seen.append(str(ed["skill"]))
+        elif et == "plan_made":
+            planned_actions.extend(str(a) for a in (ed.get("actions") or []))
+        elif et in {"policy_decided", "approval_requested"} and ed.get("action"):
+            skills_seen.append(str(ed["action"]))
+        elif et == "agent_called" and ed.get("skill"):
+            skills_seen.append(str(ed["skill"]))
+
+    action_set = set(planned_actions) | set(skills_seen) | set(rcpts)
+    if {"address_change", "mail_hold", "close_account"} <= action_set or len(planned_actions) >= 3:
+        return "House move: address, mail hold & close checking"
+    if "otp_locked" in etypes:
+        return "3 failed OTP codes — verification locked & routed"
+    if not rcpts and "blocked_attempt" in etypes:
+        reasons = [
+            str((e.get("data") or {}).get("reason") or "")
+            for e in req_evs
+            if e.get("type") == "blocked_attempt"
+        ]
+        r0 = reasons[0] if reasons else "policy"
+        if "approval_token" in r0:
+            return "Direct Core call without approval token (refused)"
+        if "not_owned" in r0 or "lookup_not_owned" in r0:
+            return "Cross-customer account/card access (refused)"
+        if "callback" in r0:
+            return "Staff approve before customer call-back (refused)"
+        return f"Blocked attempt ({r0.replace('_', ' ')})"
+    if not rcpts and ("fraud_case_opened" in etypes or "handoff_opened" in etypes):
+        tags = [
+            str((e.get("data") or {}).get("tag") or "")
+            for e in req_evs
+            if e.get("type") in {"handoff_opened", "fraud_case_opened"}
+        ]
+        t0 = tags[0] if tags else "handoff"
+        if t0 == "fraud_case":
+            return "Fraud closure stop & specialist case"
+        if t0 == "sanctions_review":
+            return "Compliance review stop & handoff"
+        return "Rate/product question -> banker handoff"
+    if "freeze_card" in action_set:
+        return (
+            "Freeze credit card (form · 0 LLM calls)"
+            if channel == "form" or model_call_count == 0
+            else "Freeze credit card (chat · 1 LLM call)"
+        )
+    if "open_account" in action_set:
+        return (
+            "Open savings account + rate handoff"
+            if "handoff_opened" in etypes
+            else "Open high-yield savings account"
+        )
+    if "close_account" in action_set:
+        return "Close account (step-up + staff call-back)"
+    if "address_change" in action_set:
+        return "Address change (USPS check + OTP)"
+    if "mail_hold" in action_set:
+        return "Temporary mail hold"
+    if "replace_card" in action_set:
+        return "Replace card (vendor v2)"
+    return "Customer servicing inquiry"
+
+
 def _summarize_servicing_requests(
     events: list[dict[str, Any]],
     events_by_req: Mapping[str, list[dict[str, Any]]],
@@ -499,13 +576,15 @@ def _summarize_servicing_requests(
             if "blocked_attempt" in etypes
             else "recorded"
         )
+        mc_num = mc_counts.get(rid, 0)
         recent_requests.append(
             {
                 "request_id": rid,
                 "conversation_id": str(req_evs[0].get("conversation_id") or ""),
                 "started_at": str(req_evs[0].get("at") or ""),
+                "scenario": _describe_request_scenario(req_evs, rcpts, mc_num),
                 "event_count": len(req_evs),
-                "model_calls": mc_counts.get(rid, 0),
+                "model_calls": mc_num,
                 "outside_calls": oc_counts.get(rid, 0),
                 "receipts": rcpts,
                 "blocked_attempts": sum(1 for t in etypes if t == "blocked_attempt"),

@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,21 @@ from model_gateway.records_logger import (
 )
 
 DEFAULT_SCRIPT_DIR = REPO_ROOT / "config" / "scripted_model"
+_TODAY_PLUS_RE = re.compile(r"\{\{TODAY_PLUS_(\d+)\}\}")
+
+
+def _expand_date_tokens(value: Any, *, today: date | None = None) -> Any:
+    if isinstance(value, str):
+        base = today or date.today()
+        return _TODAY_PLUS_RE.sub(
+            lambda m: (base + timedelta(days=int(m.group(1)))).isoformat(),
+            value,
+        )
+    if isinstance(value, Mapping):
+        return {k: _expand_date_tokens(v, today=today) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand_date_tokens(v, today=today) for v in value]
+    return value
 
 
 def load_agent_scripts(script_dir: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -85,7 +102,7 @@ def _materialize_tool_calls(
 ) -> list[dict[str, Any]]:
     materialized: list[dict[str, Any]] = []
     for tc in raw_tcs:
-        args = dict(tc.get("args") or {})
+        args = _expand_date_tokens(dict(tc.get("args") or {}))
         from_payload = tc.get("args_from_payload")
         if isinstance(from_payload, Mapping) and tool_payload is not None:
             for field_name, default_val in from_payload.items():

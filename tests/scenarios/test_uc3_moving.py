@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -244,14 +245,18 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
                                 "address_change",
                                 "mail_hold",
                             ]
+                            expected_hold_start = (date.today() + timedelta(days=7)).isoformat()
+                            expected_hold_end = (date.today() + timedelta(days=37)).isoformat()
                             assert (
                                 "Address updated to 742 Evergreen Ter"
                                 in (orch_after_otp["response"])
                             )
-                            assert (
-                                "Mail hold active from 2026-03-16 through 2026-04-15"
-                                in (orch_after_otp["response"])
+                            expected_hold = (
+                                f"Mail hold active from {expected_hold_start} "
+                                f"through {expected_hold_end} (30 days"
                             )
+                            assert expected_hold in orch_after_otp["response"]
+                            assert "30.0 days" not in orch_after_otp["response"]
 
                             close_card = orch_after_otp["approval_card"]
                             assert close_card is not None
@@ -314,9 +319,14 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
                             assert updates_resp["pending_approval_id"] is None
                             final_update = updates_resp["updates"][-1]["payload"]
                             assert final_update["status"] == "completed"
-                            assert "Closed account ACC-1001" in final_update["response"]
-                            assert "$5,200.00 transferred to ACC-1002" in final_update["response"]
-                            assert "debit card tok_deb_1001 cancelled" in final_update["response"]
+                            assert "Closed checking ending 1001" in final_update["response"]
+                            assert (
+                                "$5,200.00 transferred to savings ending 1002"
+                                in final_update["response"]
+                            )
+                            assert "debit card ending 1001 cancelled" in final_update["response"]
+                            assert "ACC-1001" not in final_update["response"]
+                            assert "tok_deb_1001" not in final_update["response"]
 
                             close_key = str(load_agent_keys()["close_account"]["key"])
                             facts = (

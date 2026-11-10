@@ -68,10 +68,19 @@ def build_specialist_card_dicts(
     return out
 
 
+def _resolve_agent_image_digest(image_digest: str, name: str, card_sha: str) -> str:
+    clean = (image_digest or "").strip()
+    if not clean or clean in {"sha256:default", "default", "sha256:pass_b_v1"}:
+        return f"sha256:{sha256_canonical({'agent_image': name, 'card_sha': card_sha})}"
+    if ":" in clean.removeprefix("sha256:"):
+        return clean
+    return f"{clean}:{name}"
+
+
 def build_signed_baseline_manifest(
     *,
     docker_urls: bool = False,
-    image_digest: str = "sha256:pass_b_v1",
+    image_digest: str = "",
     internal_cards: Sequence[AgentCard | Mapping[str, Any]] | None = None,
     vendor_card: Mapping[str, Any] | None = None,
     deployer_private_key_pem: bytes | None = None,
@@ -82,16 +91,13 @@ def build_signed_baseline_manifest(
         ext = extract_servicing_extension(card_dict)
         scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
         name = str(card_dict["name"])
-        digest = (
-            image_digest
-            if ":" in image_digest.removeprefix("sha256:")
-            else f"{image_digest}:{name}"
-        )
+        card_sha = sha256_canonical(card_dict)
+        digest = _resolve_agent_image_digest(image_digest, name, card_sha)
         internal_entries.append(
             {
                 "name": name,
                 "card": card_dict,
-                "card_sha": sha256_canonical(card_dict),
+                "card_sha": card_sha,
                 "image_digest": digest,
                 "approved_scopes": scopes,
             }
@@ -129,7 +135,7 @@ async def apply_baseline_to_store(
     store: ControlPlaneStore,
     *,
     docker_urls: bool = False,
-    image_digest: str = "sha256:pass_b_v1",
+    image_digest: str = "",
     internal_cards: Sequence[AgentCard | Mapping[str, Any]] | None = None,
     vendor_card: Mapping[str, Any] | None = None,
     request_id: str = "req_deploy",
@@ -153,7 +159,7 @@ async def register_all_internal_agents(
     store: ControlPlaneStore,
     *,
     docker_urls: bool = False,
-    image_digest: str = "sha256:pass_b_v1",
+    image_digest: str = "",
     apply_baseline: bool = False,
 ) -> list[dict[str, Any]]:
     """Register internal specialists against `store` (or apply deployer baseline)."""
@@ -165,10 +171,12 @@ async def register_all_internal_agents(
         )
     results: list[dict[str, Any]] = []
     for card_dict in build_specialist_card_dicts(docker_urls=docker_urls):
+        name = str(card_dict["name"])
+        card_sha = sha256_canonical(card_dict)
         row = await register_internal_agent(
             store,
             card=card_dict,
-            image_digest=f"{image_digest}:{card_dict['name']}",
+            image_digest=_resolve_agent_image_digest(image_digest, name, card_sha),
         )
         results.append(row)
     return results
@@ -199,7 +207,7 @@ async def register_all_via_http(
     control_plane_url: str,
     *,
     docker_urls: bool = False,
-    image_digest: str = "sha256:pass_b_v1",
+    image_digest: str = "",
     apply_baseline: bool = False,
     vendor_url: str | None = None,
     client: httpx.AsyncClient | None = None,
@@ -235,9 +243,10 @@ async def register_all_via_http(
         results: list[dict[str, Any]] = []
         for card_dict in build_specialist_card_dicts(docker_urls=docker_urls):
             name = str(card_dict["name"])
+            card_sha = sha256_canonical(card_dict)
             entry = await cp_client.register_internal_card(
                 card=card_dict,
-                image_digest=f"{image_digest}:{name}",
+                image_digest=_resolve_agent_image_digest(image_digest, name, card_sha),
                 request_id="req_deploy",
                 caller_service="registrar",
             )
@@ -280,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--image-digest",
-        default=os.getenv("FS_IMAGE_DIGEST", "sha256:pass_b_v1"),
+        default=os.getenv("FS_IMAGE_DIGEST", ""),
     )
     args = parser.parse_args(argv)
 

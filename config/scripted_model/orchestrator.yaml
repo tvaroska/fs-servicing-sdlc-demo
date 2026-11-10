@@ -43,8 +43,8 @@ turns:
           zip_code: "62704"
       - name: mail_hold
         args:
-          start_date: "2026-03-16"
-          end_date: "2026-04-15"
+          start_date: "{{TODAY_PLUS_7}}"
+          end_date: "{{TODAY_PLUS_37}}"
       - name: close_account
         args:
           account: "checking ending 1001"

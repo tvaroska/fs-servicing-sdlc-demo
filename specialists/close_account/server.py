@@ -36,7 +36,7 @@ INPUT_SCHEMA: dict[str, Any] = {
         },
         "reason": {
             "type": "string",
-            "enum": ["voluntary", "dormant", "fraud"],
+            "enum": ["voluntary", "fraud"],
             "description": "Reason for closing the account",
         },
     },

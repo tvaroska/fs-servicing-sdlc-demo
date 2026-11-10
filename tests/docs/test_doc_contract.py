@@ -1,4 +1,4 @@
-"""Documentation contract tests (`design/build-plan.md` §7 & §8 Pass D Step 4).
+"""Documentation contract tests (`design/build-plan.md` §7 & §8 Pass D/F).
 
 Verifies:
 1. Required five docs (`README.md`, `docs/governance.md`, `docs/architecture.md`,
@@ -6,17 +6,41 @@ Verifies:
    under size caps; deleted docs (`docs/spec.md`, `docs/enrichment.md`, `docs/concepts.md`)
    do not exist.
 2. Every governance promise `G1`-`G7` in `README.md` links to at least one existing test
-   file under `tests/`.
+   file under `tests/`, and `README.md` embeds `docs/assets/architecture_card.svg` and
+   `docs/images/demo.gif`.
 3. `docs/architecture.md` has the zoned Mermaid flowchart and three use-case sequence
    diagrams (`Mermaid` only; zero ASCII box-drawing diagrams across all Markdown files).
 4. `docs/governance.md` plainly states that static service/agent keys are shared secrets
    in this demo and names workload identity or mTLS for production.
+5. All documentation files agree with live code constants in `bank.common.ids`,
+   `bank.common.events`, `bank.common.servicing`, `bank.control_plane.queue`,
+   `bank.records.chain`, `config/policy.yaml`, and `config/customers.yaml` — rejecting
+   stale header names, stale A2A metadata keys, invalid handoff tags, and stale env vars.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import yaml
+
+from bank.common.events import AuditEventCreate
+from bank.common.ids import (
+    HEADER_AGENT_KEY,
+    HEADER_APPROVAL,
+    HEADER_EGRESS_KEY,
+    HEADER_IDEMPOTENCY_STEP,
+    HEADER_IDENTITY,
+    HEADER_REQUEST_ID,
+    META_APPROVAL,
+    META_CONVERSATION_ID,
+    META_IDENTITY,
+    META_REQUEST_ID,
+)
+from bank.common.servicing import ServiceResult, ServicingPayload
+from bank.control_plane.queue import VALID_HANDOFF_TAGS
+from bank.records.chain import HASHED_EVENT_FIELDS, TABLE_SIGNED_FIELDS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -38,6 +62,17 @@ DELETED_DOCS: tuple[str, ...] = (
     "docs/concepts.md",
 )
 
+FORBIDDEN_STALE_DOC_TOKENS: tuple[str, ...] = (
+    "x-fs-approval-token",
+    "fs.mode",
+    "fs.approval_token",
+    "fs.identity_token",
+    "fs.customer_id",
+    "rate_question",
+    "FS_UPSTREAM_MODEL",
+    "FS_MODEL_PROVIDER",
+)
+
 BOX_DRAWING_RE = re.compile(r"[┌┐└┘├┤┬┴┼╔╗╚╝║═]|(?:\+-[-+]{3,}-\+)")
 PROMISE_IDS: tuple[str, ...] = ("G1", "G2", "G3", "G4", "G5", "G6", "G7")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
@@ -56,10 +91,14 @@ def test_required_docs_exist_and_respect_size_caps() -> None:
         )
 
 
-def test_readme_promises_link_to_existing_tests() -> None:
+def test_readme_story_hero_and_promises_link_to_existing_tests() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    lines = readme.splitlines()
+    assert "docs/assets/architecture_card.svg" in readme
+    assert (REPO_ROOT / "docs" / "assets" / "architecture_card.svg").is_file()
+    assert "docs/images/demo.gif" in readme
+    assert "docs/evidence/live-run-2026-11-09.md" in readme
 
+    lines = readme.splitlines()
     for promise_id in PROMISE_IDS:
         matching_lines = [line for line in lines if re.search(rf"\b{promise_id}\b", line)]
         assert matching_lines, f"README.md is missing governance promise {promise_id}"
@@ -125,5 +164,59 @@ def test_governance_documents_shared_secret_tradeoff_and_critical_invariants() -
         assert phrase in crit_text, f"CRITICAL.md must cover invariant keyword {phrase!r}"
 
     decisions_text = (REPO_ROOT / "DECISIONS.md").read_text(encoding="utf-8")
-    for adr in ("ADR-006", "ADR-007", "ADR-008", "ADR-009", "ADR-010", "ADR-011"):
+    for adr in ("ADR-006", "ADR-007", "ADR-008", "ADR-009", "ADR-010", "ADR-011", "ADR-012"):
         assert adr in decisions_text, f"DECISIONS.md must record {adr}"
+
+
+def test_docs_match_live_code_headers_metadata_tags_and_configs() -> None:
+    assert "mode" in ServicingPayload.model_fields
+    assert "errors" in ServiceResult.model_fields
+    assert "type" in AuditEventCreate.model_fields
+    assert "seq" in HASHED_EVENT_FIELDS
+    assert "retention_purges" in TABLE_SIGNED_FIELDS
+
+    for rel_path in REQUIRED_DOCS_WITH_CAPS:
+        content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        for stale in FORBIDDEN_STALE_DOC_TOKENS:
+            assert stale not in content, (
+                f"{rel_path} contains stale/non-existent identifier {stale!r}"
+            )
+
+    adding_text = (REPO_ROOT / "docs" / "adding-agents.md").read_text(encoding="utf-8")
+    for live_token in (
+        HEADER_IDENTITY,
+        HEADER_APPROVAL,
+        HEADER_AGENT_KEY,
+        HEADER_REQUEST_ID,
+        HEADER_IDEMPOTENCY_STEP,
+        META_IDENTITY,
+        META_APPROVAL,
+        META_REQUEST_ID,
+        META_CONVERSATION_ID,
+    ):
+        assert live_token in adding_text, (
+            f"docs/adding-agents.md must document live constant {live_token!r}"
+        )
+
+    gov_text = (REPO_ROOT / "docs" / "governance.md").read_text(encoding="utf-8")
+    for tag in VALID_HANDOFF_TAGS:
+        assert tag in gov_text, f"docs/governance.md must list valid handoff tag {tag!r}"
+
+    policy_cfg = yaml.safe_load((REPO_ROOT / "config" / "policy.yaml").read_text(encoding="utf-8"))
+    for action_name in policy_cfg.get("actions") or {}:
+        assert action_name in gov_text, (
+            f"docs/governance.md must document policy action {action_name!r}"
+        )
+
+    customers_cfg = yaml.safe_load(
+        (REPO_ROOT / "config" / "customers.yaml").read_text(encoding="utf-8")
+    )
+    demo_text = (REPO_ROOT / "docs" / "demo-guide.md").read_text(encoding="utf-8")
+    for cust in customers_cfg.get("customers") or []:
+        assert cust["username"] in demo_text
+        for acc in cust.get("accounts") or []:
+            assert acc["account_id"] in demo_text, (
+                f"docs/demo-guide.md must list seeded account {acc['account_id']} "
+                f"for {cust['username']}"
+            )
+    assert HEADER_EGRESS_KEY in (REPO_ROOT / "DECISIONS.md").read_text(encoding="utf-8")

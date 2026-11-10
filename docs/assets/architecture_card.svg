@@ -1,0 +1,197 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 940" width="100%" height="100%">
+  <defs>
+    <style>
+      .font { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace; }
+      .title { font-size: 28px; font-weight: 800; }
+      .subtitle { font-size: 14px; font-weight: 500; }
+      .step-num { font-size: 32px; font-weight: 800; }
+      .step-tag { font-size: 12px; font-weight: 800; letter-spacing: 1px; }
+      .box-title { font-size: 20px; font-weight: 800; }
+      .box-sub { font-size: 13.5px; font-weight: 500; }
+      .pill-title { font-size: 13px; font-weight: 700; }
+      .pill-sub { font-size: 12px; font-weight: 500; }
+      .arrow-label { font-size: 11px; font-weight: 800; letter-spacing: 0.8px; }
+    </style>
+  </defs>
+
+  <!-- Outer Soft Slate Canvas -->
+  <rect x="0" y="0" width="1600" height="940" fill="#F8FAFC"/>
+  <rect x="20" y="20" width="1560" height="900" rx="14" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.5"/>
+
+  <!-- Top Dark Navy Swiss Masthead -->
+  <rect x="20" y="20" width="1560" height="104" rx="12" fill="#0F172A"/>
+  <rect x="20" y="90" width="1560" height="34" fill="#0F172A"/>
+  <text x="56" y="66" class="font title" fill="#FFFFFF">SPRINGFIELD SAVINGS — GOVERNED BANKING AGENTS</text>
+  <text x="56" y="96" class="font subtitle" fill="#94A3B8">Signed Customer Identity · Two-Phase Specialist Execution · Independent Cryptographic Audit</text>
+
+  <!-- Top Right Color Legend Pills -->
+  <rect x="964" y="48" width="184" height="44" rx="8" fill="#1E293B" stroke="#38BDF8" stroke-width="1.5"/>
+  <circle cx="988" cy="70" r="6" fill="#38BDF8"/>
+  <text x="1004" y="75" class="font pill-title" fill="#F8FAFC">Signed Identity</text>
+
+  <rect x="1164" y="48" width="188" height="44" rx="8" fill="#1E293B" stroke="#F59E0B" stroke-width="1.5"/>
+  <circle cx="1188" cy="70" r="6" fill="#F59E0B"/>
+  <text x="1204" y="75" class="font pill-title" fill="#FDE68A">Policy &amp; Step-Up</text>
+
+  <rect x="1368" y="48" width="180" height="44" rx="8" fill="#1E293B" stroke="#10B981" stroke-width="1.5"/>
+  <circle cx="1392" cy="70" r="6" fill="#10B981"/>
+  <text x="1408" y="75" class="font pill-title" fill="#6EE7B7">Signed Audit Trail</text>
+
+  <!-- ================================================================= -->
+  <!-- TOP ROW: STAGES 01 -> 02 -> 03 (y=156, h=296)                      -->
+  <!-- ================================================================= -->
+
+  <!-- STAGE 01: SKY BLUE -->
+  <rect x="56" y="156" width="440" height="296" rx="10" fill="#F8FAFC" stroke="#0284C7" stroke-width="2.5"/>
+  <rect x="56" y="156" width="440" height="64" rx="10" fill="#E0F2FE"/>
+  <rect x="56" y="196" width="440" height="24" fill="#E0F2FE"/>
+  <line x1="56" y1="220" x2="496" y2="220" stroke="#0284C7" stroke-width="2"/>
+  <text x="80" y="199" class="mono step-num" fill="#0369A1">01</text>
+  <text x="140" y="194" class="mono step-tag" fill="#0C4A6E">CUSTOMER CHANNEL &amp; IDENTITY</text>
+
+  <text x="80" y="262" class="font box-title" fill="#0F172A">Online Banking &amp; Signed Session</text>
+  <text x="80" y="288" class="font box-sub" fill="#475569">Customer signs in once; identity travels in a signed header</text>
+
+  <rect x="80" y="314" width="392" height="52" rx="8" fill="#FFFFFF" stroke="#7DD3FC" stroke-width="1.5"/>
+  <text x="100" y="345" class="font pill-title" fill="#0369A1">Signed Customer Identity (No Model Override)</text>
+
+  <rect x="80" y="378" width="392" height="52" rx="8" fill="#E0F2FE" stroke="#38BDF8" stroke-width="1.5"/>
+  <text x="100" y="409" class="mono pill-title" fill="#0C4A6E">Customer Handles Only · Never Raw Account IDs</text>
+
+  <!-- Arrow 01 -> 02 -->
+  <line x1="496" y1="304" x2="564" y2="304" stroke="#2563EB" stroke-width="3.5"/>
+  <polygon points="564,295 580,304 564,313" fill="#2563EB"/>
+  <text x="538" y="288" text-anchor="middle" class="mono arrow-label" fill="#1D4ED8">REQUEST</text>
+
+  <!-- STAGE 02: ROYAL BLUE -->
+  <rect x="580" y="156" width="440" height="296" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.5"/>
+  <rect x="580" y="156" width="440" height="64" rx="10" fill="#DBEAFE"/>
+  <rect x="580" y="196" width="440" height="24" fill="#DBEAFE"/>
+  <line x1="580" y1="220" x2="1020" y2="220" stroke="#2563EB" stroke-width="2"/>
+  <text x="604" y="199" class="mono step-num" fill="#1D4ED8">02</text>
+  <text x="664" y="194" class="mono step-tag" fill="#1E3A8A">DUAL-PATH ORCHESTRATION</text>
+
+  <text x="604" y="262" class="font box-title" fill="#0F172A">Service Forms vs. Guided Chat</text>
+  <text x="604" y="288" class="font box-sub" fill="#334155">Specialists validate first; policy decides before changes run</text>
+
+  <rect x="604" y="314" width="188" height="116" rx="8" fill="#ECFDF5" stroke="#34D399" stroke-width="2"/>
+  <text x="622" y="344" class="font pill-title" fill="#047857">Path A: Forms</text>
+  <text x="622" y="370" class="font pill-sub" fill="#065F46">Direct specialist call</text>
+  <text x="622" y="406" class="mono pill-title" fill="#059669">0 Model Calls</text>
+
+  <rect x="808" y="314" width="188" height="116" rx="8" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2"/>
+  <text x="826" y="344" class="font pill-title" fill="#B45309">Path B: Chat</text>
+  <text x="826" y="370" class="font pill-sub" fill="#78350F">Model Gateway + tools</text>
+  <text x="826" y="406" class="mono pill-title" fill="#D97706">Prepare -&gt; Execute</text>
+
+  <!-- Arrow 02 -> 03 -->
+  <line x1="1020" y1="304" x2="1088" y2="304" stroke="#D97706" stroke-width="3.5"/>
+  <polygon points="1088,295 1104,304 1088,313" fill="#D97706"/>
+  <text x="1062" y="288" text-anchor="middle" class="mono arrow-label" fill="#B45309">GATE</text>
+
+  <!-- STAGE 03: DARK NAVY & AMBER GOLD -->
+  <rect x="1104" y="156" width="440" height="296" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-width="3"/>
+  <rect x="1104" y="156" width="440" height="64" rx="10" fill="#1E293B"/>
+  <rect x="1104" y="196" width="440" height="24" fill="#1E293B"/>
+  <line x1="1104" y1="220" x2="1544" y2="220" stroke="#F59E0B" stroke-width="2"/>
+  <text x="1128" y="199" class="mono step-num" fill="#F59E0B">03</text>
+  <text x="1188" y="194" class="mono step-tag" fill="#FDE68A">POLICY, STEP-UP &amp; CORE LEDGER</text>
+
+  <text x="1128" y="262" class="font box-title" fill="#FFFFFF">Deterministic Policy &amp; Core</text>
+  <text x="1128" y="288" class="font box-sub" fill="#CBD5E1">Exact-value approval tokens verified before any balance moves</text>
+
+  <rect x="1128" y="314" width="392" height="52" rx="8" fill="#1E293B" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="1148" y="345" class="font pill-title" fill="#FDE68A">Step-Up: Consent · Out-of-Band SMS · Call-Back</text>
+
+  <rect x="1128" y="378" width="392" height="52" rx="8" fill="#1E293B" stroke="#10B981" stroke-width="1.5"/>
+  <text x="1148" y="409" class="mono pill-title" fill="#34D399">Core Verify-Before-Write + Old-Address Notice</text>
+
+  <!-- Downward Connector Stage 03 -> Stage 04 -->
+  <line x1="1324" y1="452" x2="1324" y2="548" stroke="#059669" stroke-width="3.5"/>
+  <polygon points="1315,548 1324,564 1333,548" fill="#059669"/>
+  <text x="1376" y="508" class="mono arrow-label" fill="#047857">EGRESS</text>
+
+  <!-- Direct Escalation Connector Stage 02 -> Stage 05 -->
+  <line x1="890" y1="452" x2="890" y2="548" stroke="#D97706" stroke-width="3" stroke-dasharray="8,6"/>
+  <polygon points="881,548 890,564 899,548" fill="#D97706"/>
+  <rect x="752" y="486" width="276" height="32" rx="16" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="890" y="507" text-anchor="middle" class="mono arrow-label" fill="#B45309">STEP-UP &amp; FRAUD ESCALATION</text>
+
+  <!-- ================================================================= -->
+  <!-- BOTTOM ROW: STAGES 06 <- 05 <- 04 (y=564, h=296)                   -->
+  <!-- ================================================================= -->
+
+  <!-- STAGE 04: EMERALD GREEN -->
+  <rect x="1104" y="564" width="440" height="296" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2.5"/>
+  <rect x="1104" y="564" width="440" height="64" rx="10" fill="#D1FAE5"/>
+  <rect x="1104" y="604" width="440" height="24" fill="#D1FAE5"/>
+  <line x1="1104" y1="628" x2="1544" y2="628" stroke="#059669" stroke-width="2"/>
+  <text x="1128" y="607" class="mono step-num" fill="#047857">04</text>
+  <text x="1188" y="602" class="mono step-tag" fill="#065F46">OUTBOUND PRIVACY GUARD</text>
+
+  <text x="1128" y="670" class="font box-title" fill="#0F172A">Vendor Egress &amp; Data Scope</text>
+  <text x="1128" y="696" class="font box-sub" fill="#334155">Outside vendors receive only approved per-skill fields</text>
+
+  <rect x="1128" y="722" width="392" height="52" rx="8" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5"/>
+  <text x="1148" y="753" class="font pill-title" fill="#065F46">Per-Skill Allowlist (Refuses Unapproved Fields)</text>
+
+  <rect x="1128" y="786" width="392" height="52" rx="8" fill="#D1FAE5" stroke="#34D399" stroke-width="1.5"/>
+  <text x="1148" y="817" class="mono pill-title" fill="#047857">Signed Vendor Cards + Call-ID Reconciliation</text>
+
+  <!-- Arrow 04 -> 05 -->
+  <line x1="1104" y1="712" x2="1036" y2="712" stroke="#0891B2" stroke-width="3.5"/>
+  <polygon points="1036,703 1020,712 1036,721" fill="#0891B2"/>
+  <text x="1062" y="696" text-anchor="middle" class="mono arrow-label" fill="#0E7490">GOVERN</text>
+
+  <!-- STAGE 05: TEAL / CYAN -->
+  <rect x="580" y="564" width="440" height="296" rx="10" fill="#ECFEFF" stroke="#0891B2" stroke-width="2.5"/>
+  <rect x="580" y="564" width="440" height="64" rx="10" fill="#CFFAFE"/>
+  <rect x="580" y="604" width="440" height="24" fill="#CFFAFE"/>
+  <line x1="580" y1="628" x2="1020" y2="628" stroke="#0891B2" stroke-width="2"/>
+  <text x="604" y="607" class="mono step-num" fill="#0E7490">05</text>
+  <text x="664" y="602" class="mono step-tag" fill="#155E75">STAFF OPERATIONS &amp; RISK</text>
+
+  <text x="604" y="670" class="font box-title" fill="#0F172A">Banker Queue &amp; Kill Switch</text>
+  <text x="604" y="696" class="font box-sub" fill="#334155">Human review for high-risk closures, fraud stops, and vendors</text>
+
+  <rect x="604" y="722" width="188" height="116" rx="8" fill="#FFFFFF" stroke="#67E8F9" stroke-width="2"/>
+  <text x="622" y="752" class="font pill-title" fill="#0E7490">Priya's Queue</text>
+  <text x="622" y="778" class="font pill-sub" fill="#334155">Outbound call-back</text>
+  <text x="622" y="814" class="mono pill-title" fill="#0891B2">Handoff &amp; Fraud</text>
+
+  <rect x="808" y="722" width="188" height="116" rx="8" fill="#FFFFFF" stroke="#67E8F9" stroke-width="2"/>
+  <text x="826" y="752" class="font pill-title" fill="#0E7490">Agent Catalog</text>
+  <text x="826" y="778" class="font pill-sub" fill="#334155">Risk + COO four-eyes</text>
+  <text x="826" y="814" class="mono pill-title" fill="#0891B2">1-Click Kill Switch</text>
+
+  <!-- Arrow 05 -> 06 -->
+  <line x1="580" y1="712" x2="512" y2="712" stroke="#7C3AED" stroke-width="3.5"/>
+  <polygon points="512,703 496,712 512,721" fill="#7C3AED"/>
+  <text x="538" y="696" text-anchor="middle" class="mono arrow-label" fill="#6D28D9">RECONCILE</text>
+
+  <!-- STAGE 06: VIOLET / PURPLE -->
+  <rect x="56" y="564" width="440" height="296" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2.5"/>
+  <rect x="56" y="564" width="440" height="64" rx="10" fill="#EDE9FE"/>
+  <rect x="56" y="604" width="440" height="24" fill="#EDE9FE"/>
+  <line x1="56" y1="628" x2="496" y2="628" stroke="#7C3AED" stroke-width="2"/>
+  <text x="80" y="607" class="mono step-num" fill="#6D28D9">06</text>
+  <text x="140" y="602" class="mono step-tag" fill="#4C1D95">INDEPENDENT AUDIT &amp; ANCHORS</text>
+
+  <text x="80" y="670" class="font box-title" fill="#0F172A">Signed Hash Chain &amp; Anchors</text>
+  <text x="80" y="696" class="font box-sub" fill="#334155">Append-only ledger reconciles every service and vendor call</text>
+
+  <rect x="80" y="722" width="392" height="52" rx="8" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.5"/>
+  <text x="100" y="753" class="font pill-title" fill="#5B21B6">Ed25519 Signed Event Chain + Daily Anchor Store</text>
+
+  <rect x="80" y="786" width="392" height="52" rx="8" fill="#ECFDF5" stroke="#34D399" stroke-width="1.5"/>
+  <text x="100" y="817" class="mono pill-title" fill="#047857">Cross-Log Check: 100% Compliance Verification</text>
+
+  <!-- Closed-Loop Feedback Connector Stage 06 -> Stage 02 -->
+  <line x1="276" y1="564" x2="276" y2="502" stroke="#7C3AED" stroke-width="3.5"/>
+  <line x1="276" y1="502" x2="680" y2="502" stroke="#7C3AED" stroke-width="3.5"/>
+  <line x1="680" y1="502" x2="680" y2="468" stroke="#7C3AED" stroke-width="3.5"/>
+  <polygon points="671,468 680,452 689,468" fill="#7C3AED"/>
+  <rect x="342" y="486" width="284" height="32" rx="16" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.5"/>
+  <text x="484" y="507" text-anchor="middle" class="mono arrow-label" fill="#5B21B6">APPROVED CATALOG &amp; POLICY STAMPS</text>
+</svg>

@@ -86,6 +86,19 @@ export default function StaffCatalogPage() {
 
   if (!session || session.kind !== "staff") return null;
 
+  const statusOrder: Record<string, number> = {
+    pending: 0,
+    reviewed: 1,
+    suspended: 2,
+    approved: 3,
+  };
+  const sortedEntries = entries.slice().sort((a, b) => {
+    const sa = statusOrder[a.status] ?? 4;
+    const sb = statusOrder[b.status] ?? 4;
+    if (sa !== sb) return sa - sb;
+    return a.name.localeCompare(b.name);
+  });
+
   async function handleUploadVendorCard() {
     if (!vendorJson.trim()) return;
     setUploading(true);
@@ -164,7 +177,7 @@ export default function StaffCatalogPage() {
         <p className="text-sm text-muted-foreground">Loading catalog...</p>
       ) : (
         <div className="space-y-4">
-          {entries.map((entry) => (
+          {sortedEntries.map((entry) => (
             <CatalogEntryCard
               key={`${entry.name}:${entry.card_sha}:${entry.status}`}
               entry={entry}
@@ -206,9 +219,7 @@ function CatalogEntryCard({
   const [grantAllSkillsPersonalData, setGrantAllSkillsPersonalData] =
     useState(false);
   const [sendBackReason, setSendBackReason] = useState("");
-  const [suspendReason, setSuspendReason] = useState(
-    "Vendor anomaly detected — emergency suspension"
-  );
+  const [suspendReason, setSuspendReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
 
@@ -429,16 +440,17 @@ function CatalogEntryCard({
         )}
 
         {canSuspend && entry.status !== "suspended" && (
-          <div className="flex items-center justify-between pt-2 border-t">
+          <div className="flex items-center justify-between gap-2 pt-2 border-t">
             <Input
               className="h-8 text-xs max-w-md"
+              placeholder="Enter reason for emergency suspension (required)"
               value={suspendReason}
               onChange={(e) => setSuspendReason(e.target.value)}
             />
             <Button
               size="sm"
               variant="destructive"
-              disabled={busy}
+              disabled={busy || !suspendReason.trim()}
               onClick={() => void handleSuspend()}
             >
               Suspend Agent &amp; Revoke Keys

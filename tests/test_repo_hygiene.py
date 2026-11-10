@@ -206,17 +206,18 @@ def test_demo_screenshots_exist_and_have_valid_dimensions() -> None:
     images_dir = REPO_ROOT / "docs" / "images"
     expected_pngs = [
         "01-sign-in.png",
-        "02-uc1-card-freeze-chat.png",
-        "03-services-catalog-forms.png",
+        "02-services-catalog-forms.png",
+        "03-uc1-card-freeze-chat.png",
         "04-uc2-open-savings-disclosure.png",
-        "05-uc3-moving-otp-and-notices.png",
-        "06-priya-queue-callback-gate.png",
-        "07-catalog-broad-scope-review.png",
-        "08-auditor-scorecard.png",
-        "09-request-audit-timeline.png",
+        "05-phone-simulator-otp.png",
+        "06-uc3-moving-otp-and-notices.png",
+        "07-priya-queue-callback-gate.png",
+        "08-catalog-broad-scope-review.png",
+        "09-auditor-scorecard.png",
+        "10-request-audit-timeline.png",
     ]
     pngs = sorted(p.name for p in images_dir.glob("*.png"))
-    assert pngs == expected_pngs, f"Expected Pass D scripted PNGs {expected_pngs}, found {pngs}"
+    assert pngs == expected_pngs, f"Expected Pass F scripted PNGs {expected_pngs}, found {pngs}"
     for png_name in expected_pngs:
         png = images_dir / png_name
         raw = png.read_bytes()

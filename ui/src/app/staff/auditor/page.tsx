@@ -56,18 +56,18 @@ export default function StaffAuditorPage() {
   if (!session || session.kind !== "staff") return null;
 
   return (
-    <main className="flex-1 max-w-6xl mx-auto w-full p-6 space-y-6">
-      <div className="flex items-center justify-between">
+    <main className="flex-1 max-w-6xl mx-auto w-full px-6 py-4 space-y-3">
+      <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">
+          <h1 className="text-lg font-semibold">
             Independent Auditor Scorecard
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Ed25519 hash-chained audit ledger, daily anchor verification,
             cross-log reconciliation, data minimization, and approval gate proof
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
             variant="outline"
             size="sm"
@@ -99,16 +99,16 @@ export default function StaffAuditorPage() {
           Verifying hash chain, daily anchors, and cross-service logs...
         </p>
       ) : report ? (
-        <div className="space-y-6">
+        <div className="space-y-3">
           {/* Top Verdict Banner */}
           <div
-            className={`rounded-lg border p-4 flex flex-wrap items-center justify-between gap-4 ${
+            className={`rounded-lg border px-4 py-2.5 flex flex-wrap items-center justify-between gap-4 ${
               report.passed
                 ? "border-emerald-600/30 bg-emerald-500/10"
                 : "border-destructive/40 bg-destructive/10"
             }`}
           >
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               <div className="flex items-center gap-2">
                 <Badge variant={report.passed ? "default" : "destructive"}>
                   {report.passed ? "AUDIT PASS" : "AUDIT FAIL"}
@@ -131,10 +131,10 @@ export default function StaffAuditorPage() {
               )}
             </div>
             <div className="text-right">
-              <div className="text-2xl font-bold font-mono">
+              <div className="text-xl font-bold font-mono">
                 {(report.compliance_rate * 100).toFixed(1)}%
               </div>
-              <div className="text-xs text-muted-foreground">
+              <div className="text-[11px] text-muted-foreground">
                 Compliance across {report.total_events} events &middot;{" "}
                 {report.total_requests} requests
               </div>
@@ -142,14 +142,14 @@ export default function StaffAuditorPage() {
           </div>
 
           {/* 6 Governance Invariant Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             <MetricCard
               title="Hash Chain & Signatures"
               value={report.chain_valid ? "Verified" : "Tampered"}
               ok={report.chain_valid}
-              caption={`${report.total_events} signed events · ${report.anchors_checked} daily anchors (${
-                report.anchors_valid ? "valid" : "mismatch"
-              })`}
+              caption={`${report.total_events} signed events · ${report.anchors_checked} daily ${
+                report.anchors_checked === 1 ? "anchor" : "anchors"
+              } (${report.anchors_valid ? "valid" : "mismatch"})`}
             />
             <MetricCard
               title="Cross-Log Reconciliation"
@@ -181,76 +181,39 @@ export default function StaffAuditorPage() {
                   : `${report.unstamped_events_count} Unstamped`
               }
               ok={report.versions_stamped}
-              caption="Every event carries policy SHA-256 & approved catalog hashes"
+              caption={`Every event stamped · ${report.baseline_approvals_count ?? 6} baseline + ${report.four_eyes_approvals_count ?? 0} four-eyes catalog approvals`}
             />
             <MetricCard
               title="Security Stops Recorded"
-              value={`${report.blocked_bypasses} Blocked · ${report.otp_lockouts} Lockouts`}
+              value={`${report.blocked_bypasses} Blocked · ${report.otp_lockouts} ${
+                report.otp_lockouts === 1 ? "Lockout" : "Lockouts"
+              }`}
               ok={true}
               caption={`${report.handoffs_opened} human handoffs / fraud cases opened`}
             />
           </div>
 
-          {/* Model Call Economics */}
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">
-                Model Call Footprint per Servicing Request
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Structured service forms run deterministically with 0 model
-                calls; chat turns route through the Model Gateway
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs pt-2">
-              <div>
-                <p className="text-muted-foreground">Total Model Calls</p>
-                <p className="text-lg font-semibold font-mono">
-                  {report.model_calls_per_request.total}
-                </p>
-              </div>
-              <div>
-                <p className="text-muted-foreground">Servicing Requests</p>
-                <p className="text-lg font-semibold font-mono">
-                  {report.model_calls_per_request.servicing_requests}
-                </p>
-              </div>
-              <div>
-                <p className="text-muted-foreground">0-Call Form Requests</p>
-                <p className="text-lg font-semibold font-mono">
-                  {report.model_calls_per_request.zero_call_requests}
-                </p>
-              </div>
-              <div>
-                <p className="text-muted-foreground">Mean Calls / Request</p>
-                <p className="text-lg font-semibold font-mono">
-                  {report.model_calls_per_request.mean}
-                </p>
-              </div>
-              <div>
-                <p className="text-muted-foreground">Min / Max Calls</p>
-                <p className="text-lg font-semibold font-mono">
-                  {report.model_calls_per_request.min} /{" "}
-                  {report.model_calls_per_request.max}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-
           {/* Request Audit Table */}
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">
-                Audited Request Ledger ({report.recent_requests.length})
-              </CardTitle>
+          <Card className="py-3 gap-2">
+            <CardHeader className="pb-1 px-4">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm font-semibold">
+                  Audited Request Ledger ({report.recent_requests.length})
+                </CardTitle>
+                <span className="text-[11px] text-muted-foreground font-mono">
+                  Model calls: {report.model_calls_per_request.total} total &middot;{" "}
+                  {report.model_calls_per_request.zero_call_requests} zero-call form &middot;{" "}
+                  mean {report.model_calls_per_request.mean}/req
+                </span>
+              </div>
               <CardDescription className="text-xs">
                 Click any request ID to inspect its signed event chain, model
                 calls, vendor egress fields, and notices
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="px-4">
               {report.recent_requests.length === 0 ? (
-                <p className="text-xs text-muted-foreground italic py-4">
+                <p className="text-xs text-muted-foreground italic py-2">
                   No requests recorded yet.
                 </p>
               ) : (
@@ -258,13 +221,14 @@ export default function StaffAuditorPage() {
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="border-b text-left text-muted-foreground">
-                        <th className="py-2 pr-3 font-medium">Request ID</th>
-                        <th className="py-2 pr-3 font-medium">Outcome</th>
-                        <th className="py-2 pr-3 font-medium">Events</th>
-                        <th className="py-2 pr-3 font-medium">Model Calls</th>
-                        <th className="py-2 pr-3 font-medium">Vendor Calls</th>
-                        <th className="py-2 pr-3 font-medium">Receipts</th>
-                        <th className="py-2 font-medium">Blocks / Lockout</th>
+                        <th className="py-1.5 pr-3 font-medium">Request ID</th>
+                        <th className="py-1.5 pr-3 font-medium">Scenario / Action</th>
+                        <th className="py-1.5 pr-3 font-medium">Outcome</th>
+                        <th className="py-1.5 pr-3 font-medium">Events</th>
+                        <th className="py-1.5 pr-3 font-medium">Model Calls</th>
+                        <th className="py-1.5 pr-3 font-medium">Vendor Calls</th>
+                        <th className="py-1.5 pr-3 font-medium">Receipts</th>
+                        <th className="py-1.5 font-medium">Blocks / Lockout</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -273,7 +237,7 @@ export default function StaffAuditorPage() {
                           key={r.request_id}
                           className="border-b last:border-0 hover:bg-muted/30"
                         >
-                          <td className="py-2.5 pr-3 font-mono">
+                          <td className="py-1.5 pr-3 font-mono">
                             <Link
                               href={`/staff/audit/${encodeURIComponent(r.request_id)}`}
                               className="text-primary hover:underline"
@@ -281,7 +245,10 @@ export default function StaffAuditorPage() {
                               {r.request_id}
                             </Link>
                           </td>
-                          <td className="py-2.5 pr-3">
+                          <td className="py-1.5 pr-3 text-foreground">
+                            {r.scenario || "Customer servicing request"}
+                          </td>
+                          <td className="py-1.5 pr-3">
                             <Badge
                               variant={
                                 r.outcome === "completed"
@@ -296,21 +263,21 @@ export default function StaffAuditorPage() {
                               {r.outcome}
                             </Badge>
                           </td>
-                          <td className="py-2.5 pr-3 font-mono">
+                          <td className="py-1.5 pr-3 font-mono">
                             {r.event_count}
                           </td>
-                          <td className="py-2.5 pr-3 font-mono">
+                          <td className="py-1.5 pr-3 font-mono">
                             {r.model_calls}
                           </td>
-                          <td className="py-2.5 pr-3 font-mono">
+                          <td className="py-1.5 pr-3 font-mono">
                             {r.outside_calls}
                           </td>
-                          <td className="py-2.5 pr-3 font-mono">
+                          <td className="py-1.5 pr-3 font-mono">
                             {r.receipts.length > 0
                               ? r.receipts.join(", ")
                               : "—"}
                           </td>
-                          <td className="py-2.5 font-mono">
+                          <td className="py-1.5 font-mono">
                             {r.blocked_attempts}
                             {r.otp_locked ? " · LOCKED" : ""}
                           </td>
@@ -320,6 +287,52 @@ export default function StaffAuditorPage() {
                   </table>
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          {/* Model Call Economics */}
+          <Card className="py-3 gap-2">
+            <CardHeader className="pb-1 px-4">
+              <CardTitle className="text-sm font-semibold">
+                Model Call Footprint per Servicing Request
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Structured service forms run deterministically with 0 model
+                calls; chat turns route through the Model Gateway
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs pt-1 px-4">
+              <div>
+                <p className="text-muted-foreground">Total Model Calls</p>
+                <p className="text-base font-semibold font-mono">
+                  {report.model_calls_per_request.total}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Servicing Requests</p>
+                <p className="text-base font-semibold font-mono">
+                  {report.model_calls_per_request.servicing_requests}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">0-Call Form Requests</p>
+                <p className="text-base font-semibold font-mono">
+                  {report.model_calls_per_request.zero_call_requests}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Mean Calls / Request</p>
+                <p className="text-base font-semibold font-mono">
+                  {report.model_calls_per_request.mean}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Min / Max Calls</p>
+                <p className="text-base font-semibold font-mono">
+                  {report.model_calls_per_request.min} /{" "}
+                  {report.model_calls_per_request.max}
+                </p>
+              </div>
             </CardContent>
           </Card>
         </div>
@@ -340,8 +353,8 @@ function MetricCard({
   caption: string;
 }) {
   return (
-    <Card>
-      <CardHeader className="pb-2">
+    <Card className="py-2.5 gap-1">
+      <CardHeader className="pb-0 px-3.5">
         <div className="flex items-center justify-between">
           <CardDescription className="text-xs font-medium text-muted-foreground">
             {title}
@@ -350,10 +363,10 @@ function MetricCard({
             {ok ? "OK" : "FAIL"}
           </Badge>
         </div>
-        <CardTitle className="text-lg font-mono">{value}</CardTitle>
+        <CardTitle className="text-base font-mono">{value}</CardTitle>
       </CardHeader>
-      <CardContent>
-        <p className="text-xs text-muted-foreground">{caption}</p>
+      <CardContent className="px-3.5">
+        <p className="text-[11px] text-muted-foreground">{caption}</p>
       </CardContent>
     </Card>
   );

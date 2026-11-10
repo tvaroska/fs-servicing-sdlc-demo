@@ -159,7 +159,10 @@ async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) 
                             ).json()
                             req_form_id = form_res["request_id"]
                             assert form_res["status"] == "completed"
-                            assert "Card tok_cc_4821 updated to frozen" in form_res["response"]
+                            assert (
+                                "Credit card ending 4821 updated to frozen" in form_res["response"]
+                            )
+                            assert "tok_cc_4821" not in form_res["response"]
                             assert form_res["receipts"][0]["action"] == "freeze_card"
                             assert form_res["receipts"][0]["after"]["status"] == "frozen"
 
@@ -204,7 +207,10 @@ async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) 
                             ).json()
                             req_chat_id = chat_res["request_id"]
                             assert chat_res["status"] == "completed"
-                            assert "Card tok_cc_4821 updated to frozen" in chat_res["response"]
+                            assert (
+                                "Credit card ending 4821 updated to frozen" in chat_res["response"]
+                            )
+                            assert "tok_cc_4821" not in chat_res["response"]
                             assert chat_res["receipts"][0]["action"] == "freeze_card"
                             assert chat_res["receipts"][0]["after"]["status"] == "frozen"
 

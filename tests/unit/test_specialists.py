@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -141,8 +142,29 @@ def _rpc(
 
 @pytest.mark.asyncio
 async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: dict) -> None:
+    from bank.common.clients import CoreClient
+    from specialists.mail_hold.service import handle_mail_hold
+
     mh_client: httpx.AsyncClient = spec_env["mh_client"]
     john_tok = issue_identity_token("CUST001", "customer")
+
+    past_res = await handle_mail_hold(
+        ServicingPayload(
+            mode="prepare",
+            skill="mail_hold",
+            values={"start_date": "2026-11-01", "end_date": "2026-11-15"},
+        ),
+        {"identity_token": john_tok, "request_id": "req_past_test"},
+        core_client=CoreClient.coerce(spec_env["core_client"], caller_agent="mail_hold"),
+        today=date(2026, 11, 10),
+    )
+    assert past_res.status == "refused"
+    assert past_res.code == "past_start_date"
+    assert "cannot be in the past" in past_res.errors[0]
+
+    start_7 = (date.today() + timedelta(days=7)).isoformat()
+    end_127 = (date.today() + timedelta(days=127)).isoformat()
+    end_37 = (date.today() + timedelta(days=37)).isoformat()
 
     r_too_long = await mh_client.post(
         "/",
@@ -151,7 +173,7 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
             ServicingPayload(
                 mode="prepare",
                 skill="mail_hold",
-                values={"start_date": "2026-03-01", "end_date": "2026-06-29"},
+                values={"start_date": start_7, "end_date": end_127},
             ),
             identity_token=john_tok,
         ),
@@ -168,7 +190,7 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
             ServicingPayload(
                 mode="prepare",
                 skill="mail_hold",
-                values={"start_date": "2026-03-16", "end_date": "2026-04-15"},
+                values={"start_date": start_7, "end_date": end_37},
             ),
             identity_token=john_tok,
         ),

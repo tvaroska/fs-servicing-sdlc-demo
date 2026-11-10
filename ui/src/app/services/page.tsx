@@ -16,7 +16,7 @@ export default function ServicesPage() {
   if (!customer) return null;
 
   return (
-    <main className="flex-1 max-w-3xl mx-auto w-full p-6">
+    <main className="flex-1 max-w-6xl mx-auto w-full p-6">
       <ServicePicker />
     </main>
   );

@@ -90,7 +90,8 @@ export function buildUnsignedVendorCard(options?: {
         properties: {
           card_token: {
             type: "string",
-            description: "Tokenized card identifier",
+            "x-customer-handle": "card",
+            description: "Card on file to freeze",
           },
         },
         required: ["card_token"],
@@ -113,7 +114,8 @@ export function buildUnsignedVendorCard(options?: {
         properties: {
           card_token: {
             type: "string",
-            description: "Tokenized card identifier",
+            "x-customer-handle": "card",
+            description: "Card on file to replace",
           },
           mailing_address: {
             type: "string",

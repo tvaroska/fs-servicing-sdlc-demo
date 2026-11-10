@@ -23,6 +23,24 @@ from bank.control_plane.store import ControlPlaneStore, utc_now_iso
 
 DEFAULT_CUSTOMERS_PATH = REPO_ROOT / "config" / "customers.yaml"
 
+_ACTION_LABELS: dict[str, tuple[str, str]] = {
+    "address_change": ("an", "address change"),
+    "close_account": ("an", "account closure"),
+    "open_account": ("an", "account opening"),
+    "replace_card": ("a", "card replacement"),
+    "freeze_card": ("a", "card freeze"),
+    "mail_hold": ("a", "mail hold"),
+}
+
+
+def _humanize_action(action: str) -> tuple[str, str]:
+    clean = str(action or "").strip()
+    if clean in _ACTION_LABELS:
+        return _ACTION_LABELS[clean]
+    label = clean.replace("_", " ") or "banking"
+    art = "an" if label[:1].lower() in {"a", "e", "i", "o", "u"} else "a"
+    return art, label
+
 
 def _lookup_customer_contact(
     customer_id: str,
@@ -127,13 +145,14 @@ async def send_approval_otp(
     contact = _lookup_customer_contact(str(row["customer_id"]), store.customers_path)
     phone_str = str(contact["phone"])
     last4_phone = phone_str[-4:] if len(phone_str) >= 4 else phone_str
+    _, action_label = _humanize_action(str(row["action"]))
     await store.deliver_otp_sms(
         request_id=str(row["request_id"]),
         conversation_id=str(row["conversation_id"]),
         phone=phone_str,
         body=(
-            f"Springfield Savings: Your verification code for {row['action']} is {code}. "
-            "Never share this code."
+            f"Springfield Savings: Your verification code for {action_label} is {code}. "
+            "Never share this code with anyone, including bank staff."
         ),
     )
     await store.send_notice(
@@ -142,7 +161,7 @@ async def send_approval_otp(
         channel="sms",
         destination=phone_str,
         subject="Springfield Savings Verification Code",
-        body=f"Verification code sent to phone ending {last4_phone} for {row['action']}.",
+        body=f"Verification code sent to phone ending {last4_phone} for {action_label}.",
     )
     await store.record_event(
         request_id=str(row["request_id"]),
@@ -330,9 +349,10 @@ async def verify_approval_otp(
         }
 
     contact = _lookup_customer_contact(str(row_snapshot["customer_id"]), store.customers_path)
+    art, action_label = _humanize_action(str(row_snapshot["action"]))
     alert_body = (
-        f"Security alert: 3 unsuccessful verification code attempts blocked a "
-        f"{row_snapshot['action']} request on your Springfield Savings profile."
+        f"Security alert: 3 unsuccessful verification code attempts blocked {art} "
+        f"{action_label} request on your Springfield Savings profile."
     )
     await store.send_notice(
         request_id=str(row_snapshot["request_id"]),

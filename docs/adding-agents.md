@@ -17,31 +17,30 @@ Each skill in `capabilities.extensions[].params.skills[skill_id]` declares:
 | Field | Type | Purpose |
 | :--- | :--- | :--- |
 | `display_name` | `string` | Human-readable label shown in `/services` and approval cards |
-| `risk_tier` | `"low" \| "medium" \| "high" \| "critical"` | Default risk classification surfaced in UI and catalog review |
-| `modes` | `list["prepare" \| "execute"]` | Supported two-phase servicing protocol stages (defaults to `["prepare", "execute"]`) |
+| `risk_tier` | `"low" \| "medium" \| "high" \| "critical"` | Default risk classification surfaced in catalog review |
+| `modes` | `list["chat" \| "form"]` | Supported customer entry channels (defaults to `["chat", "form"]`) |
 | `data_scope` | `list[string]` | Allowed field names when routed outside the bank via `bank/egress` |
 | `disclosure` | `string` (optional) | Disclosure ID (e.g., `savings-v1`) displayed before customer consent |
 | `input_schema` | JSON Schema `object` | Strict parameter schema (**never** include `customer_id`; mark account/card handles with `x-customer-handle: "account"` or `"card"`) |
 
 ### 1.2 Two-Phase Execution (`prepare` and `execute`)
 
-`bank/orchestrator` sends request-level metadata (`SendMessageRequest.metadata`) under `fs.*`:
+`bank/orchestrator` sends `ServicingPayload` (`mode`, `skill`, `values`) inside a message `DataPart` and attaches request-level metadata (`SendMessageRequest.metadata`) under `fs.*`:
 
-- `fs.mode`: `"prepare"` or `"execute"`
+- `fs.identity`: Ed25519 JWS (`x-fs-identity`) for internal specialists (stripped by `bank/egress` for external vendors)
+- `fs.approval`: Single-use Ed25519 JWS (`x-fs-approval`) on `"execute"` when required by `config/policy.yaml`
 - `fs.request_id`: `req_<ulid>` correlation ID
 - `fs.conversation_id`: `conv_<ulid>` session ID
-- `fs.identity_token`: Ed25519 JWS (`x-fs-identity`) for internal specialists (stripped by `bank/egress` for external vendors)
-- `fs.approval_token`: Single-use Ed25519 JWS (`x-fs-approval-token`) on `"execute"` when required by `config/policy.yaml`
 
 Your specialist returns a `DataPart` matching `ServiceResult` (`bank/common/servicing.py`):
 
-- On **`prepare`**:
+- On **`prepare` (`payload.mode == "prepare"`)**:
   - `status="input_required"` + `question` -> asks the customer a clarifying question on the same `specialist_task_id`.
   - `status="ready"` + canonical `values` + `facts` -> ready for policy evaluation and customer/staff sign-off.
-  - `status="refused"` + `code` + `reason` -> deterministic validation or business-rule refusal.
-- On **`execute`**:
-  - Verify `fs.approval_token` (`verify_approval_token` with `expected_action` and `expected_values`) whenever policy requires approval.
-  - Call `bank/core` passing `x-fs-agent-key`, `x-fs-identity`, `x-fs-approval-token`, `x-fs-request-id`, and `x-fs-idempotency-step`.
+  - `status="refused"` + `code` + `errors` -> deterministic validation or business-rule refusal.
+- On **`execute` (`payload.mode == "execute"`)**:
+  - Verify `fs.approval` (`verify_approval_token` with `expected_action` and `expected_values`) whenever policy requires approval.
+  - Call `bank/core` passing `x-fs-agent-key`, `x-fs-identity`, `x-fs-approval`, `x-fs-request-id`, and `x-fs-idempotency-step`.
   - Return `status="completed"` with `receipt`.
 
 ---
@@ -74,9 +73,9 @@ Your specialist returns a `DataPart` matching `ServiceResult` (`bank/common/serv
 2. **Authenticate Bank Egress Calls & Expose `/reconciliation`:**
    - Require the shared vendor credential on inbound A2A calls (`Authorization: Bearer <credential>` attached by `bank/egress`).
    - Store state against opaque tokens (`card_token`, `vcall_<ulid>`) — never accept raw PANs or bank `customer_id`s.
-   - Optionally expose a read-only reconciliation summary (`GET /reconciliation`) so `scripts/auditor_check.py` can cross-check bank records against vendor state.
+   - Expose a read-only reconciliation summary (`GET /reconciliation`) so `scripts/auditor_check.py` (routing via `bank/egress`) can cross-check bank records against vendor state.
 3. **Allowlist the Route in `config/egress.yaml`:**
-   - Add the vendor destination and permitted caller (`orchestrator`) in [`config/egress.yaml`](../config/egress.yaml). Any unlisted destination or unapproved field is blocked with `403` and recorded as `blocked_attempt`.
+   - Add the vendor destination and permitted callers (`orchestrator`, `auditor`) in [`config/egress.yaml`](../config/egress.yaml). Any unlisted destination or unapproved field is refused with `403` and recorded as `blocked_attempt`.
 4. **Onboard via Four-Eyes Catalog Review (`/staff/catalog`):**
    - Upload the signed JSON Agent Card in `/staff/catalog` (or via `POST /catalog/vendor-cards`).
    - Sign in as `dana` (`risk`) to assign per-skill `approved_scopes` (for example, granting `mailing_address` to `replace_card` only, never `*`).

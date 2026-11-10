@@ -170,6 +170,7 @@ export interface ApprovalCard {
   callback_required?: boolean;
   required_steps: string[];
   completed_steps: Array<string | CompletedStepEntry>;
+  reused_otp?: boolean;
   status?: string;
   display?: Record<string, unknown>;
 }
@@ -244,6 +245,8 @@ export interface StaffApprovalItem {
   request_id: string;
   conversation_id?: string;
   customer_id: string;
+  customer_name?: string;
+  customer_phone?: string;
   specialist: string;
   action: string;
   values: Record<string, unknown>;
@@ -262,6 +265,8 @@ export interface StaffHandoffItem {
   request_id: string;
   conversation_id: string;
   customer_id: string;
+  customer_name?: string;
+  customer_phone?: string;
   tag: string;
   summary: string;
   details: Record<string, unknown>;
@@ -301,6 +306,7 @@ export interface AuditorRequestSummary {
   request_id: string;
   conversation_id: string;
   started_at: string;
+  scenario?: string;
   event_count: number;
   model_calls: number;
   outside_calls: number;
@@ -329,6 +335,8 @@ export interface AuditorCheckReport {
   overshared_calls: string[];
   versions_stamped: boolean;
   unstamped_events_count: number;
+  baseline_approvals_count?: number;
+  four_eyes_approvals_count?: number;
   blocked_bypasses: number;
   otp_lockouts: number;
   handoffs_opened: number;

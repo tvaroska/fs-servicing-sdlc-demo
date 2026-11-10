@@ -37,7 +37,39 @@ export function SchemaForm({
     if (schema) {
       for (const [key, prop] of Object.entries(schema.properties)) {
         if (isInternalSchemaField(key, prop)) continue;
-        if (prop.default !== undefined) initial[key] = String(prop.default);
+        if (prop.default !== undefined) {
+          initial[key] = String(prop.default);
+          continue;
+        }
+        const handleKind =
+          prop["x-customer-handle"] ||
+          (key === "card_token"
+            ? "card"
+            : key === "account" ||
+                key === "payout_account" ||
+                key === "funding_account"
+              ? "account"
+              : undefined);
+        if (
+          handleKind === "card" &&
+          customer?.cards &&
+          customer.cards.length > 0
+        ) {
+          const c =
+            customer.cards.find((item) => item.type === "credit") ||
+            customer.cards[0];
+          initial[key] = `${c.type} card ending ${c.last4}`;
+        } else if (
+          handleKind === "account" &&
+          customer?.accounts &&
+          customer.accounts.length > 0
+        ) {
+          const acc =
+            key === "payout_account" && customer.accounts.length > 1
+              ? customer.accounts[1]
+              : customer.accounts[0];
+          initial[key] = `${acc.type} ending ${acc.account_id.slice(-4)}`;
+        }
       }
     }
     return initial;
@@ -96,7 +128,114 @@ export function SchemaForm({
       )}
       {fields.map(([key, prop]) => {
         const required = schema.required?.includes(key) ?? false;
-        const label = prop.description || key;
+        const label =
+          key === "card_token"
+            ? "Select card on file"
+            : prop.description ||
+              key
+                .replace(/_/g, " ")
+                .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+        const handleKind =
+          prop["x-customer-handle"] ||
+          (key === "card_token"
+            ? "card"
+            : key === "account" ||
+                key === "payout_account" ||
+                key === "funding_account"
+              ? "account"
+              : undefined);
+
+        if (handleKind === "card" && customer?.cards && customer.cards.length > 0) {
+          const cardOptions = customer.cards.map((c) => ({
+            value: `${c.type} card ending ${c.last4}`,
+            label: `${c.type.charAt(0).toUpperCase() + c.type.slice(1)} card ending ${c.last4} (${c.status})`,
+          }));
+          const selectedCardLabel = cardOptions.find(
+            (opt) => opt.value === values[key]
+          )?.label;
+          return (
+            <div key={key} className="space-y-2">
+              <Label>
+                {label}
+                {required && <span className="text-destructive ml-1">*</span>}
+              </Label>
+              <Select
+                value={values[key] || ""}
+                onValueChange={(v) => {
+                  if (v) setValue(key, v);
+                }}
+                required={required}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select card on file">
+                    {selectedCardLabel || "Select card on file"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {cardOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          );
+        }
+
+        if (
+          handleKind === "account" &&
+          customer?.accounts &&
+          customer.accounts.length > 0
+        ) {
+          const accountOptions = customer.accounts.map((acc) => {
+            const last4 = acc.account_id.slice(-4);
+            const handleVal = `${acc.type} ending ${last4}`;
+            const balNum = Number(acc.balance);
+            const balFormatted = Number.isNaN(balNum)
+              ? String(acc.balance)
+              : `$${balNum.toLocaleString("en-US", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`;
+            return {
+              value: handleVal,
+              label: `${acc.type.charAt(0).toUpperCase() + acc.type.slice(1)} ending ${last4} (${balFormatted})`,
+            };
+          });
+          const selectedAccountLabel = accountOptions.find(
+            (opt) => opt.value === values[key]
+          )?.label;
+          return (
+            <div key={key} className="space-y-2">
+              <Label>
+                {label}
+                {required && <span className="text-destructive ml-1">*</span>}
+              </Label>
+              <Select
+                value={values[key] || ""}
+                onValueChange={(v) => {
+                  if (v) setValue(key, v);
+                }}
+                required={required}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select account on file">
+                    {selectedAccountLabel || "Select account on file"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {accountOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          );
+        }
 
         if (prop.type === "boolean") {
           return (
@@ -114,6 +253,8 @@ export function SchemaForm({
         }
 
         if (prop.enum) {
+          const visibleEnum = prop.enum.filter((opt) => opt !== "dormant");
+          const humanKey = key.replace(/_/g, " ");
           return (
             <div key={key} className="space-y-2">
               <Label>
@@ -128,14 +269,22 @@ export function SchemaForm({
                 required={required}
               >
                 <SelectTrigger>
-                  <SelectValue placeholder={`Select ${key}`} />
+                  <SelectValue placeholder={`Select ${humanKey}`} />
                 </SelectTrigger>
                 <SelectContent>
-                  {prop.enum.map((opt) => (
-                    <SelectItem key={opt} value={opt}>
-                      {opt}
-                    </SelectItem>
-                  ))}
+                  {visibleEnum.map((opt) => {
+                    const optLabel =
+                      opt === "voluntary"
+                        ? "Voluntary closure"
+                        : opt === "fraud"
+                          ? "Report fraud or unauthorized activity"
+                          : opt.charAt(0).toUpperCase() + opt.slice(1);
+                    return (
+                      <SelectItem key={opt} value={opt}>
+                        {optLabel}
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
             </div>
@@ -159,7 +308,7 @@ export function SchemaForm({
               }
               value={values[key] || ""}
               onChange={(e) => setValue(key, e.target.value)}
-              placeholder={prop.description}
+              placeholder={label}
               required={required}
               min={prop.minimum}
               pattern={prop.pattern}

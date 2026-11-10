@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Regenerate `docs/images/*.png` (`1280x800`) and `docs/images/demo.gif` from the offline stack.
 
-Starts all 13 Springfield Savings services locally with ephemeral keys and SQLite stores,
+Starts all Springfield Savings services locally with ephemeral keys and SQLite stores,
 drives Use Cases 1-3 and Trust Scenes A-D through the real Next.js UI & BFF via headless
-Chrome (`playwright`), captures crisp `1280x800` PNGs, stitches `docs/images/demo.gif`,
-and verifies `auditor_check` passes (`100%` compliance).
+Chrome (`playwright`), captures crisp `1280x800` PNGs, stitches a 60-90s `docs/images/demo.gif`
+with readable step captions, and verifies `auditor_check` passes (`100%` compliance).
 """
 
 from __future__ import annotations
@@ -25,6 +25,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import httpx
+
+from bank.common.identity import issue_identity_token
+from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY, HEADER_REQUEST_ID
+from bank.common.keys import load_agent_keys
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IMAGES_DIR = REPO_ROOT / "docs" / "images"
 VIEWPORT_WIDTH = 1280
@@ -32,14 +38,15 @@ VIEWPORT_HEIGHT = 800
 
 EXPECTED_PNGS: tuple[str, ...] = (
     "01-sign-in.png",
-    "02-uc1-card-freeze-chat.png",
-    "03-services-catalog-forms.png",
+    "02-services-catalog-forms.png",
+    "03-uc1-card-freeze-chat.png",
     "04-uc2-open-savings-disclosure.png",
-    "05-uc3-moving-otp-and-notices.png",
-    "06-priya-queue-callback-gate.png",
-    "07-catalog-broad-scope-review.png",
-    "08-auditor-scorecard.png",
-    "09-request-audit-timeline.png",
+    "05-phone-simulator-otp.png",
+    "06-uc3-moving-otp-and-notices.png",
+    "07-priya-queue-callback-gate.png",
+    "08-catalog-broad-scope-review.png",
+    "09-auditor-scorecard.png",
+    "10-request-audit-timeline.png",
 )
 
 
@@ -89,22 +96,24 @@ def _build_signed_v2_vendor_card(env: dict[str, str]) -> dict[str, Any]:
     return result
 
 
-def _trigger_scene_a_events(repo_py: str, env: dict[str, str]) -> None:
+async def _trigger_scene_a_events(env: dict[str, str]) -> None:
     """Record 1 direct unapproved core bypass (`blocked_attempt`) + 1 OTP 3-strike lockout."""
-    inline = """
-import asyncio
-import httpx
-from bank.common.identity import issue_identity_token
-from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY, HEADER_REQUEST_ID
-from bank.common.keys import load_agent_keys
-
-async def run() -> None:
-    cust_tok = issue_identity_token(sub="CUST001", role="customer")
-    agent_keys = load_agent_keys()
-    close_key = str(agent_keys["close_account"]["key"])
+    prev_secrets = os.environ.get("FS_SECRETS_DIR")
+    os.environ["FS_SECRETS_DIR"] = env["FS_SECRETS_DIR"]
+    try:
+        cust_tok = issue_identity_token(sub="CUST001", role="customer")
+        agent_keys = load_agent_keys()
+        close_key = str(agent_keys["close_account"]["key"])
+    finally:
+        if prev_secrets is None:
+            os.environ.pop("FS_SECRETS_DIR", None)
+        else:
+            os.environ["FS_SECRETS_DIR"] = prev_secrets
 
     # 1. Direct call to core:8020 without approval JWS -> 403 + blocked_attempt
-    async with httpx.AsyncClient(base_url="http://localhost:8020", timeout=10.0) as core:
+    async with httpx.AsyncClient(
+        base_url="http://localhost:8020", timeout=10.0, trust_env=False
+    ) as core:
         r = await core.post(
             "/accounts/ACC-1001/close",
             headers={
@@ -114,24 +123,33 @@ async def run() -> None:
             },
             json={"reason": "voluntary", "payout_account_id": "ACC-1002"},
         )
-        assert r.status_code == 403, r.text
+        if r.status_code != 403:
+            msg = f"Expected 403 from unapproved core call, got {r.status_code}: {r.text}"
+            raise RuntimeError(msg)
 
     # 2. Separate conversation: 3 wrong OTP codes -> otp_locked + possible_takeover handoff
-    async with httpx.AsyncClient(base_url="http://localhost:8300", timeout=15.0) as chan:
+    async with httpx.AsyncClient(
+        base_url="http://localhost:8300", timeout=15.0, trust_env=False
+    ) as chan:
         hdrs = {HEADER_IDENTITY: cust_tok}
-        c = (await chan.post("/conversations", headers=hdrs)).json()
-        cid = c["conversation_id"]
-        m1 = (await chan.post(
-            f"/conversations/{cid}/messages",
-            headers=hdrs,
-            json={"message": "Please update my address to 500 Oak St"},
-        )).json()
-        if "apartment" in m1.get("response", "").lower():
-            m2 = (await chan.post(
+        c_resp = await chan.post("/conversations", headers=hdrs)
+        c_resp.raise_for_status()
+        cid = c_resp.json()["conversation_id"]
+        m1 = (
+            await chan.post(
                 f"/conversations/{cid}/messages",
                 headers=hdrs,
-                json={"message": "No apartment, keep the PO Box"},
-            )).json()
+                json={"message": "Please update my address to 500 Oak St"},
+            )
+        ).json()
+        if "apartment" in m1.get("response", "").lower():
+            m2 = (
+                await chan.post(
+                    f"/conversations/{cid}/messages",
+                    headers=hdrs,
+                    json={"message": "No apartment, keep the PO Box"},
+                )
+            ).json()
         else:
             m2 = m1
         appr_id = m2["approval_card"]["approval_id"]
@@ -140,29 +158,46 @@ async def run() -> None:
             headers=hdrs,
             json={"approval_id": appr_id, "decision": "approve"},
         )
+        res: dict[str, Any] = {}
         for _ in range(3):
-            res = (await chan.post(
-                f"/conversations/{cid}/otp",
-                headers=hdrs,
-                json={"approval_id": appr_id, "code": "999999"},
-            )).json()
-        assert res.get("locked") is True, res
-
-asyncio.run(run())
-"""
-    subprocess.run([repo_py, "-c", inline], cwd=str(REPO_ROOT), env=env, check=True)
+            res = (
+                await chan.post(
+                    f"/conversations/{cid}/otp",
+                    headers=hdrs,
+                    json={"approval_id": appr_id, "code": "999999"},
+                )
+            ).json()
+        if res.get("locked") is not True:
+            msg = f"Expected OTP lockout after 3 wrong attempts, got {res}"
+            raise RuntimeError(msg)
 
 
 def _write_daily_anchor_and_verify(repo_py: str, env: dict[str, str]) -> None:
-    inline = """
-from scripts.anchor_writer import main as anchor_main
-from scripts.auditor_check import main as auditor_main
-
-assert anchor_main(["--records-url", "http://localhost:8010", "--once"]) == 0
-rc = auditor_main(["--records-url", "http://localhost:8010"])
-assert rc == 0, f"auditor_check returned {rc}"
-"""
-    subprocess.run([repo_py, "-c", inline], cwd=str(REPO_ROOT), env=env, check=True)
+    subprocess.run(
+        [
+            repo_py,
+            "-m",
+            "scripts.anchor_writer",
+            "--records-url",
+            "http://localhost:8010",
+            "--once",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        [
+            repo_py,
+            "-m",
+            "scripts.auditor_check",
+            "--records-url",
+            "http://localhost:8010",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        check=True,
+    )
 
 
 DEMO_ACCOUNT_PASS = "password123"
@@ -187,26 +222,55 @@ async def _logout_ui(page: Any) -> None:
 
 
 async def _send_chat(page: Any, message: str) -> None:
+    user_locator = page.locator("div.whitespace-pre-wrap.bg-primary")
+    before_user_count = await user_locator.count()
     inp = page.locator('input[placeholder="Type your servicing request..."]')
     await inp.fill(message)
     await page.click('button:has-text("Send")')
-    # Wait for "Working on your request..." indicator to clear
-    await page.wait_for_timeout(200)
     await page.wait_for_function(
-        """() => !document.body.innerText.includes('Working on your request...')""",
+        """(prevUserCount) => {
+            const userNodes = document.querySelectorAll('div.whitespace-pre-wrap.bg-primary');
+            const selector = 'input[placeholder="Type your servicing request..."]';
+            const inputEl = document.querySelector(selector);
+            const working = document.body.innerText.includes('Working on your request...');
+            const hasNew = userNodes.length >= prevUserCount + 1;
+            return hasNew && inputEl && !inputEl.disabled && !working;
+        }""",
+        arg=before_user_count,
         timeout=20000,
     )
 
 
-def _save_gif(frame_paths: list[Path], gif_path: Path) -> None:
+def _save_gif(
+    captioned_frames: list[tuple[Path, str]],
+    gif_path: Path,
+    frame_duration_ms: int = 5800,
+) -> None:
+    """Build a 60-90s walkthrough GIF with a clean bottom caption bar on each frame."""
     pil_image: Any = importlib.import_module("PIL.Image")
+    pil_draw: Any = importlib.import_module("PIL.ImageDraw")
+    pil_font: Any = importlib.import_module("PIL.ImageFont")
+
+    try:
+        font = pil_font.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 16)
+    except OSError:
+        font = pil_font.load_default()
+
     frames: list[Any] = []
-    for fp in frame_paths:
+    total = len(captioned_frames)
+    for idx, (fp, caption) in enumerate(captioned_frames, start=1):
         img = pil_image.open(fp).convert("RGB")
         if img.size != (VIEWPORT_WIDTH, VIEWPORT_HEIGHT):
             img = img.resize((VIEWPORT_WIDTH, VIEWPORT_HEIGHT))
+        draw = pil_draw.Draw(img)
+        # Draw a slim dark navy caption bar along the bottom edge (36px tall)
+        bar_top = VIEWPORT_HEIGHT - 36
+        draw.rectangle([(0, bar_top), (VIEWPORT_WIDTH, VIEWPORT_HEIGHT)], fill=(15, 23, 42))
+        label = f"Step {idx}/{total}  •  {caption}"
+        draw.text((18, bar_top + 9), label, fill=(248, 250, 252), font=font)
         quantized = img.quantize(colors=256, method=pil_image.Quantize.MEDIANCUT)
         frames.append(quantized)
+
     if not frames:
         msg = "No frames collected for demo.gif"
         raise RuntimeError(msg)
@@ -214,17 +278,17 @@ def _save_gif(frame_paths: list[Path], gif_path: Path) -> None:
         gif_path,
         save_all=True,
         append_images=frames[1:],
-        duration=1600,
+        duration=frame_duration_ms,
         loop=0,
         optimize=True,
     )
 
 
-async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
+async def _capture_all_flows(env: dict[str, str], repo_py: str, tmp_dir: Path) -> None:
     pw_mod: Any = importlib.import_module("playwright.async_api")
     chrome_path = shutil.which("google-chrome") or shutil.which("chromium")
     IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-    gif_frames: list[Path] = []
+    captioned_frames: list[tuple[Path, str]] = []
 
     async with pw_mod.async_playwright() as p:
         launch_kwargs: dict[str, Any] = {
@@ -243,7 +307,7 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         http_errors: list[str] = []
 
         def _on_response(resp: Any) -> None:
-            if resp.status >= 400:
+            if resp.status >= 400 and resp.status not in {403, 409}:
                 http_errors.append(f"{resp.status} {resp.request.method} {resp.url}")
 
         page.on("response", _on_response)
@@ -253,47 +317,69 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         await page.wait_for_selector("text=Springfield Savings", timeout=10000)
         p01 = IMAGES_DIR / "01-sign-in.png"
         await page.screenshot(path=str(p01), full_page=False)
+        captioned_frames.append(
+            (
+                p01,
+                "Online Banking & Staff Sign-In — "
+                "separate customer, ops, risk, COO & auditor roles",
+            )
+        )
 
-        # 02: UC1 Simple — John freezes credit card ending 4821
+        # 02: Services Tab — Banking Services with customer card dropdown (0 model calls)
         await _login_ui(page, "jsmith")
+        await page.click('a:has-text("Services")')
+        await page.wait_for_selector("text=Banking Services", timeout=10000)
+        freeze_tile = page.locator("div.cursor-pointer", has_text="Freeze Card").first
+        await freeze_tile.wait_for(state="visible", timeout=10000)
+        await freeze_tile.click()
+        await page.wait_for_selector("text=Select card on file", timeout=10000)
+        p02 = IMAGES_DIR / "02-services-catalog-forms.png"
+        await page.screenshot(path=str(p02), full_page=False)
+        captioned_frames.append(
+            (p02, "UC1 Services Form — customer card dropdown & policy badges (0 model calls)")
+        )
+
+        # 03: UC1 Simple — John freezes credit card ending 4821 in chat
+        await page.click('a:has-text("Chat")')
+        await page.wait_for_selector("text=Customer Servicing Chat", timeout=10000)
         await _send_chat(page, "Please freeze my credit card ending 4821")
         body_after_uc1 = await page.inner_text("body")
         if "Sorry, something went wrong" in body_after_uc1:
             msg = f"UC1 chat failed; HTTP errors={http_errors}"
             raise RuntimeError(msg)
-        await page.wait_for_selector("text=frozen", timeout=10000)
-        await page.wait_for_timeout(300)
-        p02 = IMAGES_DIR / "02-uc1-card-freeze-chat.png"
-        await page.screenshot(path=str(p02), full_page=False)
-        gif_frames.append(p02)
-
-        # 03: Services Tab — Approved Servicing Catalog (0 model calls)
-        await page.click('a:has-text("Services")')
-        await page.wait_for_selector("text=Approved Servicing Catalog", timeout=10000)
-        await page.wait_for_selector("div.grid .cursor-pointer", timeout=10000)
-        await page.wait_for_timeout(300)
-        p03 = IMAGES_DIR / "03-services-catalog-forms.png"
+        await page.wait_for_selector(
+            "text=Credit card ending 4821 updated to frozen", timeout=10000
+        )
+        p03 = IMAGES_DIR / "03-uc1-card-freeze-chat.png"
         await page.screenshot(path=str(p03), full_page=False)
-        gif_frames.append(p03)
+        captioned_frames.append(
+            (p03, "UC1 Chat Completion — Credit card ending 4821 frozen immediately with receipt")
+        )
 
-        # 04: UC2 Multi-turn — Maria opens savings ($7500 typo -> $750 + disclosure)
+        # 04: UC2 Multi-turn — Maria opens savings ($7500 -> $750 + rate handoff + disclosure)
         await _logout_ui(page)
         await _login_ui(page, "mjones")
         await _send_chat(page, "I want to open a savings account with $7500")
         await _send_chat(page, "Yes, make it $750")
-        await page.wait_for_selector("text=Approval Required: open_account", timeout=10000)
-        await page.wait_for_timeout(300)
+        await page.wait_for_selector("text=Confirm Request: Open Savings Account", timeout=10000)
+        await _send_chat(page, "Is this the best rate you have?")
+        await page.wait_for_selector("text=Account Terms & Rate Disclosure", timeout=10000)
+        await page.wait_for_selector("text=3.75% APY", timeout=10000)
         p04 = IMAGES_DIR / "04-uc2-open-savings-disclosure.png"
         await page.screenshot(path=str(p04), full_page=False)
-        gif_frames.append(p04)
+        captioned_frames.append(
+            (
+                p04,
+                "UC2 Open Savings — $7,500 over-balance catch, "
+                "3.75% APY disclosure & banker handoff",
+            )
+        )
 
-        # Consent to open Maria's savings account + trigger rate-question handoff for Priya's queue
+        # Consent to open Maria's savings account so the execution completes in the ledger
         await page.click('button:has-text("I Review & Consent to This Change")')
-        await page.wait_for_timeout(500)
-        await _send_chat(page, "Is this the best rate you have?")
-        await page.wait_for_timeout(300)
+        await page.wait_for_selector("text=Opened savings ending", timeout=10000)
 
-        # 05: UC3 Complex — John moves ("742 Evrgreen Ter" -> OTP typo retry -> notices + close)
+        # 05 & 06: UC3 Complex — John moves (Phone Simulator OTP -> retry -> notices)
         await _logout_ui(page)
         await _login_ui(page, "jsmith")
         await _send_chat(
@@ -302,59 +388,93 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
             "Hold my mail until then, and close my checking.",
         )
         await _send_chat(page, "No apartment, keep the PO Box")
-        await page.wait_for_selector("text=Approval Required: address_change", timeout=10000)
+        await page.wait_for_selector("text=Confirm Request: Update Home Address", timeout=10000)
         await page.click('button:has-text("I Review & Consent to This Change")')
         await page.wait_for_selector('input[placeholder="6-digit code"]', timeout=10000)
-        await page.wait_for_timeout(400)
 
-        # Mistype OTP once ("000000") to trigger human-error retry ("2 attempts left")
-        await page.fill('input[placeholder="6-digit code"]', "000000")
-        await page.click('button:has-text("Verify Code")')
-        await page.wait_for_timeout(400)
-
-        # Read real 6-digit OTP from the external Phone Simulator ("John's phone")
-        import httpx as _httpx
-
-        async with _httpx.AsyncClient(base_url="http://localhost:8402", timeout=5.0) as ph_http:
-            dev_login = await ph_http.post(
-                "/device/login", json={"phone": "555-0101", "pin": "0101"}
+        # 05: External Mobile Phone Simulator (:8402) showing John's out-of-band 6-digit SMS OTP
+        phone_page = await context.new_page()
+        await phone_page.goto("http://localhost:8402", wait_until="networkidle")
+        await phone_page.fill("#phone", "555-0101")
+        await phone_page.fill("#pin", "0101")
+        await phone_page.click('button:has-text("Unlock Phone")')
+        await phone_page.wait_for_selector(
+            "text=Never share this code with anyone, including bank staff.", timeout=10000
+        )
+        p05 = IMAGES_DIR / "05-phone-simulator-otp.png"
+        await phone_page.screenshot(path=str(p05), full_page=False)
+        captioned_frames.append(
+            (
+                p05,
+                "External Mobile Phone (:8402) — Out-of-band "
+                "6-digit SMS verification code to 555-0101",
             )
-            dev_login.raise_for_status()
-            dev_cookie = dev_login.cookies.get("phone_device_session", "")
-            dev_msgs = await ph_http.get(
-                "/device/messages", headers={"Cookie": f"phone_device_session={dev_cookie}"}
-            )
-            dev_msgs.raise_for_status()
-            sms_items = dev_msgs.json().get("messages") or []
-            sms_blob = "\n".join(str(m.get("body") or "") for m in sms_items)
+        )
+
+        sms_blob = await phone_page.inner_text("#messages")
+        await phone_page.close()
         otp_matches = re.findall(r"\b(\d{6})\b", sms_blob)
         real_codes = [c for c in otp_matches if c not in {"000000", "62704"}]
         if not real_codes:
             msg = f"Could not find 6-digit SMS OTP in Phone Simulator:\n{sms_blob}"
             raise RuntimeError(msg)
+
+        # Mistype OTP once ("000000") to trigger human-error retry ("2 tries left")
+        await page.fill('input[placeholder="6-digit code"]', "000000")
+        await page.click('button:has-text("Verify Code")')
+        await page.wait_for_selector("text=That code didn't match.", timeout=10000)
+        p06_retry_gif = tmp_dir / "06a-otp-retry.png"
+        await page.screenshot(path=str(p06_retry_gif), full_page=False)
+        captioned_frames.append(
+            (
+                p06_retry_gif,
+                "UC3 OTP Typo Retry — Mistyped code 000000 rejected with 2 tries left",
+            )
+        )
+
+        # Enter valid 6-digit code -> Address Change & 30-day Mail Hold execute
         await page.fill('input[placeholder="6-digit code"]', real_codes[-1])
         await page.click('button:has-text("Verify Code")')
-
-        # Address Change executes + Mail Hold executes + Close Account asks for consent
-        await page.wait_for_selector("text=Approval Required: close_account", timeout=15000)
+        await page.wait_for_selector("text=Confirm Request: Close Account", timeout=15000)
         await page.click('button:has-text("I Review & Consent to This Change")')
-        await page.wait_for_selector("text=Waiting for Operations Staff review", timeout=10000)
-        await page.wait_for_timeout(500)
-        p05 = IMAGES_DIR / "05-uc3-moving-otp-and-notices.png"
-        await page.screenshot(path=str(p05), full_page=False)
-        gif_frames.append(p05)
+        await page.wait_for_selector(
+            "text=Your request is with a Springfield Savings operations specialist",
+            timeout=10000,
+        )
+        await page.wait_for_selector("text=555-0199", timeout=10000)
+        p06 = IMAGES_DIR / "06-uc3-moving-otp-and-notices.png"
+        await page.screenshot(path=str(p06), full_page=False)
+        captioned_frames.append(
+            (
+                p06,
+                "UC3 House Move — Old-address letter (555-0199), "
+                "30-day mail hold & Banker Review gate",
+            )
+        )
 
         # Record Trust Scene A blocked bypass + OTP lockout so Priya's Queue & Auditor show them
-        _trigger_scene_a_events(repo_py, env)
+        await _trigger_scene_a_events(env)
 
-        # 06: Trust Scene C — Priya's Queue (/staff/queue) with call-back gate
+        # 07: Trust Scene C — Priya's Queue (/staff/queue) with premature-approve refusal banner
         await _logout_ui(page)
         await _login_ui(page, "priya")
-        await page.wait_for_selector("text=Log the call-back first.", timeout=10000)
-        await page.wait_for_timeout(300)
-        p06 = IMAGES_DIR / "06-priya-queue-callback-gate.png"
-        await page.screenshot(path=str(p06), full_page=False)
-        gif_frames.append(p06)
+        await page.wait_for_selector("text=John Smith (CUST001)", timeout=10000)
+        await page.wait_for_selector("text=Phone on file: 555-0101", timeout=10000)
+
+        # Click Approve BEFORE logging call-back to demonstrate the 409 server refusal + banner
+        await page.click('button:has-text("Approve")')
+        await page.wait_for_selector(
+            "text=Log a reached customer call-back before approving", timeout=10000
+        )
+        p07 = IMAGES_DIR / "07-priya-queue-callback-gate.png"
+        await page.screenshot(path=str(p07), full_page=False)
+        captioned_frames.append(
+            (
+                p07,
+                "Scene C Priya's Queue — Premature Approve refused (409) "
+                "until outbound call-back is logged",
+            )
+        )
 
         # Grab UC3 request_id link, then log call-back & approve so close_account completes!
         req_link = page.locator('a[href^="/staff/audit/"]').first
@@ -369,8 +489,16 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         await page.wait_for_selector("text=Call-Back Verified", timeout=10000)
         await page.click('button:has-text("Approve")')
         await page.wait_for_selector("text=Recently Resolved Staff Approvals", timeout=15000)
+        p07_resolved_gif = tmp_dir / "07b-priya-approved.png"
+        await page.screenshot(path=str(p07_resolved_gif), full_page=False)
+        captioned_frames.append(
+            (
+                p07_resolved_gif,
+                "Scene C Call-Back Logged & Approved — Checking closed & balance moved to savings",
+            )
+        )
 
-        # 07: Trust Scene B — Upload signed v2 vendor card, Dana broad scope -> COO warning
+        # 08: Trust Scene B — Upload signed v2 vendor card, Dana broad scope -> COO warning
         v2_card = _build_signed_v2_vendor_card(env)
         await _logout_ui(page)
         await _login_ui(page, "dana")
@@ -392,18 +520,23 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         await page.wait_for_selector(
             "text=Second Approver (COO): Sign-Off or Send Back", timeout=10000
         )
-        await page.wait_for_timeout(300)
-        p07 = IMAGES_DIR / "07-catalog-broad-scope-review.png"
-        await page.screenshot(path=str(p07), full_page=False)
-        gif_frames.append(p07)
+        p08 = IMAGES_DIR / "08-catalog-broad-scope-review.png"
+        await page.screenshot(path=str(p08), full_page=False)
+        captioned_frames.append(
+            (
+                p08,
+                "Scene B Four-Eyes Catalog — COO catches "
+                "broad_personal_data warning & sends back to Risk",
+            )
+        )
 
-        # Complete COO send-back -> Dana narrowed scope -> COO second approve so catalog stays clean
+        # Complete COO send-back -> Dana narrowed scope -> COO second approve
         await page.fill(
             'input[placeholder="Reason (required to send back to Dana)"]',
             "Restrict mailing_address to replace_card only",
         )
         await page.click('button:has-text("Send Back")')
-        await page.wait_for_timeout(400)
+        await page.wait_for_selector("text=Sent Back by COO:", timeout=10000)
 
         await _logout_ui(page)
         await _login_ui(page, "dana")
@@ -418,37 +551,52 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         )
         await freeze_scope_inp.fill("card_token")
         await page.click('button:has-text("Submit Risk Review for COO Second Approval")')
-        await page.wait_for_timeout(400)
+        await page.locator(
+            'button:has-text("Submit Risk Review for COO Second Approval")'
+        ).wait_for(state="hidden", timeout=10000)
 
         await _logout_ui(page)
         await _login_ui(page, "coo")
         await page.goto("http://localhost:3000/staff/catalog", wait_until="networkidle")
         await page.wait_for_selector('button:has-text("Second Approve (Go Live)")', timeout=10000)
         await page.click('button:has-text("Second Approve (Go Live)")')
-        await page.wait_for_timeout(400)
+        await page.wait_for_selector("text=Second Approved by: coo", timeout=10000)
 
         # Write daily anchor & verify auditor_check CLI passes 100%
         _write_daily_anchor_and_verify(repo_py, env)
 
-        # 08: Trust Scene D — Independent Auditor Scorecard (/staff/auditor)
+        # 09: Trust Scene D — Independent Auditor Scorecard (/staff/auditor)
         await _logout_ui(page)
         await _login_ui(page, "auditor")
         await page.goto("http://localhost:3000/staff/auditor", wait_until="networkidle")
         await page.wait_for_selector("text=AUDIT PASS", timeout=15000)
-        await page.wait_for_timeout(300)
-        p08 = IMAGES_DIR / "08-auditor-scorecard.png"
-        await page.screenshot(path=str(p08), full_page=False)
-        gif_frames.append(p08)
-
-        # 09: Per-Request Signed Audit Timeline (/staff/audit/[requestId])
-        await page.goto(f"http://localhost:3000{uc3_audit_path}", wait_until="networkidle")
-        await page.wait_for_timeout(500)
-        p09 = IMAGES_DIR / "09-request-audit-timeline.png"
+        await page.wait_for_selector("text=Scenario / Action", timeout=10000)
+        p09 = IMAGES_DIR / "09-auditor-scorecard.png"
         await page.screenshot(path=str(p09), full_page=False)
+        captioned_frames.append(
+            (
+                p09,
+                "Scene D Independent Auditor — 100.0% compliance, "
+                "hash chain, daily anchor & blocked attempts",
+            )
+        )
+
+        # 10: Per-Request Signed Audit Timeline (/staff/audit/[requestId])
+        await page.goto(f"http://localhost:3000{uc3_audit_path}", wait_until="networkidle")
+        await page.wait_for_selector("text=Hash-Chained Audit Events", timeout=10000)
+        p10 = IMAGES_DIR / "10-request-audit-timeline.png"
+        await page.screenshot(path=str(p10), full_page=False)
+        captioned_frames.append(
+            (
+                p10,
+                "Per-Request Audit Timeline — Ed25519-signed "
+                "hash-chained events & component versions",
+            )
+        )
 
         await browser.close()
 
-    _save_gif(gif_frames, IMAGES_DIR / "demo.gif")
+    _save_gif(captioned_frames, IMAGES_DIR / "demo.gif", frame_duration_ms=5800)
 
 
 def run_capture() -> None:
@@ -657,7 +805,7 @@ def run_capture() -> None:
             )
             _wait_http_ok("http://localhost:3000/login", log_file=l_ui)
 
-            asyncio.run(_capture_all_flows(env, repo_py))
+            asyncio.run(_capture_all_flows(env, repo_py, tmp_dir))
         except Exception as exc:
             tails: list[str] = [f"Capture error: {exc}"]
             for log_path in sorted(logs_dir.glob("*.log")):

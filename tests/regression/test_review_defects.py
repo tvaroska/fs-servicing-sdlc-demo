@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -222,13 +223,15 @@ async def test_p4_validation_error_reaches_customer_on_120_day_mail_hold(
     tmp_path: Path,
 ) -> None:
     """P4: A 120-day mail hold is refused with the specialist's specific validation reason."""
+    start_dt = (date.today() + timedelta(days=7)).isoformat()
+    end_dt = (date.today() + timedelta(days=127)).isoformat()
     llm = ScriptedLlm(
         [
             call_tool_step(
                 "mail_hold",
                 {
-                    "start_date": "2026-04-01",
-                    "end_date": "2026-07-30",
+                    "start_date": start_dt,
+                    "end_date": end_dt,
                     "reason": "Extended travel",
                 },
             ),
@@ -242,7 +245,7 @@ async def test_p4_validation_error_reaches_customer_on_120_day_mail_hold(
 
         resp = await stack.channel_client.post(
             f"/conversations/{conv_id}/messages",
-            json={"message": "Hold my mail from 2026-04-01 to 2026-07-30"},
+            json={"message": f"Hold my mail from {start_dt} to {end_dt}"},
             headers=headers,
         )
         assert resp.status_code == 200

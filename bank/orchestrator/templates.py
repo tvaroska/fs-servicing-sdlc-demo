@@ -8,6 +8,25 @@ from typing import Any
 from bank.common.money import format_money
 
 
+def format_customer_handle(raw: Any, *, acc_type: str | None = None) -> str:
+    """Format an internal account or card identifier into a plain customer handle."""
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if val.startswith("tok_cc_"):
+        return f"credit card ending {val.removeprefix('tok_cc_')}"
+    if val.startswith("tok_deb_"):
+        return f"debit card ending {val.removeprefix('tok_deb_')}"
+    if val.startswith("ACC-"):
+        digits = val.removeprefix("ACC-")
+        last4 = digits[-4:] if len(digits) >= 4 else digits
+        resolved_type = (acc_type or "").strip().lower()
+        if not resolved_type or resolved_type == "account":
+            resolved_type = "checking" if last4.endswith("01") else "savings"
+        return f"{resolved_type} ending {last4}"
+    return val
+
+
 def format_receipt_confirmation(receipt: Mapping[str, Any]) -> str:
     """Format a deterministic confirmation string from a Core Banking `receipt` dict."""
     action = str(receipt.get("action") or "")
@@ -27,17 +46,25 @@ def format_receipt_confirmation(receipt: Mapping[str, Any]) -> str:
         )
 
     if action == "mail_hold":
-        hold = dict(after.get("active_mail_hold") or {})
+        hold = dict(after.get("active_mail_hold") or after)
         start = hold.get("start_date", "")
         end = hold.get("end_date", "")
-        days = hold.get("days", "")
+        raw_days = hold.get("days", "")
+        days = (
+            int(float(raw_days))
+            if isinstance(raw_days, (int, float))
+            or (isinstance(raw_days, str) and raw_days.replace(".", "", 1).isdigit())
+            else raw_days
+        )
         return f"Mail hold active from {start} through {end} ({days} days, Receipt {receipt_id})."
 
     if action == "close_account":
         acc_id = after.get("account_id", "")
+        acc_label = format_customer_handle(acc_id)
         tx_rec = dict(receipt.get("transfer_receipt") or {})
         tx_after = dict(tx_rec.get("after") or {})
         payout_id = after.get("payout_account_id") or tx_after.get("to_account_id") or ""
+        payout_label = format_customer_handle(payout_id)
         amount = (
             tx_after.get("transferred")
             or tx_after.get("amount")
@@ -46,27 +73,31 @@ def format_receipt_confirmation(receipt: Mapping[str, Any]) -> str:
         )
         card_rec = dict(receipt.get("card_cancel_receipt") or {})
         card_id = (card_rec.get("after") or {}).get("card_id")
-        parts = [f"Closed account {acc_id}"]
-        if payout_id and str(amount) not in {"0", "0.00"}:
-            parts.append(f"{format_money(str(amount))} transferred to {payout_id}")
+        parts = [f"Closed {acc_label}"]
+        if payout_label and str(amount) not in {"0", "0.00"}:
+            parts.append(f"{format_money(str(amount))} transferred to {payout_label}")
         if card_id:
-            parts.append(f"debit card {card_id} cancelled")
+            parts.append(f"{format_customer_handle(card_id)} cancelled")
         parts.append(f"Receipt {receipt_id}")
         return f"{parts[0]} ({'; '.join(parts[1:])})."
 
     if action == "open_account":
-        acc_id = after.get("account_id", "")
-        acc_type = after.get("type", "account")
-        bal = after.get("balance", "0.00")
+        opened = dict(after.get("opened_account") or after)
+        acc_id = opened.get("account_id", "")
+        acc_type = opened.get("type", "savings")
+        bal = opened.get("balance", "0.00")
+        acc_label = format_customer_handle(acc_id, acc_type=str(acc_type))
         return (
-            f"Opened {acc_type} account {acc_id} with opening balance "
+            f"Opened {acc_label} with opening balance "
             f"{format_money(str(bal))} (Receipt {receipt_id})."
         )
 
     if action in {"freeze_card", "replace_card"}:
         card_id = after.get("card_id") or after.get("card_token") or ""
+        card_label = format_customer_handle(card_id)
+        cap_label = card_label[:1].upper() + card_label[1:] if card_label else "Card"
         status = after.get("status", action)
-        return f"Card {card_id} updated to {status} (Receipt {receipt_id})."
+        return f"{cap_label} updated to {status} (Receipt {receipt_id})."
 
     return f"Completed {action} (Receipt {receipt_id})."
 
@@ -114,7 +145,7 @@ def format_policy_stop(handoff_tag: str, reasons: list[str] | None = None) -> st
         )
     if handoff_tag == "vendor_unavailable":
         return (
-            "The card servicing vendor is temporarily unavailable. We have routed your "
+            "Card services are temporarily unavailable. We have routed your "
             f"request to an operations specialist who will complete it for you{reason_suffix}."
         )
     return f"Your request has been routed to a specialist for review{reason_suffix}."
