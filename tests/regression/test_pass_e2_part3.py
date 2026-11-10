@@ -234,8 +234,6 @@ async def test_e2_p3_7_compose_e2e_auditor_check_runs_inside_active_event_loop(
             "http://core:8020",
             "--egress-url",
             "http://egress:8030",
-            "--vendor-url",
-            "http://card-vendor:8401",
         ]
     )
     assert rc == 0
