@@ -119,55 +119,98 @@ def generate_ed25519_keypair_pem() -> tuple[bytes, bytes]:
     return priv_pem, pub_pem
 
 
+_PEM_CACHE: dict[Path, tuple[tuple[int, int], bytes]] = {}
+_YAML_CACHE: dict[tuple[str, Path], tuple[tuple[tuple[str, int, int], ...], Any]] = {}
+
+
+def _stat_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _services_dir_signature(base: Path) -> tuple[tuple[str, int, int], ...]:
+    services_dir = base / "services"
+    if not services_dir.is_dir():
+        return ()
+    entries: list[tuple[str, int, int]] = []
+    for p in sorted(services_dir.glob("*.yaml")):
+        sig = _stat_signature(p)
+        if sig is not None:
+            entries.append((p.name, sig[0], sig[1]))
+    return tuple(entries)
+
+
+def _read_cached_pem(path: Path, empty_label: str) -> bytes:
+    resolved = path.resolve()
+    sig = _stat_signature(resolved)
+    if sig is None or not resolved.is_file():
+        _PEM_CACHE.pop(resolved, None)
+        raise _missing_error(path)
+    cached = _PEM_CACHE.get(resolved)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    data = resolved.read_bytes()
+    if not data.strip():
+        raise _missing_error(path, empty_label)
+    _PEM_CACHE[resolved] = (sig, data)
+    return data
+
+
 def load_private_key_pem(name: str, secrets_dir: Path | None = None) -> bytes:
     """Load `<name>.ed25519` from `secrets_dir`, failing closed if missing."""
     base = secrets_dir or get_secrets_dir()
-    path = base / f"{name}.ed25519"
-    if not path.is_file():
-        raise _missing_error(path)
-    data = path.read_bytes()
-    if not data.strip():
-        raise _missing_error(path, "empty private key file")
-    return data
+    return _read_cached_pem(base / f"{name}.ed25519", "empty private key file")
 
 
 def load_public_key_pem(name: str, secrets_dir: Path | None = None) -> bytes:
     """Load `<name>.ed25519.pub` from `secrets_dir`, failing closed if missing."""
     base = secrets_dir or get_secrets_dir()
-    path = base / f"{name}.ed25519.pub"
-    if not path.is_file():
-        raise _missing_error(path)
-    data = path.read_bytes()
-    if not data.strip():
-        raise _missing_error(path, "empty public key file")
-    return data
+    return _read_cached_pem(base / f"{name}.ed25519.pub", "empty public key file")
 
 
 def _iter_scoped_service_bundles(base: Path) -> list[tuple[str, dict[str, Any]]]:
-    services_dir = base / "services"
-    if not services_dir.is_dir():
+    resolved = base.resolve()
+    sig = _services_dir_signature(resolved)
+    if not sig:
         return []
+    cache_key = ("scoped_bundles", resolved)
+    cached = _YAML_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        result_cached: list[tuple[str, dict[str, Any]]] = cached[1]
+        return result_cached
     bundles: list[tuple[str, dict[str, Any]]] = []
-    for p in sorted(services_dir.glob("*.yaml")):
+    for p in sorted((resolved / "services").glob("*.yaml")):
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         if isinstance(raw, dict):
             bundles.append((p.stem, raw))
+    _YAML_CACHE[cache_key] = (sig, bundles)
     return bundles
 
 
 def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `service_keys.yaml` (or per-service `services/<name>.yaml`) mapping service -> key."""
     base = secrets_dir or get_secrets_dir()
+    resolved_base = base.resolve()
     path = base / "service_keys.yaml"
-    if not path.is_file():
+    file_sig = _stat_signature(path)
+    if file_sig is None or not path.is_file():
         scoped = {
             name: str(bundle["service_key"])
             for name, bundle in _iter_scoped_service_bundles(base)
             if str(bundle.get("service_key") or "").strip()
         }
         if scoped:
-            return scoped
+            return dict(scoped)
         raise _missing_error(path)
+    sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
+    cache_key = ("service_keys", resolved_base)
+    cached = _YAML_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig_tuple:
+        cached_map: dict[str, str] = cached[1]
+        return dict(cached_map)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("service_keys")
     if not isinstance(mapping, dict) or not mapping:
@@ -176,14 +219,17 @@ def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     missing_svcs = [s for s in SERVICE_NAMES if s not in result]
     if missing_svcs:
         raise _missing_error(path, f"missing service keys for {missing_svcs}")
-    return result
+    _YAML_CACHE[cache_key] = (sig_tuple, result)
+    return dict(result)
 
 
 def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load `agent_keys.yaml` (or `services/<name>.yaml`) mapping agent -> `{key, scopes}`."""
     base = secrets_dir or get_secrets_dir()
+    resolved_base = base.resolve()
     path = base / "agent_keys.yaml"
-    if not path.is_file():
+    file_sig = _stat_signature(path)
+    if file_sig is None or not path.is_file():
         scoped: dict[str, dict[str, Any]] = {}
         for name, bundle in _iter_scoped_service_bundles(base):
             ak = bundle.get("agent_key")
@@ -195,6 +241,12 @@ def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]
         if scoped:
             return scoped
         raise _missing_error(path)
+    sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
+    cache_key = ("agent_keys", resolved_base)
+    cached = _YAML_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig_tuple:
+        cached_map: dict[str, dict[str, Any]] = cached[1]
+        return {k: {"key": v["key"], "scopes": list(v["scopes"])} for k, v in cached_map.items()}
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("agent_keys")
     if not isinstance(mapping, dict) or not mapping:
@@ -210,22 +262,31 @@ def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]
     missing_agents = [a for a in AGENT_SCOPES if a not in result]
     if missing_agents:
         raise _missing_error(path, f"missing agent keys for {missing_agents}")
-    return result
+    _YAML_CACHE[cache_key] = (sig_tuple, result)
+    return {k: {"key": v["key"], "scopes": list(v["scopes"])} for k, v in result.items()}
 
 
 def load_model_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `model_keys.yaml` (or per-service `services/<name>.yaml`) mapping agent -> model key."""
     base = secrets_dir or get_secrets_dir()
+    resolved_base = base.resolve()
     path = base / "model_keys.yaml"
-    if not path.is_file():
+    file_sig = _stat_signature(path)
+    if file_sig is None or not path.is_file():
         scoped = {
             name: str(bundle["model_key"])
             for name, bundle in _iter_scoped_service_bundles(base)
             if str(bundle.get("model_key") or "").strip()
         }
         if scoped:
-            return scoped
+            return dict(scoped)
         raise _missing_error(path)
+    sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
+    cache_key = ("model_keys", resolved_base)
+    cached = _YAML_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig_tuple:
+        cached_map: dict[str, str] = cached[1]
+        return dict(cached_map)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("model_keys")
     if not isinstance(mapping, dict) or not mapping:
@@ -234,14 +295,17 @@ def load_model_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     missing_models = [m for m in MODEL_AGENT_NAMES if m not in result]
     if missing_models:
         raise _missing_error(path, f"missing model keys for {missing_models}")
-    return result
+    _YAML_CACHE[cache_key] = (sig_tuple, result)
+    return dict(result)
 
 
 def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `egress_keys.yaml` (or `services/<name>.yaml`) mapping agent -> egress key."""
     base = secrets_dir or get_secrets_dir()
+    resolved_base = base.resolve()
     path = base / "egress_keys.yaml"
-    if not path.is_file():
+    file_sig = _stat_signature(path)
+    if file_sig is None or not path.is_file():
         scoped: dict[str, str] = {}
         for name, bundle in _iter_scoped_service_bundles(base):
             if str(bundle.get("egress_key") or "").strip():
@@ -251,8 +315,14 @@ def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
             if str(bundle.get("phone_simulator_credential") or "").strip():
                 scoped["phone_simulator_credential"] = str(bundle["phone_simulator_credential"])
         if scoped:
-            return scoped
+            return dict(scoped)
         raise _missing_error(path)
+    sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
+    cache_key = ("egress_keys", resolved_base)
+    cached = _YAML_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig_tuple:
+        cached_map: dict[str, str] = cached[1]
+        return dict(cached_map)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     mapping = raw.get("egress_keys")
     if not isinstance(mapping, dict) or not mapping:
@@ -261,7 +331,8 @@ def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     missing_egress = [e for e in EGRESS_KEY_NAMES if e not in result]
     if missing_egress:
         raise _missing_error(path, f"missing egress keys for {missing_egress}")
-    return result
+    _YAML_CACHE[cache_key] = (sig_tuple, result)
+    return dict(result)
 
 
 def hash_key_material(raw_key: str) -> str:
@@ -274,7 +345,7 @@ def load_customer_hmac_key(secrets_dir: Path | None = None) -> str:
     base = secrets_dir or get_secrets_dir()
     path = base / "customer_hmac.key"
     if path.is_file():
-        val = path.read_text(encoding="utf-8").strip()
+        val = _read_cached_pem(path, "empty customer_hmac.key").decode("utf-8").strip()
         if val:
             return val
         raise _missing_error(path, "empty customer_hmac.key")
@@ -290,7 +361,7 @@ def load_otp_hmac_key(secrets_dir: Path | None = None) -> str:
     base = secrets_dir or get_secrets_dir()
     path = base / "otp_hmac.key"
     if path.is_file():
-        val = path.read_text(encoding="utf-8").strip()
+        val = _read_cached_pem(path, "empty otp_hmac.key").decode("utf-8").strip()
         if val:
             return val
         raise _missing_error(path, "empty otp_hmac.key")
@@ -372,9 +443,7 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
     _write_secret_file(target / "customer_hmac.key", f"{customer_hmac_key}\n")
     _write_secret_file(target / "otp_hmac.key", f"{otp_hmac_key}\n")
 
-    service_keys = {
-        svc: f"svc_{svc}_{secrets.token_urlsafe(32)}" for svc in SERVICE_NAMES
-    }
+    service_keys = {svc: f"svc_{svc}_{secrets.token_urlsafe(32)}" for svc in SERVICE_NAMES}
     agent_keys = {
         agent: {
             "key": f"agent_{agent}_{secrets.token_urlsafe(32)}",
@@ -383,13 +452,9 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
         for agent, scopes in AGENT_SCOPES.items()
     }
     model_keys = {
-        agent: f"model_{agent}_{secrets.token_urlsafe(32)}"
-        for agent in MODEL_AGENT_NAMES
+        agent: f"model_{agent}_{secrets.token_urlsafe(32)}" for agent in MODEL_AGENT_NAMES
     }
-    egress_keys = {
-        name: f"egress_{name}_{secrets.token_urlsafe(32)}"
-        for name in EGRESS_KEY_NAMES
-    }
+    egress_keys = {name: f"egress_{name}_{secrets.token_urlsafe(32)}" for name in EGRESS_KEY_NAMES}
 
     _write_secret_file(
         target / "service_keys.yaml",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +11,8 @@ from bank.common.approval import (
     compute_values_hash,
     verify_approval_token,
 )
+from bank.common.events import BlockedAttemptEventData
+from bank.common.http_auth import match_constant_time_key
 from bank.common.identity import IdentityClaims, IdentityTokenError, verify_identity_token
 from bank.common.keys import load_agent_keys
 from bank.common.store import StorageTransaction
@@ -40,7 +41,7 @@ async def verify_agent_caller(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={"reason": "missing_agent_key", "required_scope": required_scope},
+            data=BlockedAttemptEventData(reason="missing_agent_key", required_scope=required_scope),
         )
         raise CoreAuthError("missing_agent_key", "Missing x-fs-agent-key header", status_code=401)
 
@@ -50,7 +51,7 @@ async def verify_agent_caller(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={"reason": "revocation_check_failed", "detail": str(exc)},
+            data=BlockedAttemptEventData(reason="revocation_check_failed", detail=str(exc)),
         )
         raise CoreAuthError(
             "revocation_check_failed",
@@ -62,36 +63,36 @@ async def verify_agent_caller(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={"reason": "revoked_agent_key", "required_scope": required_scope},
+            data=BlockedAttemptEventData(reason="revoked_agent_key", required_scope=required_scope),
         )
         raise CoreAuthError("revoked_agent_key", "Agent key has been revoked", status_code=403)
 
     known_agents = load_agent_keys()
-    for agent_name, spec in known_agents.items():
-        expected = str(spec.get("key") or "")
-        if expected and secrets.compare_digest(expected, agent_key):
-            scopes = set(spec.get("scopes") or [])
-            if required_scope not in scopes:
-                await store.record_event(
-                    request_id=request_id,
-                    event_type="blocked_attempt",
-                    data={
-                        "reason": "insufficient_agent_scope",
-                        "agent": agent_name,
-                        "required_scope": required_scope,
-                    },
-                )
-                raise CoreAuthError(
-                    "insufficient_agent_scope",
-                    f"Agent {agent_name!r} lacks scope {required_scope!r}",
-                    status_code=403,
-                )
-            return agent_name
+    key_map = {name: str(spec.get("key") or "") for name, spec in known_agents.items()}
+    matched_agent = match_constant_time_key(agent_key, key_map)
+    if matched_agent is not None:
+        scopes = set(known_agents[matched_agent].get("scopes") or [])
+        if required_scope not in scopes:
+            await store.record_event(
+                request_id=request_id,
+                event_type="blocked_attempt",
+                data=BlockedAttemptEventData(
+                    reason="insufficient_agent_scope",
+                    agent=matched_agent,
+                    required_scope=required_scope,
+                ),
+            )
+            raise CoreAuthError(
+                "insufficient_agent_scope",
+                f"Agent {matched_agent!r} lacks scope {required_scope!r}",
+                status_code=403,
+            )
+        return matched_agent
 
     await store.record_event(
         request_id=request_id,
         event_type="blocked_attempt",
-        data={"reason": "invalid_agent_key", "required_scope": required_scope},
+        data=BlockedAttemptEventData(reason="invalid_agent_key", required_scope=required_scope),
     )
     raise CoreAuthError("invalid_agent_key", "Unrecognized x-fs-agent-key", status_code=403)
 
@@ -109,7 +110,7 @@ async def verify_customer_scope(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={"reason": "missing_identity_token", "agent": agent_name},
+            data=BlockedAttemptEventData(reason="missing_identity_token", agent=agent_name),
         )
         raise CoreAuthError(
             "missing_identity_token",
@@ -123,7 +124,7 @@ async def verify_customer_scope(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={"reason": "invalid_identity_token", "detail": str(exc)},
+            data=BlockedAttemptEventData(reason="invalid_identity_token", detail=str(exc)),
         )
         raise CoreAuthError("invalid_identity_token", str(exc), status_code=401) from exc
 
@@ -132,12 +133,12 @@ async def verify_customer_scope(
             request_id=request_id,
             event_type="blocked_attempt",
             identity_token=identity_token,
-            data={
-                "reason": "customer_scope_mismatch",
-                "authenticated_customer": claims.sub,
-                "target_customer": expected_customer_id,
-                "agent": agent_name,
-            },
+            data=BlockedAttemptEventData(
+                reason="customer_scope_mismatch",
+                authenticated_customer=claims.sub,
+                target_customer=expected_customer_id,
+                agent=agent_name,
+            ),
         )
         raise CoreAuthError(
             "customer_scope_mismatch",
@@ -165,11 +166,11 @@ async def verify_approval_envelope(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={
-                "reason": "missing_approval_token",
-                "customer_id": customer_id,
-                "action": expected_action,
-            },
+            data=BlockedAttemptEventData(
+                reason="missing_approval_token",
+                customer_id=customer_id,
+                action=expected_action,
+            ),
         )
         raise CoreAuthError(
             "missing_approval_token",
@@ -183,12 +184,12 @@ async def verify_approval_envelope(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={
-                "reason": "unapproved_idempotency_step",
-                "customer_id": customer_id,
-                "action": expected_action,
-                "step": step_key,
-            },
+            data=BlockedAttemptEventData(
+                reason="unapproved_idempotency_step",
+                customer_id=customer_id,
+                action=expected_action,
+                step=step_key,
+            ),
         )
         raise CoreAuthError(
             "unapproved_idempotency_step",
@@ -218,12 +219,12 @@ async def verify_approval_envelope(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={
-                "reason": reason,
-                "customer_id": customer_id,
-                "action": expected_action,
-                "detail": err_text,
-            },
+            data=BlockedAttemptEventData(
+                reason=reason,
+                customer_id=customer_id,
+                action=expected_action,
+                detail=err_text,
+            ),
         )
         raise CoreAuthError(reason, err_text, status_code=403) from exc
 
@@ -245,12 +246,12 @@ async def verify_executed_values_hash(
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",
-            data={
-                "reason": "values_hash_mismatch",
-                "customer_id": customer_id,
-                "action": action,
-                "jti": claims.jti,
-            },
+            data=BlockedAttemptEventData(
+                reason="values_hash_mismatch",
+                customer_id=customer_id,
+                action=action,
+                jti=claims.jti,
+            ),
         )
         raise CoreAuthError(
             "values_hash_mismatch",

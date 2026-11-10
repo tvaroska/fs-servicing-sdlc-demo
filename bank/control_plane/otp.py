@@ -11,6 +11,12 @@ from typing import Any
 
 import yaml
 
+from bank.common.events import (
+    HandoffOpenedEventData,
+    OtpFailedEventData,
+    OtpLockedEventData,
+    OtpSentEventData,
+)
 from bank.common.ids import new_handoff_id
 from bank.common.keys import REPO_ROOT, load_otp_hmac_key
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
@@ -142,7 +148,7 @@ async def send_approval_otp(
         request_id=str(row["request_id"]),
         conversation_id=str(row["conversation_id"]),
         event_type="otp_sent",
-        data={"approval_id": approval_id, "action": row["action"]},
+        data=OtpSentEventData(approval_id=approval_id, action=str(row["action"])),
     )
     return {
         "approval_id": approval_id,
@@ -306,11 +312,11 @@ async def verify_approval_otp(
             actor_kind="customer",
             actor_id=customer_id,
             identity_token=identity_token,
-            data={
-                "approval_id": approval_id,
-                "attempt": attempts,
-                "tries_left": tries_left,
-            },
+            data=OtpFailedEventData(
+                approval_id=approval_id,
+                attempt=attempts,
+                tries_left=tries_left,
+            ),
         )
         plural = "try" if tries_left == 1 else "tries"
         return {
@@ -349,21 +355,21 @@ async def verify_approval_otp(
         request_id=str(row_snapshot["request_id"]),
         conversation_id=str(row_snapshot["conversation_id"]),
         event_type="handoff_opened",
-        data={
-            "handoff_id": hoff_id,
-            "tag": "possible_takeover",
-            "approval_id": approval_id,
-        },
+        data=HandoffOpenedEventData(
+            handoff_id=hoff_id,
+            tag="possible_takeover",
+            approval_id=approval_id,
+        ),
     )
     await store.record_event(
         request_id=str(row_snapshot["request_id"]),
         conversation_id=str(row_snapshot["conversation_id"]),
         event_type="otp_locked",
-        data={
-            "approval_id": approval_id,
-            "attempts": attempts,
-            "handoff_id": hoff_id,
-        },
+        data=OtpLockedEventData(
+            approval_id=approval_id,
+            attempts=attempts,
+            handoff_id=hoff_id,
+        ),
     )
     return {
         "approval_id": approval_id,

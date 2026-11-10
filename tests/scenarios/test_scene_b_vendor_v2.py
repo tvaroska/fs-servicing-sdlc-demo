@@ -45,9 +45,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
         chan_backend = InMemoryBackend(CHANNEL_METADATA)
     else:
         rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}")
-        cp_backend = SqlBackend(
-            CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}"
-        )
+        cp_backend = SqlBackend(CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}")
         core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
         chan_backend = SqlBackend(CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'chan.db'}")
 
@@ -237,9 +235,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             revoked = (
                                 await cp_client.get(
                                     "/catalog/revoked-keys",
-                                    headers={
-                                        HEADER_SERVICE_KEY: load_service_keys()["core"]
-                                    },
+                                    headers={HEADER_SERVICE_KEY: load_service_keys()["core"]},
                                 )
                             ).json()
                             assert (
@@ -269,14 +265,11 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             assert "temporarily unavailable" in freeze_res["response"]
 
                             q_data = (
-                                await cp_client.get(
-                                    "/queue", headers={HEADER_IDENTITY: priya_tok}
-                                )
+                                await cp_client.get("/queue", headers={HEADER_IDENTITY: priya_tok})
                             ).json()
                             handoffs = q_data["handoffs"]
                             assert any(
-                                h["tag"] == "vendor_unavailable"
-                                and h["request_id"] == req_susp_id
+                                h["tag"] == "vendor_unavailable" and h["request_id"] == req_susp_id
                                 for h in handoffs
                             )
 

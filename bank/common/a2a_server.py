@@ -108,8 +108,7 @@ class ServicingAgentExecutor(AgentExecutor):
         eff_records_url = records_url or os.getenv("FS_RECORDS_URL")
         if records_client is None and not eff_records_url:
             msg = (
-                f"ServicingAgentExecutor({agent_name!r}) requires "
-                "records_client or FS_RECORDS_URL"
+                f"ServicingAgentExecutor({agent_name!r}) requires records_client or FS_RECORDS_URL"
             )
             raise ValueError(msg)
         self._records_client: RecordsClient = RecordsClient.coerce(

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
-import httpx
 from pydantic import BaseModel, Field
 
 from bank.common.clients.base import BaseServiceClient
@@ -24,8 +21,7 @@ from bank.common.events import (
     OutsideCallRecord,
     OutsideCallWrite,
 )
-from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys
+from bank.common.ids import HEADER_IDENTITY
 
 
 class ChainHeadResponse(BaseModel):
@@ -107,60 +103,8 @@ class RecordsClient(BaseServiceClient):
     service_name = "records"
     default_url = "http://localhost:8010"
     env_var = "FS_RECORDS_URL"
-
-    def __init__(
-        self,
-        *,
-        http_client: httpx.AsyncClient | None = None,
-        base_url: str | None = None,
-        caller_service: str | None = None,
-        secrets_dir: Path | None = None,
-        timeout: float = 10.0,
-    ) -> None:
-        super().__init__(http_client=http_client, base_url=base_url, timeout=timeout)
-        self.caller_service = caller_service
-        self.secrets_dir = secrets_dir
-
-    @classmethod
-    def coerce(
-        cls,
-        client: RecordsClient | httpx.AsyncClient | None,
-        *,
-        base_url: str | None = None,
-        caller_service: str | None = None,
-        secrets_dir: Path | None = None,
-    ) -> RecordsClient:
-        if isinstance(client, RecordsClient):
-            if caller_service and not client.caller_service:
-                return cls(
-                    http_client=client.http_client,
-                    base_url=client.base_url,
-                    caller_service=caller_service,
-                    secrets_dir=secrets_dir or client.secrets_dir,
-                )
-            return client
-        return cls(
-            http_client=client,
-            base_url=base_url,
-            caller_service=caller_service,
-            secrets_dir=secrets_dir,
-        )
-
-    def _service_headers(
-        self,
-        caller_override: str | None = None,
-        *,
-        identity_token: str | None = None,
-    ) -> dict[str, str]:
-        svc = caller_override or self.caller_service
-        if not svc:
-            msg = "RecordsClient requires caller_service to authenticate service writes"
-            raise ValueError(msg)
-        svc_key = load_service_keys(self.secrets_dir)[svc]
-        hdrs = {HEADER_SERVICE_KEY: svc_key}
-        if identity_token:
-            hdrs[HEADER_IDENTITY] = identity_token
-        return hdrs
+    key_kind = "service"
+    require_caller = True
 
     async def append_event(
         self,
@@ -317,26 +261,4 @@ class RecordsClient(BaseServiceClient):
             f"/requests/{request_id}",
             RequestTimelineResponse,
             headers={HEADER_IDENTITY: identity_token},
-        )
-
-    async def proxy_request(
-        self,
-        method: str,
-        subpath: str,
-        *,
-        identity_token: str,
-        params: Mapping[str, Any] | None = None,
-        content: bytes | None = None,
-        content_type: str | None = None,
-    ) -> httpx.Response:
-        hdrs = {HEADER_IDENTITY: identity_token}
-        if content and content_type:
-            hdrs["content-type"] = content_type
-        return await self.request_raw(
-            method,
-            f"/{subpath.lstrip('/')}",
-            headers=hdrs,
-            params=params,
-            content=content,
-            allow_non_2xx=True,
         )

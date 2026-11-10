@@ -86,9 +86,7 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
                         id="address_change", name="Address", description="Address", tags=["a"]
                     )
                 ],
-                skill_specs={
-                    "address_change": SkillExtensionSpec(input_schema={}, data_scope=[])
-                },
+                skill_specs={"address_change": SkillExtensionSpec(input_schema={}, data_scope=[])},
             )
             await register_internal_agent(cp_store, card=card, image_digest="sha256:1")
             await suspend_catalog_agent(cp_store, name="address_change", staff_id="dana")

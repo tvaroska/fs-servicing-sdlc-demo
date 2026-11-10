@@ -2,22 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
-import httpx
 from pydantic import BaseModel, Field
 
 from bank.common.clients.base import BaseServiceClient
-from bank.common.ids import (
-    HEADER_AGENT_KEY,
-    HEADER_APPROVAL,
-    HEADER_IDEMPOTENCY_STEP,
-    HEADER_IDENTITY,
-    HEADER_REQUEST_ID,
-)
-from bank.common.keys import load_agent_keys
-from bank.common.servicing import ReceiptModel
+from bank.common.servicing import ReceiptModel as ReceiptModel
 
 
 class CustomerHandlesResponse(BaseModel):
@@ -55,69 +45,8 @@ class CoreClient(BaseServiceClient):
     service_name = "core"
     default_url = "http://localhost:8020"
     env_var = "FS_CORE_URL"
-
-    def __init__(
-        self,
-        *,
-        http_client: httpx.AsyncClient | None = None,
-        base_url: str | None = None,
-        caller_agent: str | None = None,
-        secrets_dir: Path | None = None,
-        timeout: float = 10.0,
-    ) -> None:
-        super().__init__(http_client=http_client, base_url=base_url, timeout=timeout)
-        self.caller_agent = caller_agent
-        self.secrets_dir = secrets_dir
-
-    @classmethod
-    def coerce(
-        cls,
-        client: CoreClient | httpx.AsyncClient | None,
-        *,
-        base_url: str | None = None,
-        caller_agent: str | None = None,
-        secrets_dir: Path | None = None,
-    ) -> CoreClient:
-        if isinstance(client, CoreClient):
-            if caller_agent and not client.caller_agent:
-                return cls(
-                    http_client=client.http_client,
-                    base_url=client.base_url,
-                    caller_agent=caller_agent,
-                    secrets_dir=secrets_dir or client.secrets_dir,
-                )
-            return client
-        return cls(
-            http_client=client,
-            base_url=base_url,
-            caller_agent=caller_agent,
-            secrets_dir=secrets_dir,
-        )
-
-    def _agent_headers(
-        self,
-        *,
-        agent_name: str | None = None,
-        identity_token: str | None = None,
-        approval_token: str | None = None,
-        idempotency_step: str | None = None,
-        request_id: str | None = None,
-    ) -> dict[str, str]:
-        caller = agent_name or self.caller_agent
-        if not caller:
-            msg = "CoreClient requires caller_agent to authenticate Core Banking requests"
-            raise ValueError(msg)
-        key = str(load_agent_keys(self.secrets_dir)[caller]["key"])
-        hdrs: dict[str, str] = {HEADER_AGENT_KEY: key}
-        if identity_token:
-            hdrs[HEADER_IDENTITY] = identity_token
-        if approval_token:
-            hdrs[HEADER_APPROVAL] = approval_token
-        if idempotency_step:
-            hdrs[HEADER_IDEMPOTENCY_STEP] = idempotency_step
-        if request_id:
-            hdrs[HEADER_REQUEST_ID] = request_id
-        return hdrs
+    key_kind = "agent"
+    require_caller = True
 
     async def get_customer_handles(
         self,
@@ -131,8 +60,8 @@ class CoreClient(BaseServiceClient):
             "GET",
             f"/customers/{customer_id}/handles",
             CustomerHandlesResponse,
-            headers=self._agent_headers(
-                agent_name=agent_name,
+            headers=self._service_headers(
+                agent_name,
                 identity_token=identity_token,
                 request_id=request_id,
             ),
@@ -150,8 +79,8 @@ class CoreClient(BaseServiceClient):
             "GET",
             f"/customers/{customer_id}/facts",
             CustomerFactsResponse,
-            headers=self._agent_headers(
-                agent_name=agent_name,
+            headers=self._service_headers(
+                agent_name,
                 identity_token=identity_token,
                 request_id=request_id,
             ),
@@ -176,8 +105,8 @@ class CoreClient(BaseServiceClient):
             "POST",
             f"/customers/{customer_id}/address",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "address_change",
+            headers=self._service_headers(
+                agent_name or "address_change",
                 identity_token=identity_token,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
@@ -206,8 +135,8 @@ class CoreClient(BaseServiceClient):
             "POST",
             f"/customers/{customer_id}/mail-hold",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "mail_hold",
+            headers=self._service_headers(
+                agent_name or "mail_hold",
                 identity_token=identity_token,
                 request_id=request_id,
             ),
@@ -233,8 +162,8 @@ class CoreClient(BaseServiceClient):
             "POST",
             "/accounts/open/fund",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "open_account",
+            headers=self._service_headers(
+                agent_name or "open_account",
                 identity_token=identity_token,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
@@ -263,8 +192,8 @@ class CoreClient(BaseServiceClient):
             "POST",
             "/accounts/open",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "open_account",
+            headers=self._service_headers(
+                agent_name or "open_account",
                 identity_token=identity_token,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
@@ -294,8 +223,8 @@ class CoreClient(BaseServiceClient):
             "POST",
             f"/accounts/{from_account_id}/transfer",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "close_account",
+            headers=self._service_headers(
+                agent_name or "close_account",
                 identity_token=identity_token,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
@@ -324,8 +253,8 @@ class CoreClient(BaseServiceClient):
             "POST",
             f"/accounts/{account_id}/close",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "close_account",
+            headers=self._service_headers(
+                agent_name or "close_account",
                 identity_token=identity_token,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
@@ -341,10 +270,6 @@ class CoreClient(BaseServiceClient):
         self,
         card_id: str,
         *,
-        account_id: str,
-        payout_account_id: str | None,
-        amount: str,
-        reason: str,
         identity_token: str,
         approval_token: str,
         idempotency_step: str = "cancel_card",
@@ -355,19 +280,14 @@ class CoreClient(BaseServiceClient):
             "POST",
             f"/cards/{card_id}/cancel",
             ReceiptModel,
-            headers=self._agent_headers(
-                agent_name=agent_name or "close_account",
+            headers=self._service_headers(
+                agent_name or "close_account",
                 identity_token=identity_token,
                 approval_token=approval_token,
                 idempotency_step=idempotency_step,
                 request_id=request_id,
             ),
-            json_body={
-                "account_id": account_id,
-                "payout_account_id": payout_account_id,
-                "amount": amount,
-                "reason": reason,
-            },
+            json_body={},
         )
 
     async def get_reconciliation_receipts(
@@ -380,8 +300,8 @@ class CoreClient(BaseServiceClient):
             "GET",
             "/reconciliation/receipts",
             ReconciliationReceiptsResponse,
-            headers=self._agent_headers(
-                agent_name=agent_name or "auditor",
+            headers=self._service_headers(
+                agent_name or "auditor",
                 request_id=request_id,
             ),
         )
@@ -397,8 +317,8 @@ class CoreClient(BaseServiceClient):
             "GET",
             "/reconciliation/cards",
             ReconciliationCardsResponse,
-            headers=self._agent_headers(
-                agent_name=agent_name or "auditor",
+            headers=self._service_headers(
+                agent_name or "auditor",
                 request_id=request_id,
             ),
         )

@@ -138,9 +138,7 @@ class ThoughtSignatureEnforcingProxy:
                     self.live_vertex_signatures_seen.append(sig)
                 else:
                     # Attach synthetic signature if model does not emit thinking tokens
-                    synth = base64.b64encode(
-                        f"sig-live-{self.call_count}".encode()
-                    ).decode("ascii")
+                    synth = base64.b64encode(f"sig-live-{self.call_count}".encode()).decode("ascii")
                     tc.setdefault("provider_specific_fields", {})["thought_signature"] = synth
                     tc.setdefault("extra_content", {}).setdefault("google", {})[
                         "thought_signature"
@@ -299,9 +297,7 @@ async def _run_adk_two_turn_chain(api_base: str) -> tuple[str, str]:
         new_message=types.Content(
             role="user",
             parts=[
-                types.Part.from_text(
-                    text="What was the request ID you just created and verified?"
-                )
+                types.Part.from_text(text="What was the request ID you just created and verified?")
             ],
         ),
     ):

@@ -96,10 +96,7 @@ def _make_openai_client(
 
     explicit_url = (gateway_url or os.getenv("FS_MODEL_GATEWAY_URL") or "").strip()
     if not explicit_url:
-        msg = (
-            "FS_MODEL_GATEWAY_URL must be set at startup "
-            "(no in-process model gateway fallback)."
-        )
+        msg = "FS_MODEL_GATEWAY_URL must be set at startup (no in-process model gateway fallback)."
         raise RuntimeError(msg)
 
     base_url = explicit_url.rstrip("/")

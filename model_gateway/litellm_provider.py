@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import litellm
 import yaml
-from litellm import CustomLLM
+from litellm.llms.custom_llm import CustomLLM
 from litellm.types.utils import Choices, Function, Message, ModelResponse, Usage
 
 from bank.common.clients import ControlPlaneClient, RecordsClient
@@ -193,9 +193,7 @@ class ScriptedCustomLLM(CustomLLM):
                         if isinstance(tc, Mapping):
                             tc_id = str(tc.get("id") or "")
                             fn = tc.get("function")
-                            fn_name = (
-                                str(fn.get("name") or "") if isinstance(fn, Mapping) else ""
-                            )
+                            fn_name = str(fn.get("name") or "") if isinstance(fn, Mapping) else ""
                             if tc_id and fn_name:
                                 tool_id_to_name[tc_id] = fn_name
                             if fn_name:
@@ -270,9 +268,7 @@ class ScriptedCustomLLM(CustomLLM):
             )
             for fname in fallback_fields:
                 if last_tool_payload.get(str(fname)):
-                    return _build_text_response(
-                        upstream_model, str(last_tool_payload[str(fname)])
-                    )
+                    return _build_text_response(upstream_model, str(last_tool_payload[str(fname)]))
             return _build_text_response(
                 upstream_model,
                 str(script.get("after_tool_default_reply") or "Request processed."),
@@ -296,9 +292,7 @@ class ScriptedCustomLLM(CustomLLM):
 
         default_tcs = list(script.get("default_tool_calls") or [])
         if default_tcs:
-            return _build_tool_call_response(
-                upstream_model, _materialize_tool_calls(default_tcs)
-            )
+            return _build_tool_call_response(upstream_model, _materialize_tool_calls(default_tcs))
 
         return _build_text_response(
             upstream_model,
@@ -372,9 +366,8 @@ class _LazyLiteLLMProxyASGI:
         if not _PROXY_INITIALIZED or getattr(proxy_server, "llm_router", None) is None:
             async with _PROXY_INIT_LOCK:
                 if not _PROXY_INITIALIZED or getattr(proxy_server, "llm_router", None) is None:
-                    await proxy_server.initialize(
-                        config=str(REPO_ROOT / "model_gateway" / "config.yaml")
-                    )
+                    proxy_init: Any = proxy_server.initialize
+                    await proxy_init(config=str(REPO_ROOT / "model_gateway" / "config.yaml"))
                     lock_down_proxy_app(proxy_server.app)
                     _PROXY_INITIALIZED = True
         return proxy_server.app

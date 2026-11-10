@@ -95,9 +95,7 @@ def create_address_change_app(
 ) -> Starlette:
     card = build_address_change_card(agent_url) if agent_url else AGENT_CARD
     core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
-    egress_typed = EgressClient.coerce(
-        egress_client, base_url=egress_url, caller_agent=AGENT_NAME
-    )
+    egress_typed = EgressClient.coerce(egress_client, base_url=egress_url, caller_agent=AGENT_NAME)
     adk_agent = build_address_change_agent(
         verifier=verifier,
         core_client=core_typed,

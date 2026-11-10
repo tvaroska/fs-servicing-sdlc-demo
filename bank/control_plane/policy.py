@@ -11,6 +11,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from bank.common.canonical import sha256_bytes
+from bank.common.events import PolicyDecidedEventData
 from bank.common.keys import REPO_ROOT
 from bank.common.money import MoneyError, parse_money
 
@@ -172,9 +173,7 @@ class PolicyEngine:
             for stop_expr in spec.get("stop_if") or []:
                 matched, cond_reason = _evaluate_condition(str(stop_expr), fact_map)
                 if matched:
-                    stop_tag = (
-                        "sanctions_review" if "sanctions" in str(stop_expr) else "fraud_case"
-                    )
+                    stop_tag = "sanctions_review" if "sanctions" in str(stop_expr) else "fraud_case"
                     return PolicyDecision(
                         action=action,
                         stopped=True,
@@ -273,13 +272,13 @@ async def decide_and_record(
         event_type="policy_decided",
         actor_kind="service",
         actor_id="control_plane",
-        data={
-            "action": decision.action,
-            "required_steps": list(decision.required_steps),
-            "stopped": decision.stopped,
-            "reasons": list(decision.reasons),
-            "callback_required": decision.callback_required,
-            "disclosure": decision.disclosure,
-        },
+        data=PolicyDecidedEventData(
+            action=decision.action,
+            required_steps=list(decision.required_steps),
+            stopped=decision.stopped,
+            reasons=list(decision.reasons),
+            callback_required=decision.callback_required,
+            disclosure=decision.disclosure,
+        ),
     )
     return decision

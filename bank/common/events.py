@@ -1,15 +1,16 @@
-"""Shared typed audit event and ledger record models (Pass E1 Step 3.a).
+"""Shared typed audit event and ledger record models.
 
-Used by both writers (`RecordsClient`, `RecordsStore`) and the auditor
-(`bank.records.auditor`) so field names (`required_steps` vs nonexistent
-`outcome`, `"transfer"` vs `"transfer_balance"`) cannot drift.
+Used by writers (`RecordsClient`, `RecordsStore`, `ControlPlaneStore`, `CoreStore`,
+`SpecialistDispatcher`, `Egress`) and the auditor (`bank.records.auditor`) so event
+names and payload fields cannot drift.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 AuditEventType = Literal[
     "request_started",
@@ -39,36 +40,6 @@ AuditEventType = Literal[
     "anchor_written",
 ]
 
-VALID_EVENT_TYPES: frozenset[str] = frozenset(
-    {
-        "request_started",
-        "plan_made",
-        "policy_decided",
-        "approval_requested",
-        "consent_given",
-        "otp_sent",
-        "otp_failed",
-        "otp_locked",
-        "staff_callback_logged",
-        "staff_decision",
-        "token_issued",
-        "agent_called",
-        "agent_result",
-        "receipt",
-        "notice_sent",
-        "handoff_opened",
-        "fraud_case_opened",
-        "blocked_attempt",
-        "catalog_registered",
-        "catalog_baseline_approved",
-        "catalog_reviewed",
-        "catalog_sent_back",
-        "catalog_second_approval",
-        "catalog_suspended",
-        "anchor_written",
-    }
-)
-
 ZERO_APPROVAL_CORE_ACTIONS: frozenset[str] = frozenset({"mail_hold", "freeze_card"})
 
 RECEIPT_ACTION_TO_TOKEN_ACTIONS: dict[str, frozenset[str]] = {
@@ -97,9 +68,16 @@ class EventActor(BaseModel):
     id: str
 
 
-class PolicyDecidedEventData(BaseModel):
-    """Typed `data` payload for `policy_decided` events."""
+class RequestStartedEventData(BaseModel):
+    channel: str
+    skill: str | None = None
 
+
+class PlanMadeEventData(BaseModel):
+    actions: list[str] = Field(default_factory=list)
+
+
+class PolicyDecidedEventData(BaseModel):
     action: str
     required_steps: list[str] = Field(default_factory=list)
     stopped: bool = False
@@ -112,9 +90,52 @@ class PolicyDecidedEventData(BaseModel):
         return (not self.stopped) and len(self.required_steps) > 0
 
 
-class TokenIssuedEventData(BaseModel):
-    """Typed `data` payload for `token_issued` events."""
+class ApprovalRequestedEventData(BaseModel):
+    approval_id: str
+    action: str
+    specialist: str
+    required_steps: list[str] = Field(default_factory=list)
+    reused_otp: bool = False
+    reasons: list[str] = Field(default_factory=list)
+    values_hash: str
 
+
+class ConsentGivenEventData(BaseModel):
+    approval_id: str
+    action: str
+
+
+class OtpSentEventData(BaseModel):
+    approval_id: str
+    action: str
+
+
+class OtpFailedEventData(BaseModel):
+    approval_id: str
+    attempt: int
+    tries_left: int
+
+
+class OtpLockedEventData(BaseModel):
+    approval_id: str
+    attempts: int
+    handoff_id: str
+
+
+class StaffCallbackEventData(BaseModel):
+    approval_id: str = ""
+    outcome: str
+    notes: str | None = None
+
+
+class StaffDecisionEventData(BaseModel):
+    approval_id: str = ""
+    decision: str
+    reason: str | None = None
+    callback: str | None = None
+
+
+class TokenIssuedEventData(BaseModel):
     approval_id: str = ""
     jti: str
     action: str
@@ -122,26 +143,21 @@ class TokenIssuedEventData(BaseModel):
     values_hash: str | None = None
 
 
-class StaffCallbackEventData(BaseModel):
-    """Typed `data` payload for `staff_callback_logged` events."""
-
-    approval_id: str = ""
-    outcome: str
-    notes: str | None = None
+class AgentCalledEventData(BaseModel):
+    agent: str
+    skill: str
+    mode: str
 
 
-class StaffDecisionEventData(BaseModel):
-    """Typed `data` payload for `staff_decision` events."""
-
-    approval_id: str = ""
-    decision: str
-    reason: str | None = None
-    callback: str | None = None
+class AgentResultEventData(BaseModel):
+    agent: str
+    skill: str
+    mode: str
+    status: str
+    code: str | None = None
 
 
 class ReceiptEventData(BaseModel):
-    """Typed `data` payload for Core `receipt` events."""
-
     receipt_id: str
     action: str
     approval_jti: str | None = None
@@ -151,17 +167,127 @@ class ReceiptEventData(BaseModel):
     at: str | None = None
 
 
+class NoticeSentEventData(BaseModel):
+    notice_id: str
+    customer_id: str
+    channel: str
+    subject: str
+
+
+class HandoffOpenedEventData(BaseModel):
+    handoff_id: str
+    tag: str
+    customer_id: str | None = None
+    approval_id: str | None = None
+    summary: str | None = None
+
+
+class BlockedAttemptEventData(BaseModel):
+    reason: str | None = None
+    code: str | None = None
+    message: str | None = None
+    customer_id: str | None = None
+    action: str | None = None
+    skill: str | None = None
+    agent: str | None = None
+    jti: str | None = None
+    step: str | None = None
+    detail: str | None = None
+    required_scope: str | None = None
+    authenticated_customer: str | None = None
+    target_customer: str | None = None
+    approval_id: str | None = None
+    funding_account_id: str | None = None
+    from_account_id: str | None = None
+    to_account_id: str | None = None
+    account_id: str | None = None
+    card_id: str | None = None
+    catalog_status: str | None = None
+    source_agent: str | None = None
+    destination: str | None = None
+    over_shared_fields: list[str] | None = None
+
+
+class CatalogRegisteredEventData(BaseModel):
+    agent: str
+    kind: str
+    card_sha: str
+    status: str
+    image_digest: str | None = None
+    version: str | None = None
+
+
+class CatalogBaselineApprovedEventData(BaseModel):
+    agent: str
+    kind: str
+    card_sha: str
+    image_digest: str
+    approved_scopes: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class CatalogReviewedEventData(BaseModel):
+    agent: str
+    decision: str
+    reviewer: str
+    card_sha: str
+    image_digest: str
+    broad_personal_data: bool = False
+    approved_scopes: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class CatalogSentBackEventData(BaseModel):
+    agent: str
+    reason: str
+    broad_personal_data: bool = False
+
+
+class CatalogSecondApprovalEventData(BaseModel):
+    agent: str
+    status: str
+    reviewer: str
+    second_approver: str
+    card_sha: str
+    image_digest: str
+
+
+class CatalogSuspendedEventData(BaseModel):
+    agent: str
+    reason: str
+    revoked_key_hashes: list[str] = Field(default_factory=list)
+
+
+class AnchorWrittenEventData(BaseModel):
+    anchored_seq: int
+    anchored_hash: str
+
+
+def serialize_event_data(data: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(data, BaseModel):
+        return data.model_dump(mode="json", exclude_none=True)
+    return dict(data)
+
+
 class AuditEventCreate(BaseModel):
     """Inbound payload for `POST /events` (`actor` and `at` are overwritten server-side)."""
 
     request_id: str
     conversation_id: str = "conv_system"
     trace_id: str = "00-00000000000000000000000000000000-0000000000000000-00"
-    type: str
+    type: AuditEventType
     actor: EventActor | None = None
     data: dict[str, Any] = Field(default_factory=dict)
     versions: dict[str, Any] = Field(default_factory=dict)
     at: str | None = None
+
+    @field_validator("data", mode="before")
+    @classmethod
+    def _coerce_event_data(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, BaseModel):
+            return value.model_dump(mode="json", exclude_none=True)
+        if isinstance(value, Mapping):
+            return dict(value)
+        msg = "Event data must be a mapping or typed event data model"
+        raise TypeError(msg)
 
 
 class AuditEventRecord(BaseModel):
@@ -172,7 +298,7 @@ class AuditEventRecord(BaseModel):
     request_id: str
     conversation_id: str
     trace_id: str
-    type: str
+    type: AuditEventType
     actor: EventActor
     data: dict[str, Any]
     versions: dict[str, Any]

@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import yaml
+from pydantic import BaseModel
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
 from bank.common.clients import (
@@ -18,7 +19,7 @@ from bank.common.clients import (
     RecordsClient,
     ServiceClientError,
 )
-from bank.common.events import AuditEventCreate, NoticeWrite
+from bank.common.events import AuditEventCreate, AuditEventType, NoticeWrite, serialize_event_data
 from bank.common.keys import REPO_ROOT, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.control_plane.policy import PolicyEngine
@@ -196,9 +197,7 @@ class ControlPlaneStore:
     @core_client.setter
     def core_client(self, value: CoreClient | httpx.AsyncClient | None) -> None:
         self._core_client = (
-            CoreClient.coerce(value, caller_agent="control_plane")
-            if value is not None
-            else None
+            CoreClient.coerce(value, caller_agent="control_plane") if value is not None else None
         )
 
     @property
@@ -208,9 +207,7 @@ class ControlPlaneStore:
     @egress_client.setter
     def egress_client(self, value: EgressClient | httpx.AsyncClient | None) -> None:
         self._egress_client = (
-            EgressClient.coerce(value, caller_agent="control_plane")
-            if value is not None
-            else None
+            EgressClient.coerce(value, caller_agent="control_plane") if value is not None else None
         )
 
     def generate_otp(self, digits: int = 6) -> str:
@@ -371,10 +368,10 @@ class ControlPlaneStore:
         self,
         *,
         request_id: str,
-        event_type: str,
+        event_type: AuditEventType,
         actor_kind: str = "service",
         actor_id: str = "control_plane",
-        data: Mapping[str, Any],
+        data: BaseModel | Mapping[str, Any],
         conversation_id: str = "conv_system",
         versions: Mapping[str, Any] | None = None,
         identity_token: str | None = None,
@@ -388,7 +385,7 @@ class ControlPlaneStore:
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
-            data=dict(data),
+            data=serialize_event_data(data),
             versions=merged_versions,
         )
         await self._require_records_client().append_event(

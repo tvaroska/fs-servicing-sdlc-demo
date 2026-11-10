@@ -28,9 +28,7 @@ class OrchestratorClient:
         orchestrator_url: str | None = None,
     ) -> None:
         self.orchestrator_url: str = (
-            orchestrator_url
-            or os.getenv("FS_ORCHESTRATOR_URL")
-            or DEFAULT_ORCHESTRATOR_URL
+            orchestrator_url or os.getenv("FS_ORCHESTRATOR_URL") or DEFAULT_ORCHESTRATOR_URL
         )
         named = {"orchestrator": http_client} if http_client is not None else None
         self._a2a = A2AClient(named_clients=named)

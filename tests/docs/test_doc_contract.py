@@ -48,9 +48,7 @@ def test_required_docs_exist_and_respect_size_caps() -> None:
         doc = REPO_ROOT / rel_path
         assert doc.is_file(), f"Missing required document: {rel_path}"
         size = doc.stat().st_size
-        assert size <= max_bytes, (
-            f"{rel_path} exceeds size cap ({size} bytes > {max_bytes} bytes)"
-        )
+        assert size <= max_bytes, f"{rel_path} exceeds size cap ({size} bytes > {max_bytes} bytes)"
 
     for removed in DELETED_DOCS:
         assert not (REPO_ROOT / removed).exists(), (
@@ -63,9 +61,7 @@ def test_readme_promises_link_to_existing_tests() -> None:
     lines = readme.splitlines()
 
     for promise_id in PROMISE_IDS:
-        matching_lines = [
-            line for line in lines if re.search(rf"\b{promise_id}\b", line)
-        ]
+        matching_lines = [line for line in lines if re.search(rf"\b{promise_id}\b", line)]
         assert matching_lines, f"README.md is missing governance promise {promise_id}"
 
         linked_tests: list[Path] = []

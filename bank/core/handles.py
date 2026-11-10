@@ -109,4 +109,3 @@ async def resolve_customer_card(
         if normalized in {handle, short_handle, last4, str(card["type"]).lower()}:
             return card
     return None
-

@@ -33,9 +33,7 @@ async def open_account_env(request: pytest.FixtureRequest, tmp_path: Path):
         core_backend = InMemoryBackend(CORE_METADATA)
     else:
         rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}")
-        cp_backend = SqlBackend(
-            CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}"
-        )
+        cp_backend = SqlBackend(CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}")
         core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")

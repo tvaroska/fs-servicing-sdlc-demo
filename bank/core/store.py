@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from pydantic import BaseModel
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -25,7 +26,7 @@ from bank.common.clients import (
     RecordsClient,
     ServiceClientError,
 )
-from bank.common.events import AuditEventCreate, NoticeWrite
+from bank.common.events import AuditEventCreate, AuditEventType, NoticeWrite, serialize_event_data
 from bank.common.keys import (
     hash_key_material,
     require_service_keys_present,
@@ -178,9 +179,7 @@ class CoreStore:
     @records_client.setter
     def records_client(self, value: RecordsClient | httpx.AsyncClient | None) -> None:
         self._records_client = (
-            RecordsClient.coerce(value, caller_service="core")
-            if value is not None
-            else None
+            RecordsClient.coerce(value, caller_service="core") if value is not None else None
         )
 
     @property
@@ -188,14 +187,10 @@ class CoreStore:
         return self._control_plane_client
 
     @control_plane_client.setter
-    def control_plane_client(
-        self, value: ControlPlaneClient | httpx.AsyncClient | None
-    ) -> None:
+    def control_plane_client(self, value: ControlPlaneClient | httpx.AsyncClient | None) -> None:
         self._revoked_expires_at = 0.0
         self._control_plane_client = (
-            ControlPlaneClient.coerce(value, caller_service="core")
-            if value is not None
-            else None
+            ControlPlaneClient.coerce(value, caller_service="core") if value is not None else None
         )
 
     def _require_records_client(self) -> RecordsClient:
@@ -249,10 +244,10 @@ class CoreStore:
         self,
         *,
         request_id: str,
-        event_type: str,
+        event_type: AuditEventType,
         actor_kind: str = "service",
         actor_id: str = "core",
-        data: Mapping[str, Any],
+        data: BaseModel | Mapping[str, Any],
         conversation_id: str = "conv_system",
         identity_token: str | None = None,
     ) -> None:
@@ -262,7 +257,7 @@ class CoreStore:
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
-            data=dict(data),
+            data=serialize_event_data(data),
         )
         await self._require_records_client().append_event(
             payload,

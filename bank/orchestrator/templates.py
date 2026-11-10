@@ -31,10 +31,7 @@ def format_receipt_confirmation(receipt: Mapping[str, Any]) -> str:
         start = hold.get("start_date", "")
         end = hold.get("end_date", "")
         days = hold.get("days", "")
-        return (
-            f"Mail hold active from {start} through {end} "
-            f"({days} days, Receipt {receipt_id})."
-        )
+        return f"Mail hold active from {start} through {end} ({days} days, Receipt {receipt_id})."
 
     if action == "close_account":
         acc_id = after.get("account_id", "")

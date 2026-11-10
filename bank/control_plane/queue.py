@@ -6,6 +6,13 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from bank.common.events import (
+    AuditEventType,
+    BlockedAttemptEventData,
+    HandoffOpenedEventData,
+    StaffCallbackEventData,
+    StaffDecisionEventData,
+)
 from bank.common.ids import new_handoff_id
 from bank.control_plane.approvals import _finalize_approval_if_ready, sanitize_approval_row
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
@@ -84,10 +91,10 @@ async def log_staff_callback(
         actor_kind="staff",
         actor_id=staff_id,
         identity_token=identity_token,
-        data={
-            "approval_id": approval_id,
-            "outcome": outcome,
-        },
+        data=StaffCallbackEventData(
+            approval_id=approval_id,
+            outcome=outcome,
+        ),
     )
     return row
 
@@ -134,10 +141,10 @@ async def record_staff_decision(
                 actor_kind="staff",
                 actor_id=staff_id,
                 identity_token=identity_token,
-                data={
-                    "approval_id": approval_id,
-                    "reason": "approve_before_callback",
-                },
+                data=BlockedAttemptEventData(
+                    approval_id=approval_id,
+                    reason="approve_before_callback",
+                ),
             )
             msg = "Log the call-back first."
             raise ValueError(msg)
@@ -156,11 +163,11 @@ async def record_staff_decision(
             actor_kind="staff",
             actor_id=staff_id,
             identity_token=identity_token,
-            data={
-                "approval_id": approval_id,
-                "decision": "reject",
-                "reason": reason or "",
-            },
+            data=StaffDecisionEventData(
+                approval_id=approval_id,
+                decision="reject",
+                reason=reason or "",
+            ),
         )
         updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
         return sanitize_approval_row(updated or appr, include_token=False)
@@ -192,11 +199,11 @@ async def record_staff_decision(
         actor_kind="staff",
         actor_id=staff_id,
         identity_token=identity_token,
-        data={
-            "approval_id": approval_id,
-            "decision": "approve",
-            "callback": callback_outcome,
-        },
+        data=StaffDecisionEventData(
+            approval_id=approval_id,
+            decision="approve",
+            callback=callback_outcome,
+        ),
     )
     finalized = await _finalize_approval_if_ready(store, approval_id)
     return sanitize_approval_row(finalized, include_token=False)
@@ -232,17 +239,17 @@ async def create_handoff(
             "created_at": utc_now_iso(),
         },
     )
-    event_type = "fraud_case_opened" if tag == "fraud_case" else "handoff_opened"
+    event_type: AuditEventType = "fraud_case_opened" if tag == "fraud_case" else "handoff_opened"
     await store.record_event(
         request_id=request_id,
         conversation_id=conversation_id,
         event_type=event_type,
-        data={
-            "handoff_id": handoff_id,
-            "tag": tag,
-            "customer_id": customer_id,
-            "summary": summary,
-        },
+        data=HandoffOpenedEventData(
+            handoff_id=handoff_id,
+            tag=tag,
+            customer_id=customer_id,
+            summary=summary,
+        ),
     )
     return row
 

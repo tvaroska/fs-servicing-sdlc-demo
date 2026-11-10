@@ -172,9 +172,7 @@ async def test_channel_conversation_ownership_and_idle_ttl(
     if backend_kind == "memory":
         backend = InMemoryBackend(CHANNEL_METADATA)
     else:
-        backend = SqlBackend(
-            CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'channel.db'}"
-        )
+        backend = SqlBackend(CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'channel.db'}")
 
     store = ConversationStore(backend=backend, idle_ttl_seconds=1800)
     await store.initialize()

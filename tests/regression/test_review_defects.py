@@ -28,7 +28,7 @@ from specialists.address_change.address_check import (
     USPS_BASE_URL,
     UspsVerifier,
 )
-from tests.regression._probe_reference import (
+from tests.conftest import (
     ScriptedLlm,
     call_tool_step,
     customer_headers,

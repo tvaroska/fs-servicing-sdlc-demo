@@ -423,9 +423,7 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         await _logout_ui(page)
         await _login_ui(page, "coo")
         await page.goto("http://localhost:3000/staff/catalog", wait_until="networkidle")
-        await page.wait_for_selector(
-            'button:has-text("Second Approve (Go Live)")', timeout=10000
-        )
+        await page.wait_for_selector('button:has-text("Second Approve (Go Live)")', timeout=10000)
         await page.click('button:has-text("Second Approve (Go Live)")')
         await page.wait_for_timeout(400)
 
@@ -557,9 +555,7 @@ def run_capture() -> None:
             )
             _wait_http_ok("http://localhost:8000/health", log_file=l_cp)
 
-            l_core = _spawn(
-                "core", [repo_py, "-m", "bank.core.server"], extra_env={"PORT": "8020"}
-            )
+            l_core = _spawn("core", [repo_py, "-m", "bank.core.server"], extra_env={"PORT": "8020"})
             _wait_http_ok("http://localhost:8020/health", log_file=l_core)
 
             litellm_bin = str(REPO_ROOT / ".venv" / "bin" / "litellm")

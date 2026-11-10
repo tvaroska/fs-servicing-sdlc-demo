@@ -109,19 +109,15 @@ def pseudonymize_audit_data(
             if key_str in customer_keys and isinstance(v, str) and v and v != "vendor_tokenized":
                 out[key_str] = hmac_customer_id(v, secret=secret, secrets_dir=secrets_dir)
             else:
-                out[key_str] = pseudonymize_audit_data(
-                    v, secret=secret, secrets_dir=secrets_dir
-                )
+                out[key_str] = pseudonymize_audit_data(v, secret=secret, secrets_dir=secrets_dir)
         return out
     if isinstance(value, list):
         return [
-            pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir)
-            for item in value
+            pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir) for item in value
         ]
     if isinstance(value, tuple):
         return [
-            pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir)
-            for item in value
+            pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir) for item in value
         ]
     if isinstance(value, str) and value.startswith("CUST") and value[4:].isdigit():
         return hmac_customer_id(value, secret=secret, secrets_dir=secrets_dir)

@@ -267,8 +267,7 @@ def generate_ts_signed_vendor_card(version: str = "1") -> dict[str, Any]:
     node_bin = shutil.which("node")
     if node_bin is None or not TSX_CLI.is_file():
         msg = (
-            "node or vendor/card_services/node_modules missing; "
-            "run npm ci in vendor/card_services"
+            "node or vendor/card_services/node_modules missing; run npm ci in vendor/card_services"
         )
         raise RuntimeError(msg)
     env = dict(os.environ)

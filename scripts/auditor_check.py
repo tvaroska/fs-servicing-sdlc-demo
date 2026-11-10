@@ -138,9 +138,7 @@ async def _run_against_http(
         core_receipts: list[dict[str, Any]] | None = None
         if core_typed is not None:
             try:
-                core_receipts = await core_typed.get_reconciliation_receipts(
-                    agent_name="auditor"
-                )
+                core_receipts = await core_typed.get_reconciliation_receipts(agent_name="auditor")
             except ServiceClientError:
                 core_receipts = None
 
@@ -159,9 +157,7 @@ async def _run_against_http(
             recon_ok = True
             for vname in approved_vendors:
                 try:
-                    vr = await egress_typed.get_vendor_reconciliation(
-                        vname, caller_agent="auditor"
-                    )
+                    vr = await egress_typed.get_vendor_reconciliation(vname, caller_agent="auditor")
                 except (ServiceClientError, ValueError, KeyError, FileNotFoundError):
                     recon_ok = False
                     break

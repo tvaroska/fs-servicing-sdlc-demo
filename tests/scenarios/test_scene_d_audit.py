@@ -85,16 +85,12 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
         core_backend = InMemoryBackend(CORE_METADATA)
         chan_backend = InMemoryBackend(CHANNEL_METADATA)
     else:
-        rec_backend = SqlBackend(
-            RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'records.db'}"
-        )
+        rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'records.db'}")
         cp_backend = SqlBackend(
             CONTROL_PLANE_METADATA,
             f"sqlite+aiosqlite:///{tmp_path / 'control_plane.db'}",
         )
-        core_backend = SqlBackend(
-            CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}"
-        )
+        core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
         chan_backend = SqlBackend(
             CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'channel.db'}"
         )
@@ -447,12 +443,12 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                             assert report["anchors_valid"] is True
                             assert report["anchors_checked"] == 1
                             assert report["logs_agree"] is True, report["log_discrepancies"]
-                            assert report["missing_approvals_count"] == 0, (
-                                report["missing_approvals"]
-                            )
-                            assert report["overshared_fields_count"] == 0, (
-                                report["overshared_calls"]
-                            )
+                            assert report["missing_approvals_count"] == 0, report[
+                                "missing_approvals"
+                            ]
+                            assert report["overshared_fields_count"] == 0, report[
+                                "overshared_calls"
+                            ]
                             assert report["versions_stamped"] is True
                             assert report["unstamped_events_count"] == 0
                             assert report["blocked_bypasses"] >= 2

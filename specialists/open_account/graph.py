@@ -251,9 +251,7 @@ def build_open_account_graph(
                     errors=["Sanctions screening list file is malformed"],
                 ).model_dump(mode="json")
             }
-        sanctioned = {
-            str(n).strip().lower() for n in raw["sanctioned_names"] if str(n).strip()
-        }
+        sanctioned = {str(n).strip().lower() for n in raw["sanctioned_names"] if str(n).strip()}
         candidate = str(state.get("customer_name") or "").strip().lower()
         hit = bool(candidate and candidate in sanctioned)
         return {"sanctions_hit": hit}

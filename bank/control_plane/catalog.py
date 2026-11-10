@@ -17,6 +17,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from bank.common.canonical import canonical_json, sha256_canonical
+from bank.common.events import (
+    CatalogBaselineApprovedEventData,
+    CatalogRegisteredEventData,
+    CatalogReviewedEventData,
+    CatalogSecondApprovalEventData,
+    CatalogSentBackEventData,
+    CatalogSuspendedEventData,
+)
 from bank.common.keys import (
     REPO_ROOT,
     get_all_keys_for_agent,
@@ -180,13 +188,13 @@ async def register_internal_agent(
     await store.record_event(
         request_id=request_id,
         event_type="catalog_registered",
-        data={
-            "agent": card_model.name,
-            "kind": "internal",
-            "card_sha": card_sha,
-            "image_digest": image_digest,
-            "status": row["status"] if row else "pending",
-        },
+        data=CatalogRegisteredEventData(
+            agent=card_model.name,
+            kind="internal",
+            card_sha=card_sha,
+            image_digest=image_digest,
+            status=str(row["status"]) if row else "pending",
+        ),
         versions={
             "card_sha": card_sha,
             "image_digest": image_digest,
@@ -261,8 +269,7 @@ def _check_baseline_overwrite_allowed(
         return False
     if existing.get("kind") != expected_kind:
         msg = (
-            f"Cannot overwrite {existing.get('kind')!r} catalog entry {name!r} "
-            f"as {expected_kind!r}"
+            f"Cannot overwrite {existing.get('kind')!r} catalog entry {name!r} as {expected_kind!r}"
         )
         raise ValueError(msg)
     if existing.get("status") == "suspended":
@@ -331,7 +338,7 @@ async def verify_and_apply_baseline(
             image_digest=image_digest,
             approved_scopes=normalized_scopes,
         )
-        values = {
+        row_vals: dict[str, Any] = {
             "name": card_model.name,
             "kind": "internal",
             "status": "approved",
@@ -345,7 +352,7 @@ async def verify_and_apply_baseline(
             "send_back_reason": None,
             "updated_at": utc_now_iso(),
         }
-        staged.append((existing, unchanged_baseline, values))
+        staged.append((existing, unchanged_baseline, row_vals))
 
     for entry in manifest.get("vendor_cards") or ():
         card_model = dict_to_agent_card(entry["card"])
@@ -376,7 +383,7 @@ async def verify_and_apply_baseline(
             image_digest=image_digest,
             approved_scopes=normalized_scopes,
         )
-        values = {
+        vendor_vals: dict[str, Any] = {
             "name": card_model.name,
             "kind": "vendor",
             "status": "approved",
@@ -390,7 +397,7 @@ async def verify_and_apply_baseline(
             "send_back_reason": None,
             "updated_at": utc_now_iso(),
         }
-        staged.append((existing, unchanged_baseline, values))
+        staged.append((existing, unchanged_baseline, vendor_vals))
 
     applied: list[dict[str, Any]] = []
     for existing, unchanged_baseline, values in staged:
@@ -409,13 +416,13 @@ async def verify_and_apply_baseline(
             event_type="catalog_baseline_approved",
             actor_kind="service",
             actor_id="deployer",
-            data={
-                "agent": name,
-                "kind": values["kind"],
-                "card_sha": values["card_sha"],
-                "image_digest": values["image_digest"],
-                "approved_scopes": values["approved_scopes"],
-            },
+            data=CatalogBaselineApprovedEventData(
+                agent=name,
+                kind=str(values["kind"]),
+                card_sha=str(values["card_sha"]),
+                image_digest=str(values["image_digest"]),
+                approved_scopes=dict(values["approved_scopes"]),
+            ),
             versions={
                 "card_sha": values["card_sha"],
                 "image_digest": values["image_digest"],
@@ -475,13 +482,13 @@ async def upload_vendor_card(
         actor_kind="staff",
         actor_id=staff_id,
         identity_token=identity_token,
-        data={
-            "agent": card_model.name,
-            "kind": "vendor",
-            "card_sha": card_sha,
-            "version": card_model.version,
-            "status": "pending",
-        },
+        data=CatalogRegisteredEventData(
+            agent=card_model.name,
+            kind="vendor",
+            card_sha=card_sha,
+            version=card_model.version,
+            status="pending",
+        ),
     )
     return dict(row or {})
 
@@ -540,15 +547,15 @@ async def review_catalog_agent(
         actor_kind="staff",
         actor_id=reviewer_id,
         identity_token=identity_token,
-        data={
-            "agent": name,
-            "decision": decision,
-            "reviewer": reviewer_id,
-            "card_sha": card_sha,
-            "image_digest": image_digest,
-            "broad_personal_data": broad_flag,
-            "approved_scopes": normalized_scopes,
-        },
+        data=CatalogReviewedEventData(
+            agent=name,
+            decision=decision,
+            reviewer=reviewer_id,
+            card_sha=card_sha,
+            image_digest=image_digest,
+            broad_personal_data=broad_flag,
+            approved_scopes=normalized_scopes,
+        ),
         versions={
             "card_sha": card_sha,
             "image_digest": image_digest,
@@ -603,11 +610,11 @@ async def second_approve_catalog_agent(
             actor_kind="staff",
             actor_id=approver_id,
             identity_token=identity_token,
-            data={
-                "agent": name,
-                "reason": reason.strip(),
-                "broad_personal_data": bool(existing.get("broad_personal_data")),
-            },
+            data=CatalogSentBackEventData(
+                agent=name,
+                reason=reason.strip(),
+                broad_personal_data=bool(existing.get("broad_personal_data")),
+            ),
         )
     elif decision == "approve":
         card_sha = str(existing.get("card_sha") or "")
@@ -629,14 +636,14 @@ async def second_approve_catalog_agent(
             actor_kind="staff",
             actor_id=approver_id,
             identity_token=identity_token,
-            data={
-                "agent": name,
-                "status": "approved",
-                "reviewer": reviewer_id,
-                "second_approver": approver_id,
-                "card_sha": card_sha,
-                "image_digest": image_digest,
-            },
+            data=CatalogSecondApprovalEventData(
+                agent=name,
+                status="approved",
+                reviewer=reviewer_id,
+                second_approver=approver_id,
+                card_sha=card_sha,
+                image_digest=image_digest,
+            ),
             versions={
                 "card_sha": card_sha,
                 "image_digest": image_digest,
@@ -691,7 +698,11 @@ async def suspend_catalog_agent(
         actor_kind="staff",
         actor_id=staff_id,
         identity_token=identity_token,
-        data={"agent": name, "reason": reason, "revoked_key_hashes": key_hashes},
+        data=CatalogSuspendedEventData(
+            agent=name,
+            reason=reason,
+            revoked_key_hashes=key_hashes,
+        ),
     )
     updated = await store.backend.select_one("catalog", where={"name": name})
     return dict(updated or {})

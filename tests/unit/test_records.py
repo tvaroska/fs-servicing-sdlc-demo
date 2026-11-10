@@ -36,9 +36,7 @@ async def records_env(request: pytest.FixtureRequest, tmp_path: Path):
     from tests.conftest import make_asgi_cp_client
 
     cp_store, cp_client = await make_asgi_cp_client()
-    app = create_records_app(
-        store=store, anchor_path=anchor_file, control_plane_client=cp_client
-    )
+    app = create_records_app(store=store, anchor_path=anchor_file, control_plane_client=cp_client)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://records") as client:
         yield {"store": store, "client": client, "app": app, "anchor_file": anchor_file}
@@ -496,4 +494,3 @@ async def test_egress_only_reconciliation_iterates_all_approved_vendors(tmp_path
                 await core_store.close()
         await cp_store.close()
     await rec_store.close()
-

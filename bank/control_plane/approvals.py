@@ -6,6 +6,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from bank.common.approval import compute_values_hash, issue_approval_token
+from bank.common.events import (
+    ApprovalRequestedEventData,
+    ConsentGivenEventData,
+    TokenIssuedEventData,
+)
 from bank.common.ids import new_approval_id
 from bank.control_plane.otp import has_valid_plan_otp_window
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
@@ -81,13 +86,13 @@ async def _finalize_approval_if_ready(
             request_id=req_id,
             conversation_id=conv_id,
             event_type="token_issued",
-            data={
-                "approval_id": approval_id,
-                "jti": approval_id,
-                "action": action,
-                "specialist": specialist,
-                "values_hash": values_hash,
-            },
+            data=TokenIssuedEventData(
+                approval_id=approval_id,
+                jti=approval_id,
+                action=action,
+                specialist=specialist,
+                values_hash=values_hash,
+            ),
         )
     return result
 
@@ -169,15 +174,15 @@ async def create_approval(
         request_id=request_id,
         conversation_id=conversation_id,
         event_type="approval_requested",
-        data={
-            "approval_id": approval_id,
-            "action": action,
-            "specialist": specialist,
-            "required_steps": required_steps,
-            "reused_otp": decision.reused_otp,
-            "reasons": list(decision.reasons),
-            "values_hash": vals_hash,
-        },
+        data=ApprovalRequestedEventData(
+            approval_id=approval_id,
+            action=action,
+            specialist=specialist,
+            required_steps=required_steps,
+            reused_otp=decision.reused_otp,
+            reasons=list(decision.reasons),
+            values_hash=vals_hash,
+        ),
     )
     finalized = await _finalize_approval_if_ready(store, approval_id)
     return sanitize_approval_row(finalized, include_token=False)
@@ -252,7 +257,7 @@ async def record_customer_consent(
             actor_kind="customer",
             actor_id=customer_id,
             identity_token=identity_token,
-            data={"approval_id": approval_id, "action": row_act},
+            data=ConsentGivenEventData(approval_id=approval_id, action=row_act),
         )
 
     finalized = await _finalize_approval_if_ready(store, approval_id)

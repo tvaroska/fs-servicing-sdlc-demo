@@ -68,9 +68,7 @@ async def spec_env(tmp_path: Path):
                 ) as core_client,
                 wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
             ):
-                mh_app = create_mail_hold_app(
-                    core_client=core_client, records_client=rec_client
-                )
+                mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
                 ac_app = create_address_change_app(
                     core_client=core_client,
                     records_client=rec_client,

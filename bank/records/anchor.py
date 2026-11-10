@@ -131,9 +131,7 @@ def verify_anchors_against_events(
         expected_sig = str(anchor.get("sig") or "")
         anchored_at = str(anchor.get("anchored_at") or "")
         anchor_sig = str(anchor.get("anchor_sig") or "")
-        if not verify_event_signature(
-            expected_hash, expected_sig, public_key_pem=public_key_pem
-        ):
+        if not verify_event_signature(expected_hash, expected_sig, public_key_pem=public_key_pem):
             errors.append(f"Anchor at seq={seq} failed records Ed25519 signature verification")
             continue
         digest = compute_anchor_digest(seq, expected_hash, anchored_at)

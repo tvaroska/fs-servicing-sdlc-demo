@@ -22,6 +22,10 @@ class IdentityTokenError(ValueError):
     """Raised when an identity token is missing, invalid, expired, or unauthorized."""
 
 
+class IdentityRoleError(IdentityTokenError):
+    """Raised when a valid identity token lacks the required role for an endpoint."""
+
+
 class IdentityClaims(BaseModel):
     """Verified claims from a Springfield Savings identity JWS."""
 
@@ -90,6 +94,6 @@ def verify_identity_token(
         allowed = {expected_role} if isinstance(expected_role, str) else expected_role
         if claims.role not in allowed:
             msg = f"Role {claims.role!r} is not permitted (expected {sorted(allowed)})"
-            raise IdentityTokenError(msg)
+            raise IdentityRoleError(msg)
 
     return claims

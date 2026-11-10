@@ -83,13 +83,9 @@ def build_address_change_agent(
 ) -> LlmAgent:
     """Build the ADK `LlmAgent` for address validation, follow-ups, and Core Banking submission."""
     del records_client, control_plane_client
-    core_typed = CoreClient.coerce(
-        core_client, base_url=core_url, caller_agent="address_change"
-    )
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent="address_change")
     egress_typed: EgressClient | None = (
-        EgressClient.coerce(
-            egress_client, base_url=egress_url, caller_agent="address_change"
-        )
+        EgressClient.coerce(egress_client, base_url=egress_url, caller_agent="address_change")
         if (egress_client is not None or egress_url or os.getenv("FS_EGRESS_URL"))
         else None
     )

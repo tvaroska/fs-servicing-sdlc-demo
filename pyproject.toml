@@ -91,6 +91,17 @@ ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
 
+[[tool.mypy.overrides]]
+module = ["bank.*"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_any_generics = false
+
 [[tool.uv.index]]
 name = "pypi"
 url = "https://pypi.org/simple"

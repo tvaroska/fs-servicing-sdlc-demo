@@ -27,8 +27,7 @@ def _match_account(
     if not clean:
         return None
     handle_to_id = {
-        str(h.get("handle") or "").lower(): str(h.get("account_id") or "")
-        for h in handles_accounts
+        str(h.get("handle") or "").lower(): str(h.get("account_id") or "") for h in handles_accounts
     }
     target_id = handle_to_id.get(clean.lower(), clean)
     for acc in accounts:
@@ -49,9 +48,7 @@ def build_close_account_workflow(
     core_url: str | None = None,
 ) -> Workflow:
     """Build the 4-node ADK `Workflow` (`verify_token -> transfer -> close -> cancel_card`)."""
-    core_typed = CoreClient.coerce(
-        core_client, base_url=core_url, caller_agent="close_account"
-    )
+    core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent="close_account")
 
     async def step_verify_or_prepare(ctx: Context) -> dict[str, Any]:
         ctx.state["service_result"] = None
@@ -153,10 +150,7 @@ def build_close_account_workflow(
                 return res
         elif balance_dec > Decimal("0.00"):
             for candidate in accounts:
-                if (
-                    candidate.get("status") == "open"
-                    and str(candidate["account_id"]) != account_id
-                ):
+                if candidate.get("status") == "open" and str(candidate["account_id"]) != account_id:
                     payout_acc = candidate
                     break
             if payout_acc is None:
@@ -353,10 +347,6 @@ def build_close_account_workflow(
             try:
                 card_rcpt = await core_typed.cancel_card(
                     str(debit_card_token),
-                    account_id=str(approved_values["account_id"]),
-                    payout_account_id=str(approved_values["payout_account_id"]) or None,
-                    amount=str(approved_values["amount"]),
-                    reason=str(approved_values["reason"]),
                     identity_token=str(meta.get("identity_token") or ""),
                     approval_token=str(ctx.state["approval_token"]),
                     idempotency_step="cancel_card",

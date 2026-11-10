@@ -301,20 +301,14 @@ class InMemoryBackend:
                             msg = f"Duplicate unique constraint on {table_name}: {u_cols}"
                             raise ValueError(msg)
 
-    def _insert_row_unlocked(
-        self, table_name: str, values: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    def _insert_row_unlocked(self, table_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
         table = self._get_table(table_name)
         rows = self._tables.setdefault(table_name, [])
         row: dict[str, Any] = {}
         for col in table.columns:
             if col.name in values and values[col.name] is not None:
                 row[col.name] = copy.deepcopy(values[col.name])
-            elif (
-                col.primary_key
-                and col.autoincrement is not False
-                and col.type.python_type is int
-            ):
+            elif col.primary_key and col.autoincrement is not False and col.type.python_type is int:
                 self._counters[table_name] = self._counters.get(table_name, 0) + 1
                 row[col.name] = self._counters[table_name]
             elif col.default is not None and col.default.is_scalar:
@@ -337,9 +331,7 @@ class InMemoryBackend:
     ) -> list[dict[str, Any]]:
         self._get_table(table_name)
         rows = [
-            copy.deepcopy(r)
-            for r in self._tables.get(table_name, [])
-            if self._matches(r, where)
+            copy.deepcopy(r) for r in self._tables.get(table_name, []) if self._matches(r, where)
         ]
         if order_by is not None:
             rows.sort(
@@ -749,9 +741,7 @@ class SqlBackend:
         values: Mapping[str, Any],
     ) -> int:
         async with self._tx_lock, self._engine.begin() as conn:
-            return await self._update_rows_on_conn(
-                conn, table_name, where=where, values=values
-            )
+            return await self._update_rows_on_conn(conn, table_name, where=where, values=values)
 
     async def delete_rows(
         self,

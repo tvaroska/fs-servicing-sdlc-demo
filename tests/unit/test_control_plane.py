@@ -672,4 +672,3 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
     by_name = {a["name"]: a for a in cat}
     assert by_name["mail_hold"]["status"] == "suspended"
     assert by_name["card_services"]["second_approved_by"] == "coo"
-

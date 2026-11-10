@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 
 from bank.common.clients import RecordsClient
-from bank.common.events import AuditEventCreate
+from bank.common.events import AnchorWrittenEventData, AuditEventCreate
 from bank.common.keys import load_private_key_pem, load_public_key_pem
 from bank.records.anchor import append_anchor, get_anchor_log_path
 from bank.records.chain import verify_event_signature
@@ -59,7 +59,9 @@ async def write_anchor_once(
             AuditEventCreate(
                 request_id="req_anchor",
                 type="anchor_written",
-                data={"anchored_seq": head.seq, "anchored_hash": head.hash},
+                data=AnchorWrittenEventData(
+                    anchored_seq=head.seq, anchored_hash=head.hash
+                ).model_dump(mode="json"),
             ),
             caller_service="anchor_writer",
         )

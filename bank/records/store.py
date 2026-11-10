@@ -19,9 +19,9 @@ from bank.common.canonical import (
     sha256_canonical,
 )
 from bank.common.events import (
-    VALID_EVENT_TYPES,
     AuditEventCreate,
     EventActor,
+    NoticeSentEventData,
 )
 from bank.common.keys import REPO_ROOT, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
@@ -239,9 +239,7 @@ class RecordsStore:
             return ""
         return hmac_customer_id(customer_id, secret=self._customer_hmac_secret)
 
-    def set_version_provider(
-        self, provider: Callable[[], Awaitable[dict[str, Any]]]
-    ) -> None:
+    def set_version_provider(self, provider: Callable[[], Awaitable[dict[str, Any]]]) -> None:
         """Attach an async catalog/policy version provider for automatic event stamping."""
         self._version_provider = provider
 
@@ -295,9 +293,6 @@ class RecordsStore:
             if isinstance(payload, AuditEventCreate)
             else AuditEventCreate.model_validate(payload)
         )
-        if model.type not in VALID_EVENT_TYPES:
-            msg = f"Unsupported audit event type: {model.type!r}"
-            raise ValueError(msg)
         forbidden = FORBIDDEN_FREE_TEXT_KEYS.intersection(model.data.keys())
         if forbidden:
             msg = f"Event data must not hold customer free text (found keys {sorted(forbidden)})"
@@ -337,12 +332,8 @@ class RecordsStore:
                     limit=1,
                 )
             if req_mc:
-                merged_versions["model_alias"] = str(
-                    req_mc[0].get("model_alias") or "fs-default"
-                )
-                merged_versions["model_upstream"] = str(
-                    req_mc[0].get("model_upstream") or "none"
-                )
+                merged_versions["model_alias"] = str(req_mc[0].get("model_alias") or "fs-default")
+                merged_versions["model_upstream"] = str(req_mc[0].get("model_upstream") or "none")
             existing = await tx.select_rows(
                 "events",
                 order_by="seq",
@@ -381,9 +372,7 @@ class RecordsStore:
     async def log_model_call(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         prompts = payload.get("prompt_messages")
         resp_text = (
-            str(payload["response_text"])
-            if payload.get("response_text") is not None
-            else None
+            str(payload["response_text"]) if payload.get("response_text") is not None else None
         )
         prompt_hash = compute_prompt_hash(prompts, resp_text)
         row = {
@@ -488,12 +477,12 @@ class RecordsStore:
             AuditEventCreate(
                 request_id=request_id,
                 type="notice_sent",
-                data={
-                    "notice_id": notice_id,
-                    "customer_id": pseudo_customer,
-                    "channel": channel,
-                    "subject": subject,
-                },
+                data=NoticeSentEventData(
+                    notice_id=notice_id,
+                    customer_id=pseudo_customer,
+                    channel=channel,
+                    subject=subject,
+                ).model_dump(mode="json"),
             ),
             bound_actor=EventActor(kind="service", id="records"),
         )
@@ -505,11 +494,7 @@ class RecordsStore:
         *,
         for_staff: bool = False,
     ) -> list[dict[str, Any]]:
-        where = (
-            {"customer_id": self._pseudonymize_customer(customer_id)}
-            if customer_id
-            else None
-        )
+        where = {"customer_id": self._pseudonymize_customer(customer_id)} if customer_id else None
         rows = await self.backend.select_rows("notices", where=where, order_by="id")
         if for_staff:
             return [_redact_staff_notice(r) for r in rows]

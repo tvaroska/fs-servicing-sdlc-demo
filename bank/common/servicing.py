@@ -7,7 +7,6 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from a2a.helpers import proto_helpers as ph
 from a2a.types import (
     AgentCapabilities,
     AgentCard,
@@ -20,6 +19,7 @@ from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from google.protobuf import json_format, struct_pb2
 from pydantic import BaseModel, Field
 
 from bank.common.canonical import canonical_json
@@ -87,7 +87,7 @@ class ServicingExtensionParams(BaseModel):
 def agent_card_to_dict(card: AgentCard | Mapping[str, Any]) -> dict[str, Any]:
     """Serialize an `AgentCard` protobuf message or dictionary to a plain JSON-ready dict."""
     if isinstance(card, AgentCard):
-        data: dict[str, Any] = ph.MessageToDict(card, preserving_proto_field_name=True)
+        data: dict[str, Any] = json_format.MessageToDict(card, preserving_proto_field_name=True)
         return data
     return dict(card)
 
@@ -99,11 +99,7 @@ def dict_to_agent_card(card: AgentCard | Mapping[str, Any]) -> AgentCard:
         copy_card.CopyFrom(card)
         return copy_card
     raw = dict(card)
-    if (
-        "url" in raw
-        and "supported_interfaces" not in raw
-        and "supportedInterfaces" not in raw
-    ):
+    if "url" in raw and "supported_interfaces" not in raw and "supportedInterfaces" not in raw:
         url_val = str(raw.pop("url"))
         raw["supported_interfaces"] = [
             {
@@ -113,7 +109,7 @@ def dict_to_agent_card(card: AgentCard | Mapping[str, Any]) -> AgentCard:
             }
         ]
     msg = AgentCard()
-    ph.ParseDict(raw, msg, ignore_unknown_fields=True)
+    json_format.ParseDict(raw, msg, ignore_unknown_fields=True)
     return msg
 
 
@@ -136,8 +132,8 @@ def build_servicing_agent_card(
         risk_tier=risk_tier,
         skills=skill_specs,
     )
-    params_struct = ph.struct_pb2.Struct()
-    ph.ParseDict(ext_params.model_dump(mode="json"), params_struct)
+    params_struct = struct_pb2.Struct()
+    json_format.ParseDict(ext_params.model_dump(mode="json"), params_struct)
     extension = AgentExtension(
         uri=SERVICING_EXTENSION_URI,
         description="Springfield Savings governed servicing extension v1",
@@ -215,8 +211,8 @@ def sign_agent_card(
     signing_input = f"{protected_b64}.{payload_b64}".encode("ascii")
     sig_b64 = _b64url_encode(priv.sign(signing_input))
 
-    hdr_struct = ph.struct_pb2.Struct()
-    ph.ParseDict({"kid": kid}, hdr_struct)
+    hdr_struct = struct_pb2.Struct()
+    json_format.ParseDict({"kid": kid}, hdr_struct)
     sig_entry = AgentCardSignature(
         protected=protected_b64,
         signature=sig_b64,

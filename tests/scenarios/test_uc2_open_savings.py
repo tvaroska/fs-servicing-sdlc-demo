@@ -42,9 +42,7 @@ async def test_uc2_open_savings_and_sanctions_stop(
         chan_backend = InMemoryBackend(CHANNEL_METADATA)
     else:
         rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}")
-        cp_backend = SqlBackend(
-            CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}"
-        )
+        cp_backend = SqlBackend(CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}")
         core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
         chan_backend = SqlBackend(CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'chan.db'}")
 
@@ -175,9 +173,7 @@ async def test_uc2_open_savings_and_sanctions_stop(
                             assert t3["approval_card"]["approval_id"] == approval_id
 
                             q_handoffs = (
-                                await cp_client.get(
-                                    "/queue", headers={HEADER_IDENTITY: priya_tok}
-                                )
+                                await cp_client.get("/queue", headers={HEADER_IDENTITY: priya_tok})
                             ).json()["handoffs"]
                             assert any(
                                 item["tag"] == "handoff" and item["customer_id"] == "CUST002"
@@ -247,9 +243,7 @@ async def test_uc2_open_savings_and_sanctions_stop(
                             assert sanc_res["handoff"]["tag"] == "sanctions_review"
 
                             q_after = (
-                                await cp_client.get(
-                                    "/queue", headers={HEADER_IDENTITY: priya_tok}
-                                )
+                                await cp_client.get("/queue", headers={HEADER_IDENTITY: priya_tok})
                             ).json()["handoffs"]
                             assert any(
                                 item["tag"] == "sanctions_review"

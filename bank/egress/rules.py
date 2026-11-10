@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from bank.common.http_auth import match_constant_time_key
 from bank.common.keys import REPO_ROOT, hash_key_material, load_egress_keys
 
 DEFAULT_EGRESS_CONFIG_PATH = REPO_ROOT / "config" / "egress.yaml"
@@ -77,10 +77,9 @@ class EgressRuleEngine:
                 "revoked_egress_key",
                 "Egress key has been revoked",
             )
-        known = load_egress_keys(self._secrets_dir)
-        for agent_name, expected in known.items():
-            if secrets.compare_digest(token, expected):
-                return agent_name
+        matched = match_constant_time_key(token, load_egress_keys(self._secrets_dir))
+        if matched is not None:
+            return matched
         raise EgressViolationError(
             "invalid_egress_key",
             "Unrecognized x-fs-egress-key header",

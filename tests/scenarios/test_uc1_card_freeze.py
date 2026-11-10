@@ -47,9 +47,7 @@ async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) 
         chan_backend = InMemoryBackend(CHANNEL_METADATA)
     else:
         rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}")
-        cp_backend = SqlBackend(
-            CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}"
-        )
+        cp_backend = SqlBackend(CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}")
         core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
         chan_backend = SqlBackend(CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'chan.db'}")
 

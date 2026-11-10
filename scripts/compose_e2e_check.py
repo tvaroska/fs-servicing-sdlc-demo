@@ -36,6 +36,8 @@ from bank.common.keys import REPO_ROOT, load_agent_keys, load_egress_keys
 from scripts.auditor_check import main_async as auditor_check_async
 from scripts.register_agents import register_all_via_http
 
+__all__ = ["auditor_check_async"]
+
 DEMO_STAFF_PASSWORD = "password123"
 
 
@@ -44,9 +46,7 @@ def _resolve_urls() -> dict[str, str]:
     gw_base = gw_raw.removesuffix("/v1")
     return {
         "records": os.getenv("FS_RECORDS_URL", "http://records:8010").rstrip("/"),
-        "control_plane": os.getenv("FS_CONTROL_PLANE_URL", "http://control-plane:8000").rstrip(
-            "/"
-        ),
+        "control_plane": os.getenv("FS_CONTROL_PLANE_URL", "http://control-plane:8000").rstrip("/"),
         "core": os.getenv("FS_CORE_URL", "http://core:8020").rstrip("/"),
         "egress": os.getenv("FS_EGRESS_URL", "http://egress:8030").rstrip("/"),
         "card_vendor": os.getenv("FS_CARD_VENDOR_URL", "http://card-vendor:8401").rstrip("/"),
