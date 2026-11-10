@@ -32,6 +32,7 @@ from scripts.register_agents import register_all_internal_agents
 from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
+from tests.conftest import wired_phone_egress
 
 
 class ScriptedLlm(BaseLlm):
@@ -131,6 +132,7 @@ class ServicingTestStack:
     core_client: httpx.AsyncClient
     orchestrator_client: httpx.AsyncClient
     channel_client: httpx.AsyncClient
+    phone_client: httpx.AsyncClient
     orchestrator_app: Any
 
 
@@ -168,7 +170,7 @@ async def running_servicing_stack(
                 core_client=core_client,
             )
             await cp_store.initialize()
-            await register_all_internal_agents(cp_store, seed_approvals=True)
+            await register_all_internal_agents(cp_store, apply_baseline=True)
             cp_app = create_control_plane_app(store=cp_store)
 
             conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
@@ -188,6 +190,12 @@ async def running_servicing_stack(
                 )
 
                 async with (
+                    wired_phone_egress(
+                        cp_client=cp_client,
+                        rec_client=rec_client,
+                        core_client=core_client,
+                        cp_store=cp_store,
+                    ) as (egress_client, phone_client),
                     httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
                     ) as ac_client,
@@ -210,6 +218,7 @@ async def running_servicing_stack(
                         control_plane_client=cp_client,
                         core_client=core_client,
                         records_client=rec_client,
+                        egress_client=egress_client,
                         specialist_clients=specialist_clients,
                         llm=llm,
                     )
@@ -235,6 +244,7 @@ async def running_servicing_stack(
                                 core_client=core_client,
                                 orchestrator_client=orch_client,
                                 channel_client=chan_client,
+                                phone_client=phone_client,
                                 orchestrator_app=orch_app,
                             )
 

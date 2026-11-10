@@ -285,6 +285,7 @@ def test_compose_networks_v1_and_ui_bff_hygiene() -> None:
         "open-account": {"sp_open"},
         "close-account": {"sp_close"},
         "card-vendor": {"internet"},
+        "phone-simulator": {"internet"},
         "tools": {"core", "internet"},
     }
     for svc_name, expected_nets in expected_service_nets.items():
@@ -333,6 +334,7 @@ def test_compose_secret_mounts_least_privilege() -> None:
         "control_plane_approval.ed25519": "control-plane",
         "records_signing.ed25519": "records",
         "card_vendor.ed25519": "card-vendor",
+        "deployer.ed25519": "tools",
     }
 
     specialist_bundle_map = {

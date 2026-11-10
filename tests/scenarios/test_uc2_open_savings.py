@@ -67,7 +67,7 @@ async def test_uc2_open_savings_and_sanctions_stop(
                 core_client=core_client,
             )
             await cp_store.initialize()
-            await register_all_internal_agents(cp_store, seed_approvals=True)
+            await register_all_internal_agents(cp_store, apply_baseline=True)
             cp_app = create_control_plane_app(store=cp_store)
 
             chan_store = ConversationStore(backend=chan_backend)

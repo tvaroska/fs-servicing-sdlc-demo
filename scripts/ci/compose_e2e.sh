@@ -85,7 +85,7 @@ echo "Docker network isolation checks (with positive controls) PASSED."
 run_compose --profile tools run --rm tools \
   uv run --no-sync python -m scripts.register_agents \
   --docker \
-  --seed-approvals \
+  --apply-baseline \
   --vendor-url http://card-vendor:8401
 
 run_compose --profile tools run --rm tools \

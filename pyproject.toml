@@ -56,7 +56,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["bank", "model_gateway", "specialists"]
+packages = ["bank", "model_gateway", "specialists", "vendor"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -80,9 +80,10 @@ ignore = ["ANN401"]
 "scripts/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607"]
 "bank/**/server.py" = ["S104"]
 "specialists/**/server.py" = ["S104"]
+"vendor/**/server.py" = ["S104"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["bank", "model_gateway", "scripts", "specialists", "tests"]
+known-first-party = ["bank", "model_gateway", "scripts", "specialists", "tests", "vendor"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import yaml
 from a2a.types import AgentCard
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
-from bank.common.canonical import sha256_canonical
+from bank.common.canonical import canonical_json, sha256_canonical
 from bank.common.keys import (
     REPO_ROOT,
     get_all_keys_for_agent,
     hash_key_material,
+    load_private_key_pem,
     load_public_key_pem,
 )
 from bank.common.servicing import (
@@ -187,63 +195,186 @@ async def register_internal_agent(
     return dict(row or {})
 
 
-async def seed_catalog_approval(
+def sign_baseline_manifest(
+    manifest: Mapping[str, Any],
+    *,
+    deployer_private_key_pem: bytes | None = None,
+) -> dict[str, Any]:
+    """Sign a canonical deployment baseline manifest with `deployer.ed25519`."""
+    priv_pem = deployer_private_key_pem or load_private_key_pem("deployer")
+    priv_key = serialization.load_pem_private_key(priv_pem, password=None)
+    if not isinstance(priv_key, Ed25519PrivateKey):
+        msg = "deployer private key is not an Ed25519 key"
+        raise ValueError(msg)
+    manifest_dict = dict(manifest)
+    sig_bytes = priv_key.sign(canonical_json(manifest_dict).encode("utf-8"))
+    sig_b64 = base64.urlsafe_b64encode(sig_bytes).rstrip(b"=").decode("ascii")
+    return {
+        "manifest": manifest_dict,
+        "signature": sig_b64,
+    }
+
+
+def _verify_baseline_manifest_signature(
+    manifest: Mapping[str, Any],
+    signature: str,
+    *,
+    deployer_public_key_pem: bytes | None = None,
+) -> None:
+    if not signature or not signature.strip():
+        msg = "Missing deployer signature on baseline manifest"
+        raise ValueError(msg)
+    pub_pem = deployer_public_key_pem or load_public_key_pem("deployer")
+    pub_key = serialization.load_pem_public_key(pub_pem)
+    if not isinstance(pub_key, Ed25519PublicKey):
+        msg = "deployer public key is not an Ed25519 key"
+        raise ValueError(msg)
+    padded = signature.strip() + "=" * (-len(signature.strip()) % 4)
+    try:
+        sig_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+        pub_key.verify(sig_bytes, canonical_json(dict(manifest)).encode("utf-8"))
+    except (InvalidSignature, ValueError, TypeError) as exc:
+        msg = "Invalid deployer signature on baseline manifest"
+        raise ValueError(msg) from exc
+
+
+async def verify_and_apply_baseline(
     store: ControlPlaneStore,
     *,
-    card: AgentCard | Mapping[str, Any],
-    image_digest: str,
-    reviewer_id: str = "dana",
-    second_approver_id: str = "coo",
-    request_id: str = "req_seed_catalog",
-) -> dict[str, Any]:
-    """Seed an explicit approval record (reviewer Dana, second approver COO, card SHA, digest)."""
-    if reviewer_id == second_approver_id:
-        msg = "Second approver must be a different person from the reviewer"
+    manifest: Mapping[str, Any],
+    signature: str,
+    request_id: str = "req_deploy",
+) -> list[dict[str, Any]]:
+    """Verify deployer Ed25519 signature and activate baseline agents (`actor=deployer`)."""
+    _verify_baseline_manifest_signature(manifest, signature)
+    if int(manifest.get("version") or 0) != 1:
+        msg = f"Unsupported baseline manifest version: {manifest.get('version')!r}"
         raise ValueError(msg)
 
-    reg = await register_internal_agent(
-        store,
-        card=card,
-        image_digest=image_digest,
-        request_id=request_id,
-    )
-    if (
-        reg.get("status") == "approved"
-        and reg.get("reviewed_by") == reviewer_id
-        and reg.get("second_approved_by") == second_approver_id
-    ):
-        return reg
+    applied: list[dict[str, Any]] = []
 
-    ext = extract_servicing_extension(reg["card"])
-    default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
-    from bank.common.identity import issue_identity_token
+    for entry in manifest.get("internal_agents") or ():
+        card_model = dict_to_agent_card(entry["card"])
+        ext = extract_servicing_extension(card_model)
+        _validate_skills_have_policy_entries(store, card_model, ext)
+        card_dict = agent_card_to_dict(card_model)
+        actual_sha = sha256_canonical(card_dict)
+        if actual_sha != str(entry.get("card_sha") or ""):
+            msg = f"Baseline card_sha mismatch for internal agent {card_model.name!r}"
+            raise ValueError(msg)
+        image_digest = str(entry.get("image_digest") or "").strip()
+        if not image_digest:
+            msg = f"Baseline image_digest missing for internal agent {card_model.name!r}"
+            raise ValueError(msg)
+        raw_scopes = dict(entry.get("approved_scopes") or {})
+        normalized_scopes = {sk: list(raw_scopes.get(sk, [])) for sk in ext.skills}
+        if _detect_broad_personal_data(normalized_scopes, set(ext.skills.keys())):
+            msg = f"Baseline refuses broad_personal_data scope on {card_model.name!r}"
+            raise ValueError(msg)
 
-    dana_token: str | None = None
-    coo_token: str | None = None
-    try:
-        dana_token = issue_identity_token(reviewer_id, "risk")
-        coo_token = issue_identity_token(second_approver_id, "coo")
-    except (RuntimeError, ValueError, OSError):
-        dana_token = None
-        coo_token = None
+        existing = await store.backend.select_one("catalog", where={"name": card_model.name})
+        if existing is not None and existing.get("kind") == "vendor":
+            msg = f"Cannot overwrite vendor entry {card_model.name!r} as internal"
+            raise ValueError(msg)
 
-    await review_catalog_agent(
-        store,
-        name=str(reg["name"]),
-        reviewer_id=reviewer_id,
-        decision="approve",
-        data_scopes=default_scopes,
-        request_id=request_id,
-        identity_token=dana_token,
-    )
-    return await second_approve_catalog_agent(
-        store,
-        name=str(reg["name"]),
-        approver_id=second_approver_id,
-        decision="approve",
-        request_id=request_id,
-        identity_token=coo_token,
-    )
+        values = {
+            "name": card_model.name,
+            "kind": "internal",
+            "status": "approved",
+            "card": card_dict,
+            "card_sha": actual_sha,
+            "image_digest": image_digest,
+            "approved_scopes": normalized_scopes,
+            "broad_personal_data": False,
+            "reviewed_by": "deployer",
+            "second_approved_by": None,
+            "send_back_reason": None,
+            "updated_at": utc_now_iso(),
+        }
+        if existing is not None:
+            await store.backend.update_rows(
+                "catalog", where={"name": card_model.name}, values=values
+            )
+            row = await store.backend.select_one("catalog", where={"name": card_model.name})
+        else:
+            row = await store.backend.insert_row("catalog", values)
+
+        await store.record_event(
+            request_id=request_id,
+            event_type="catalog_baseline_approved",
+            actor_kind="service",
+            actor_id="deployer",
+            data={
+                "agent": card_model.name,
+                "kind": "internal",
+                "card_sha": actual_sha,
+                "image_digest": image_digest,
+                "approved_scopes": normalized_scopes,
+            },
+            versions={"card_sha": actual_sha, "image_digest": image_digest},
+        )
+        applied.append(dict(row or {}))
+
+    for entry in manifest.get("vendor_cards") or ():
+        card_model = dict_to_agent_card(entry["card"])
+        ext = extract_servicing_extension(card_model)
+        _validate_skills_have_policy_entries(store, card_model, ext)
+        pub_pem = _load_vendor_public_key(card_model.name, store.vendors_path)
+        if not verify_agent_card_signature(card_model, pub_pem):
+            msg = f"Invalid Ed25519 JWS signature on baseline vendor card {card_model.name!r}"
+            raise ValueError(msg)
+        card_dict = agent_card_to_dict(card_model)
+        actual_sha = sha256_canonical({k: v for k, v in card_dict.items() if k != "signatures"})
+        if actual_sha != str(entry.get("card_sha") or ""):
+            msg = f"Baseline card_sha mismatch for vendor card {card_model.name!r}"
+            raise ValueError(msg)
+        image_digest = str(entry.get("image_digest") or f"vendor:{card_model.version}").strip()
+        raw_scopes = dict(entry.get("approved_scopes") or {})
+        normalized_scopes = {sk: list(raw_scopes.get(sk, [])) for sk in ext.skills}
+        if _detect_broad_personal_data(normalized_scopes, set(ext.skills.keys())):
+            msg = f"Baseline refuses broad_personal_data scope on vendor {card_model.name!r}"
+            raise ValueError(msg)
+
+        existing = await store.backend.select_one("catalog", where={"name": card_model.name})
+        values = {
+            "name": card_model.name,
+            "kind": "vendor",
+            "status": "approved",
+            "card": card_dict,
+            "card_sha": actual_sha,
+            "image_digest": image_digest,
+            "approved_scopes": normalized_scopes,
+            "broad_personal_data": False,
+            "reviewed_by": "deployer",
+            "second_approved_by": None,
+            "send_back_reason": None,
+            "updated_at": utc_now_iso(),
+        }
+        if existing is not None:
+            await store.backend.update_rows(
+                "catalog", where={"name": card_model.name}, values=values
+            )
+            row = await store.backend.select_one("catalog", where={"name": card_model.name})
+        else:
+            row = await store.backend.insert_row("catalog", values)
+
+        await store.record_event(
+            request_id=request_id,
+            event_type="catalog_baseline_approved",
+            actor_kind="service",
+            actor_id="deployer",
+            data={
+                "agent": card_model.name,
+                "kind": "vendor",
+                "card_sha": actual_sha,
+                "image_digest": image_digest,
+                "approved_scopes": normalized_scopes,
+            },
+            versions={"card_sha": actual_sha, "image_digest": image_digest},
+        )
+        applied.append(dict(row or {}))
+
+    return applied
 
 
 async def upload_vendor_card(

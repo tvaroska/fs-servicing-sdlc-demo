@@ -211,6 +211,10 @@ def _format_text_summary(report: dict[str, Any]) -> str:
         f"  Daily anchors checked  : {anc_cnt} (anchors_valid={anc_ok})",
         f"  Cross-log agreement    : {report.get('logs_agree')}",
         f"  Actions missing appr.  : {report.get('missing_approvals_count', 0)}",
+        (
+            f"  Catalog approvals      : baseline={report.get('baseline_approvals_count', 0)}, "
+            f"four-eyes={report.get('four_eyes_approvals_count', 0)}"
+        ),
         f"  Fields over-shared     : {report.get('overshared_fields_count', 0)}",
         f"  Versions stamped       : {ver_ok} (unstamped={unstamped})",
         f"  Blocked bypasses / OTP : {blk} blocked / {lck} lockouts",

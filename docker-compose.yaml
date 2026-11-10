@@ -36,6 +36,7 @@ services:
       - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
+      - ./secrets/deployer.ed25519.pub:/app/secrets/deployer.ed25519.pub:ro
       - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
       - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
       - ./secrets/model_keys.yaml:/app/secrets/model_keys.yaml:ro
@@ -148,6 +149,24 @@ services:
       - internet
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:8401/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      retries: 10
+
+  phone-simulator:
+    image: fs-servicing-backend:ci
+    build: .
+    command: uv run --no-sync python -m vendor.phone_simulator.server
+    ports:
+      - "127.0.0.1:8402:8402"
+    environment:
+      - PORT=8402
+      - FS_SECRETS_DIR=/app/secrets
+    volumes:
+      - ./secrets/services/phone_simulator.yaml:/app/secrets/services/phone_simulator.yaml:ro
+    networks:
+      - internet
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8402/health')"]
       interval: 5s
       retries: 10
 
@@ -305,6 +324,8 @@ services:
     volumes:
       - ./secrets/records_signing.ed25519.pub:/app/secrets/records_signing.ed25519.pub:ro
       - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
+      - ./secrets/deployer.ed25519:/app/secrets/deployer.ed25519:ro
+      - ./secrets/deployer.ed25519.pub:/app/secrets/deployer.ed25519.pub:ro
       - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
       - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
       - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro

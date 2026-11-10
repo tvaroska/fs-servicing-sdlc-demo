@@ -202,22 +202,15 @@ async def test_e2_p1_1_four_eyes_not_forgeable_and_vendor_rejects_unsigned_card(
     )
     assert overwrite_vendor.status_code == 400
 
-    # (d) register_all_via_http(seed_approvals=True) must sign in as dana and coo and produce
-    # real catalog_reviewed (staff:dana) and catalog_second_approval (staff:coo) events in records
-    await register_all_via_http("http://control-plane", seed_approvals=True, client=cp_http)
+    # (d) register_all_via_http(apply_baseline=True) applies deployer-signed baseline
+    await register_all_via_http("http://control-plane", apply_baseline=True, client=cp_http)
     events = await rec_store.backend.select_rows("events", order_by="seq")
-    reviewed_actors = {
+    baseline_actors = {
         f"{(e.get('actor') or {}).get('kind')}:{(e.get('actor') or {}).get('id')}"
         for e in events
-        if e.get("type") == "catalog_reviewed"
+        if e.get("type") == "catalog_baseline_approved"
     }
-    second_approved_actors = {
-        f"{(e.get('actor') or {}).get('kind')}:{(e.get('actor') or {}).get('id')}"
-        for e in events
-        if e.get("type") == "catalog_second_approval"
-    }
-    assert "staff:dana" in reviewed_actors
-    assert "staff:coo" in second_approved_actors
+    assert "service:deployer" in baseline_actors
 
     await cp_http.aclose()
     await core_http.aclose()
@@ -556,6 +549,24 @@ async def test_e2_p1_3_transactions_base_exception_protocol_split_no_nesting_and
     core_store_2.control_plane_client = ControlPlaneClient(
         http_client=cp_http_2, caller_service="core"
     )
+    from vendor.phone_simulator.server import create_phone_simulator_app
+
+    phone_http_conc = await _asgi_client(create_phone_simulator_app(), "http://phone-sim")
+    egress_http_conc = await _asgi_client(
+        create_egress_app(
+            control_plane_client=ControlPlaneClient(http_client=cp_http_1, caller_service="egress"),
+            records_client=RecordsClient(http_client=rec_http, caller_service="egress"),
+            core_client=CoreClient(http_client=core_http_1, caller_agent="egress"),
+            phone_simulator_client=phone_http_conc,
+        ),
+        "http://egress-conc",
+    )
+    cp_store_1.egress_client = EgressClient(
+        http_client=egress_http_conc, caller_agent="control_plane"
+    )
+    cp_store_2.egress_client = EgressClient(
+        http_client=egress_http_conc, caller_agent="control_plane"
+    )
 
     cust_token = _customer_token("CUST001")
     agent_key_addr = _agent_key("address_change")
@@ -690,6 +701,8 @@ async def test_e2_p1_3_transactions_base_exception_protocol_split_no_nesting_and
 
     await cp_http_1.aclose()
     await cp_http_2.aclose()
+    await egress_http_conc.aclose()
+    await phone_http_conc.aclose()
     await core_http_1.aclose()
     await core_http_2.aclose()
     await rec_http.aclose()
@@ -896,6 +909,21 @@ async def test_e2_p1_5_records_evidence_purge_redacted_otp_per_request_sanctions
     )
     core_store.control_plane_client = ControlPlaneClient(
         http_client=cp_http, caller_service="core"
+    )
+    from vendor.phone_simulator.server import create_phone_simulator_app
+
+    phone_http_p5 = await _asgi_client(create_phone_simulator_app(), "http://phone-sim")
+    egress_http_p5 = await _asgi_client(
+        create_egress_app(
+            control_plane_client=ControlPlaneClient(http_client=cp_http, caller_service="egress"),
+            records_client=RecordsClient(http_client=rec_http, caller_service="egress"),
+            core_client=CoreClient(http_client=core_http, caller_agent="egress"),
+            phone_simulator_client=phone_http_p5,
+        ),
+        "http://egress-p5",
+    )
+    cp_store.egress_client = EgressClient(
+        http_client=egress_http_p5, caller_agent="control_plane"
     )
 
     # (a) Records ignores caller-supplied versions
@@ -1124,6 +1152,8 @@ async def test_e2_p1_5_records_evidence_purge_redacted_otp_per_request_sanctions
     )
     assert fund_after_open_resp.status_code == 409
 
+    await egress_http_p5.aclose()
+    await phone_http_p5.aclose()
     await cp_http.aclose()
     await core_http.aclose()
     await rec_http.aclose()

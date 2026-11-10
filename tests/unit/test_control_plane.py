@@ -26,6 +26,7 @@ from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
+from tests.conftest import wired_phone_egress
 
 
 def _svc_headers(service_name: str = "orchestrator") -> dict[str, str]:
@@ -70,15 +71,24 @@ async def cp_env(request: pytest.FixtureRequest, tmp_path: Path):
             await cp_store.initialize()
             cp_app = create_control_plane_app(store=cp_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as client,
+                wired_phone_egress(
+                    cp_client=client,
+                    rec_client=rec_client,
+                    core_client=core_client,
+                    cp_store=cp_store,
+                ) as (_, phone_client),
+            ):
                 core_store.control_plane_client = client
                 yield {
                     "cp_store": cp_store,
                     "rec_store": rec_store,
                     "core_store": core_store,
                     "client": client,
+                    "phone_client": phone_client,
                     "otp_state": otp_state,
                 }
             await cp_store.close()

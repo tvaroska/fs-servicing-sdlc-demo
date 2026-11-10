@@ -25,6 +25,7 @@ KEY_NAMES: tuple[str, ...] = (
     "control_plane_approval",
     "records_signing",
     "card_vendor",
+    "deployer",
 )
 
 SERVICE_NAMES: tuple[str, ...] = (
@@ -73,9 +74,11 @@ MODEL_AGENT_NAMES: tuple[str, ...] = (
 EGRESS_KEY_NAMES: tuple[str, ...] = (
     "orchestrator",
     "address_change",
+    "control_plane",
     "records",
     "auditor",
     "card_vendor_credential",
+    "phone_simulator_credential",
 )
 
 
@@ -243,6 +246,8 @@ def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
                 scoped[name] = str(bundle["egress_key"])
             if str(bundle.get("card_vendor_credential") or "").strip():
                 scoped["card_vendor_credential"] = str(bundle["card_vendor_credential"])
+            if str(bundle.get("phone_simulator_credential") or "").strip():
+                scoped["phone_simulator_credential"] = str(bundle["phone_simulator_credential"])
         if scoped:
             return scoped
         raise _missing_error(path)
@@ -417,6 +422,8 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
             bundle["otp_hmac_key"] = otp_hmac_key
         if svc in {"egress", "auditor", "records"}:
             bundle["card_vendor_credential"] = egress_keys["card_vendor_credential"]
+        if svc == "egress":
+            bundle["phone_simulator_credential"] = egress_keys["phone_simulator_credential"]
         _write_secret_file(
             services_dir / f"{svc}.yaml",
             yaml.safe_dump(bundle, sort_keys=True),
@@ -429,13 +436,9 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
         ),
     )
     _write_secret_file(
-        services_dir / "ui.yaml",
+        services_dir / "phone_simulator.yaml",
         yaml.safe_dump(
-            {
-                "web_identity_private_pem": (target / "web_identity.ed25519").read_text(
-                    encoding="utf-8"
-                )
-            },
+            {"phone_simulator_credential": egress_keys["phone_simulator_credential"]},
             sort_keys=True,
         ),
     )

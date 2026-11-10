@@ -11,3 +11,6 @@ sources:
   address_change:
     allowed_destinations:
       - "usps:address"
+  control_plane:
+    allowed_destinations:
+      - "sms:phone_simulator"

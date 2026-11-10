@@ -39,6 +39,7 @@ FORBIDDEN_EGRESS_FIELDS: frozenset[str] = frozenset(
     }
 )
 USPS_ALLOWED_FIELDS: frozenset[str] = frozenset({"street", "city", "state", "zip", "zip_code"})
+SMS_SIMULATOR_ALLOWED_FIELDS: frozenset[str] = frozenset({"phone", "otp_sms"})
 DEFAULT_VENDOR_ALLOWED_FIELDS: frozenset[str] = frozenset({"card_token", "mailing_address"})
 _SEQ_ERR_RE = re.compile(r"seq=(\d+)")
 
@@ -289,6 +290,99 @@ def evaluate_audit_bundle(
             if cr_model.receipt_id not in checked_receipt_ids:
                 _verify_receipt_jti(cr_model, None)
 
+    # 3b. Catalog baseline vs four-eyes approval tracking & post-baseline drift check
+    baseline_approvals: list[dict[str, Any]] = []
+    four_eyes_approvals: list[dict[str, Any]] = []
+    latest_baseline_by_agent: dict[str, tuple[str, str, int]] = {}
+    latest_review_by_agent: dict[str, tuple[str, str, str, int]] = {}
+    four_eyes_pairs_by_agent: dict[str, set[tuple[str, str]]] = {}
+    four_eyes_seq_by_pair: dict[tuple[str, str, str], int] = {}
+
+    for ev in events:
+        etype = str(ev.get("type") or "")
+        edata = dict(ev.get("data") or {})
+        actor = dict(ev.get("actor") or {})
+        actor_id = str(actor.get("id") or "")
+        seq = int(ev.get("seq") or 0)
+        ag_name = str(edata.get("agent") or "")
+        c_sha = str(edata.get("card_sha") or "")
+        i_dig = str(edata.get("image_digest") or "")
+
+        if etype == "catalog_baseline_approved":
+            if actor_id != "deployer":
+                missing_approvals.append(
+                    f"catalog_baseline_approved at seq={seq} has non-deployer actor {actor_id!r}"
+                )
+            baseline_approvals.append(
+                {
+                    "seq": seq,
+                    "agent": ag_name,
+                    "card_sha": c_sha,
+                    "image_digest": i_dig,
+                    "actor": actor_id,
+                }
+            )
+            if ag_name:
+                latest_baseline_by_agent[ag_name] = (c_sha, i_dig, seq)
+        elif etype == "catalog_reviewed":
+            if str(edata.get("decision") or "") == "approve" and ag_name:
+                latest_review_by_agent[ag_name] = (actor_id, c_sha, i_dig, seq)
+        elif etype == "catalog_second_approval":
+            if str(edata.get("status") or "") == "approved" and ag_name:
+                prior_rev = latest_review_by_agent.get(ag_name)
+                if prior_rev is None:
+                    missing_approvals.append(
+                        f"catalog_second_approval for {ag_name!r} at seq={seq} lacks prior review"
+                    )
+                else:
+                    rev_id, rev_sha, rev_dig, _ = prior_rev
+                    if rev_id == actor_id:
+                        missing_approvals.append(
+                            f"catalog_second_approval for {ag_name!r} at seq={seq} "
+                            f"approved by same person {actor_id!r}"
+                        )
+                    elif (rev_sha, rev_dig) != (c_sha, i_dig):
+                        missing_approvals.append(
+                            f"catalog_second_approval for {ag_name!r} at seq={seq} "
+                            "card/digest mismatch with review"
+                        )
+                    else:
+                        four_eyes_approvals.append(
+                            {
+                                "seq": seq,
+                                "agent": ag_name,
+                                "card_sha": c_sha,
+                                "image_digest": i_dig,
+                                "reviewer": rev_id,
+                                "second_approver": actor_id,
+                            }
+                        )
+                        four_eyes_pairs_by_agent.setdefault(ag_name, set()).add((c_sha, i_dig))
+                        four_eyes_seq_by_pair[(ag_name, c_sha, i_dig)] = seq
+
+    if catalog_entries:
+        for entry in catalog_entries:
+            cname = str(entry.get("name") or "")
+            cstatus = str(entry.get("status") or "")
+            csha = str(entry.get("card_sha") or "")
+            cdig = str(entry.get("image_digest") or "")
+            base_info = latest_baseline_by_agent.get(cname)
+            fe_pairs = four_eyes_pairs_by_agent.get(cname, set())
+
+            if base_info is not None:
+                b_sha, b_dig, b_seq = base_info
+                if (csha, cdig) != (b_sha, b_dig) and cstatus == "approved":
+                    fe_seq = four_eyes_seq_by_pair.get((cname, csha, cdig), -1)
+                    if fe_seq <= b_seq:
+                        missing_approvals.append(
+                            f"catalog agent {cname!r} changed card or digest after baseline "
+                            "without four-eyes approval"
+                        )
+            elif cstatus == "approved" and (csha, cdig) not in fe_pairs:
+                missing_approvals.append(
+                    f"approved catalog agent {cname!r} lacks baseline or four-eyes approval"
+                )
+
     # 4. Check 0 fields over-shared on outside calls
     vendor_allowed_by_name: dict[str, set[str]] = {}
     if catalog_entries:
@@ -308,13 +402,20 @@ def evaluate_audit_bundle(
         dest = str(row.get("destination") or "")
         fields = {str(f) for f in (row.get("field_names") or [])}
         rid = str(row.get("request_id") or "")
+        if dest == "sms:phone_simulator":
+            extra = fields - SMS_SIMULATOR_ALLOWED_FIELDS
+            if extra:
+                overshared_calls.append(
+                    f"request {rid} -> {dest}: unapproved SMS fields {sorted(extra)}"
+                )
+            continue
         forbidden_hit = fields.intersection(FORBIDDEN_EGRESS_FIELDS)
         if forbidden_hit:
             overshared_calls.append(
                 f"request {rid} -> {dest}: forbidden PII fields {sorted(forbidden_hit)}"
             )
             continue
-        if dest in {"usps", "vendor:usps"}:
+        if dest in {"usps", "vendor:usps", "usps:address"}:
             extra = fields - USPS_ALLOWED_FIELDS
             if extra:
                 overshared_calls.append(
@@ -363,6 +464,7 @@ def evaluate_audit_bundle(
 
     admin_only_types = {
         "catalog_registered",
+        "catalog_baseline_approved",
         "catalog_reviewed",
         "catalog_sent_back",
         "catalog_second_approval",
@@ -467,6 +569,10 @@ def evaluate_audit_bundle(
         "log_discrepancies": discrepancies,
         "missing_approvals_count": len(missing_approvals),
         "missing_approvals": missing_approvals,
+        "baseline_approvals_count": len(baseline_approvals),
+        "baseline_approvals": baseline_approvals,
+        "four_eyes_approvals_count": len(four_eyes_approvals),
+        "four_eyes_approvals": four_eyes_approvals,
         "overshared_fields_count": len(overshared_calls),
         "overshared_calls": overshared_calls,
         "versions_stamped": versions_stamped,

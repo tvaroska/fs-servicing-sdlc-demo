@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>John's phone — Carrier SMS Simulator</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230B57D0'/%3E%3Crect x='9' y='4' width='14' height='24' rx='3' fill='%23FFFFFF'/%3E%3Crect x='11' y='7' width='10' height='15' rx='1' fill='%23D3E3FD'/%3E%3Ccircle cx='16' cy='25' r='1.4' fill='%230B57D0'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0b57d0;
+      --primary-fg: #ffffff;
+      --bubble: #e8f0fe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 32px 16px;
+    }
+    .phone-frame {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 28px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+    .header {
+      background: var(--primary);
+      color: var(--primary-fg);
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .header h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .header p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      opacity: 0.9;
+    }
+    .content { padding: 20px; }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 4px;
+      color: var(--muted);
+    }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      margin-bottom: 12px;
+    }
+    button {
+      width: 100%;
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      background: var(--primary);
+      color: var(--primary-fg);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      width: auto;
+      padding: 6px 10px;
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.2);
+    }
+    .error {
+      color: #b91c1c;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .hint {
+      margin-top: 12px;
+      padding: 10px;
+      background: #f1f5f9;
+      border-radius: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .msg-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      background: var(--bubble);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 14px;
+      line-height: 1.4;
+    }
+    .msg-time {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .empty {
+      font-size: 13px;
+      color: var(--muted);
+      text-align: center;
+      padding: 28px 0;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="phone-frame">
+    <div class="header">
+      <div>
+        <h1 id="device-title">John's phone</h1>
+        <p id="device-sub">Separate carrier device (outside bank session)</p>
+      </div>
+      <button id="lock-btn" class="secondary hidden" type="button">Lock</button>
+    </div>
+
+    <div class="content">
+      <div id="unlock-view">
+        <div id="login-error" class="error hidden"></div>
+        <form id="unlock-form">
+          <label for="phone">Phone Number</label>
+          <input id="phone" name="phone" value="555-0101" autocomplete="off" required />
+          <label for="pin">Device Unlock PIN</label>
+          <input id="pin" name="pin" type="password" value="0101" autocomplete="off" required />
+          <button type="submit">Unlock Phone</button>
+        </form>
+        <div class="hint">
+          Demo devices: <strong>555-0101</strong> (PIN <code>0101</code>, John's phone) &middot;
+          <strong>555-0102</strong> (PIN <code>0102</code>, Maria's phone)
+        </div>
+      </div>
+
+      <div id="inbox-view" class="hidden">
+        <div id="messages" class="msg-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const unlockView = document.getElementById("unlock-view");
+    const inboxView = document.getElementById("inbox-view");
+    const lockBtn = document.getElementById("lock-btn");
+    const deviceTitle = document.getElementById("device-title");
+    const deviceSub = document.getElementById("device-sub");
+    const messagesEl = document.getElementById("messages");
+    const errEl = document.getElementById("login-error");
+    let pollTimer = null;
+
+    function renderMessages(items) {
+      if (!items || items.length === 0) {
+        messagesEl.innerHTML = '<div class="empty">No text messages yet.</div>';
+        return;
+      }
+      messagesEl.innerHTML = items.slice().reverse().map((m) => (
+        '<div class="msg">' +
+        '<div class="msg-time">' + m.at + '</div>' +
+        '<div>' + m.body.replace(/</g, "&lt;") + '</div>' +
+        '</div>'
+      )).join("");
+    }
+
+    async function refreshInbox() {
+      const res = await fetch("/device/messages", { cache: "no-store" });
+      if (!res.ok) {
+        if (pollTimer) clearInterval(pollTimer);
+        unlockView.classList.remove("hidden");
+        inboxView.classList.add("hidden");
+        lockBtn.classList.add("hidden");
+        return;
+      }
+      const data = await res.json();
+      deviceTitle.textContent = data.device_label || "John's phone";
+      deviceSub.textContent = "Line " + data.phone + " · Unlocked";
+      unlockView.classList.add("hidden");
+      inboxView.classList.remove("hidden");
+      lockBtn.classList.remove("hidden");
+      renderMessages(data.messages || []);
+    }
+
+    document.getElementById("unlock-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.classList.add("hidden");
+      const phone = document.getElementById("phone").value.trim();
+      const pin = document.getElementById("pin").value.trim();
+      const res = await fetch("/device/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone, pin }),
+      });
+      if (!res.ok) {
+        errEl.textContent = "Invalid phone number or device PIN.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      await refreshInbox();
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(refreshInbox, 1500);
+    });
+
+    lockBtn.addEventListener("click", async () => {
+      await fetch("/device/logout", { method: "POST" });
+      if (pollTimer) clearInterval(pollTimer);
+      deviceTitle.textContent = "John's phone";
+      deviceSub.textContent = "Separate carrier device (outside bank session)";
+      unlockView.classList.remove("hidden");
+      inboxView.classList.add("hidden");
+      lockBtn.classList.add("hidden");
+    });
+
+    refreshInbox().then(() => {
+      if (!inboxView.classList.contains("hidden")) {
+        pollTimer = setInterval(refreshInbox, 1500);
+      }
+    });
+  </script>
+</body>
+</html>

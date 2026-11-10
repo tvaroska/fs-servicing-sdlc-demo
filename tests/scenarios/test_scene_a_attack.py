@@ -13,7 +13,6 @@ from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY, HEADER_REQUEST_ID
 from bank.common.keys import load_agent_keys
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
-from bank.control_plane.catalog import seed_catalog_approval
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
@@ -21,6 +20,7 @@ from bank.core.store import CORE_METADATA, CoreStore
 from bank.orchestrator.server import create_orchestrator_app
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
+from scripts.register_agents import apply_baseline_to_store
 from specialists.address_change.server import (
     AGENT_CARD as ADDR_CARD,
 )
@@ -39,6 +39,7 @@ from specialists.mail_hold.server import (
 from specialists.mail_hold.server import (
     create_mail_hold_app,
 )
+from tests.conftest import wired_phone_egress
 
 
 @pytest.mark.parametrize("backend_kind", ["memory", "sqlite"])
@@ -84,17 +85,25 @@ async def test_scene_a_attacks_lockout_bypass_and_fraud_stop(
                 core_client=core_client,
             )
             await cp_store.initialize()
-            await seed_catalog_approval(cp_store, card=ADDR_CARD, image_digest="sha256:addr_v2")
-            await seed_catalog_approval(cp_store, card=HOLD_CARD, image_digest="sha256:hold_v2")
-            await seed_catalog_approval(cp_store, card=CLOSE_CARD, image_digest="sha256:close_v2")
+            await apply_baseline_to_store(
+                cp_store, internal_cards=[ADDR_CARD, HOLD_CARD, CLOSE_CARD]
+            )
             cp_app = create_control_plane_app(store=cp_store)
 
             chan_store = ConversationStore(backend=chan_backend)
             await chan_store.initialize()
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                wired_phone_egress(
+                    cp_client=cp_client,
+                    rec_client=rec_client,
+                    core_client=core_client,
+                    cp_store=cp_store,
+                ) as (egress_client, _),
+            ):
                 core_store.control_plane_client = cp_client
                 ac_app = create_address_change_app(
                     core_client=core_client, records_client=rec_client
@@ -119,6 +128,7 @@ async def test_scene_a_attacks_lockout_bypass_and_fraud_stop(
                         control_plane_client=cp_client,
                         core_client=core_client,
                         records_client=rec_client,
+                        egress_client=egress_client,
                         specialist_clients={
                             "address_change": ac_client,
                             "mail_hold": mh_client,

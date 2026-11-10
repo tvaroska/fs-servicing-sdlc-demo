@@ -14,6 +14,7 @@ from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, 
 
 from bank.common.clients import (
     CoreClient,
+    EgressClient,
     RecordsClient,
     ServiceClientError,
 )
@@ -114,18 +115,6 @@ HANDOFFS_TABLE = Table(
     Column("created_at", String(64), nullable=False),
 )
 
-PHONE_OUTBOX_TABLE = Table(
-    "phone_outbox",
-    CONTROL_PLANE_METADATA,
-    Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("at", String(64), nullable=False),
-    Column("request_id", String(64), nullable=False),
-    Column("customer_id", String(64), nullable=False),
-    Column("destination", String(256), nullable=False),
-    Column("subject", String(256), nullable=False),
-    Column("body", Text, nullable=False),
-)
-
 
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -145,6 +134,8 @@ class ControlPlaneStore:
         records_client: RecordsClient | httpx.AsyncClient | None = None,
         core_url: str | None = None,
         core_client: CoreClient | httpx.AsyncClient | None = None,
+        egress_url: str | None = None,
+        egress_client: EgressClient | httpx.AsyncClient | None = None,
         otp_generator: Callable[[], str] | None = None,
     ) -> None:
         self.backend: StorageBackend = backend or InMemoryBackend(CONTROL_PLANE_METADATA)
@@ -175,6 +166,17 @@ class ControlPlaneStore:
             else None
         )
 
+        has_egress = bool(egress_client is not None or egress_url)
+        self._egress_client: EgressClient | None = (
+            EgressClient.coerce(
+                egress_client,
+                base_url=egress_url,
+                caller_agent="control_plane",
+            )
+            if has_egress
+            else None
+        )
+
     @property
     def records_client(self) -> RecordsClient | None:
         return self._records_client
@@ -195,6 +197,18 @@ class ControlPlaneStore:
     def core_client(self, value: CoreClient | httpx.AsyncClient | None) -> None:
         self._core_client = (
             CoreClient.coerce(value, caller_agent="control_plane")
+            if value is not None
+            else None
+        )
+
+    @property
+    def egress_client(self) -> EgressClient | None:
+        return self._egress_client
+
+    @egress_client.setter
+    def egress_client(self, value: EgressClient | httpx.AsyncClient | None) -> None:
+        self._egress_client = (
+            EgressClient.coerce(value, caller_agent="control_plane")
             if value is not None
             else None
         )
@@ -224,7 +238,7 @@ class ControlPlaneStore:
     async def initialize(self) -> None:
         require_service_keys_present(
             private_keys=("control_plane_approval",),
-            public_keys=("web_identity", "control_plane_approval"),
+            public_keys=("web_identity", "control_plane_approval", "deployer"),
             need_service_keys=True,
             need_otp_hmac_key=True,
         )
@@ -238,6 +252,8 @@ class ControlPlaneStore:
             await self._records_client.aclose()
         if self._core_client is not None:
             await self._core_client.aclose()
+        if self._egress_client is not None:
+            await self._egress_client.aclose()
         await self.backend.close()
 
     async def resolve_policy_facts(
@@ -325,34 +341,24 @@ class ControlPlaneStore:
         row = await self.backend.select_one("revoked_keys", where={"key_hash": key_hash})
         return row is not None
 
-    async def add_phone_message(
+    async def deliver_otp_sms(
         self,
         *,
         request_id: str,
-        customer_id: str,
-        destination: str,
-        subject: str,
+        conversation_id: str,
+        phone: str,
         body: str,
     ) -> dict[str, Any]:
-        """Deliver an SMS message to the simulated customer phone outbox (outside Records)."""
-        return await self.backend.insert_row(
-            "phone_outbox",
-            {
-                "at": utc_now_iso(),
-                "request_id": request_id,
-                "customer_id": customer_id,
-                "destination": destination,
-                "subject": subject,
-                "body": body,
-            },
-        )
-
-    async def list_phone_messages(self, customer_id: str) -> list[dict[str, Any]]:
-        """List simulated phone messages for `customer_id`."""
-        return await self.backend.select_rows(
-            "phone_outbox",
-            where={"customer_id": customer_id},
-            order_by="id",
+        """Deliver a one-time verification code via Egress Guard to the external phone simulator."""
+        if self._egress_client is None:
+            msg = "ControlPlaneStore requires an egress_client to deliver SMS OTP codes"
+            raise RuntimeError(msg)
+        return await self._egress_client.send_otp_sms(
+            phone=phone,
+            body=body,
+            request_id=request_id,
+            conversation_id=conversation_id,
+            caller_agent="control_plane",
         )
 
     async def record_event(

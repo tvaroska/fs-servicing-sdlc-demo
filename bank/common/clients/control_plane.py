@@ -417,16 +417,22 @@ class ControlPlaneClient(BaseServiceClient):
             allow_non_2xx=True,
         )
 
-    async def list_phone_outbox(
+    async def apply_baseline(
         self,
         *,
-        identity_token: str,
+        signed_bundle: Mapping[str, Any],
+        request_id: str = "req_deploy",
         caller_service: str | None = None,
-    ) -> list[dict[str, Any]]:
-        resp = await self.request_raw(
-            "GET",
-            "/phone-outbox",
-            headers=self._service_headers(caller_service, identity_token=identity_token),
+    ) -> list[CatalogEntryModel]:
+        res = await self.request_model(
+            "POST",
+            "/catalog/baseline",
+            CatalogListResponse,
+            headers=self._service_headers(caller_service or "registrar"),
+            json_body={
+                "manifest": dict(signed_bundle.get("manifest") or {}),
+                "signature": str(signed_bundle.get("signature") or ""),
+                "request_id": request_id,
+            },
         )
-        data = resp.json()
-        return list((data if isinstance(data, dict) else {}).get("messages") or [])
+        return res.agents

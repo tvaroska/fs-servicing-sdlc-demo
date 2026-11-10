@@ -39,6 +39,19 @@ if [ ! -f "$PROJECT_DIR/secrets/service_keys.yaml" ]; then
     uv run python -m scripts.gen_keys
 fi
 
+export FS_MODEL="${FS_MODEL:-fs-default}"
+export FS_MODEL_UPSTREAM="${FS_MODEL_UPSTREAM:-scripted/fs-default}"
+export FS_MODEL_LOCATION="${FS_MODEL_LOCATION:-us-central1}"
+export FS_MODEL_GATEWAY_URL="${FS_MODEL_GATEWAY_URL:-http://localhost:4000/v1}"
+export FS_RECORDS_URL="${FS_RECORDS_URL:-http://localhost:8010}"
+export FS_CONTROL_PLANE_URL="${FS_CONTROL_PLANE_URL:-http://localhost:8000}"
+export FS_CORE_URL="${FS_CORE_URL:-http://localhost:8020}"
+export FS_EGRESS_URL="${FS_EGRESS_URL:-http://localhost:8030}"
+export FS_ORCHESTRATOR_URL="${FS_ORCHESTRATOR_URL:-http://localhost:8100}"
+export FS_CHANNEL_URL="${FS_CHANNEL_URL:-http://localhost:8300}"
+export FS_CARD_VENDOR_URL="${FS_CARD_VENDOR_URL:-http://localhost:8401}"
+export FS_PHONE_SIMULATOR_URL="${FS_PHONE_SIMULATOR_URL:-http://localhost:8402}"
+
 echo "Starting Records Service (port 8010)..."
 uv run python -m bank.records.server &
 wait_for_health "http://localhost:8010/health" "Records Service"
@@ -63,8 +76,12 @@ if command -v node > /dev/null 2>&1 && [ -f "$PROJECT_DIR/vendor/card_services/n
     VENDOR_FLAG="--vendor-url http://localhost:8401"
 fi
 
-echo "Seeding baseline Dana/COO catalog approvals and registering specialists..."
-uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --seed-approvals $VENDOR_FLAG
+echo "Starting Phone Simulator (port 8402)..."
+PORT=8402 uv run python -m vendor.phone_simulator.server &
+wait_for_health "http://localhost:8402/health" "Phone Simulator"
+
+echo "Applying deployer-signed catalog baseline and registering specialists..."
+uv run python -m scripts.register_agents --control-plane-url "http://localhost:8000" --apply-baseline $VENDOR_FLAG
 
 echo "Starting Address Change Specialist (port 8201)..."
 uv run python -m specialists.address_change.server &

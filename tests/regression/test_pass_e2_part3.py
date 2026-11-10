@@ -14,14 +14,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_e2_p3_1_only_ui_publishes_host_port_on_loopback() -> None:
-    """Part 3.1: Only `ui` publishes a host port (`127.0.0.1:3000:3000`)."""
+    """Part 3.1: No internal-only service publishes a port; browser ports bind `127.0.0.1`."""
     compose = yaml.safe_load((REPO_ROOT / "docker-compose.yaml").read_text(encoding="utf-8"))
     services: dict[str, dict[str, Any]] = compose["services"]
     assert "ui" in services
     assert services["ui"].get("ports") == ["127.0.0.1:3000:3000"]
 
+    allowed_loopback = {
+        "ui": ["127.0.0.1:3000:3000"],
+        "phone-simulator": ["127.0.0.1:8402:8402"],
+    }
     for name, spec in services.items():
-        if name == "ui":
+        if name in allowed_loopback:
+            if "ports" in spec:
+                assert spec["ports"] == allowed_loopback[name]
             continue
         assert "ports" not in spec, (
             f"Service {name!r} must not publish host ports: {spec.get('ports')}"

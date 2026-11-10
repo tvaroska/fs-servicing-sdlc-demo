@@ -460,9 +460,9 @@ async def test_p8_approval_card_cleared_on_subsequent_turn_after_approval(
         )
         assert consent_resp.status_code == 200
 
-        phone_resp = await stack.channel_client.get("/phone", headers=headers)
-        phone_msgs = phone_resp.json()["messages"]
-        otp_code = phone_msgs[-1]["body"].split("is ")[1].split(".")[0].strip()
+        from tests.conftest import read_latest_phone_otp
+
+        otp_code = await read_latest_phone_otp(stack.phone_client)
 
         otp_resp = await stack.channel_client.post(
             f"/conversations/{conv_id}/otp",
@@ -687,13 +687,13 @@ async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: P
         unreviewed = await register_all_internal_agents(store1)
         assert all(r["status"] == "pending" for r in unreviewed)
 
-        # Seeded approval record (Dana + COO + card SHA + image digest) approves baseline
-        registered = await register_all_internal_agents(store1, seed_approvals=True)
+        # Deployer-signed baseline approves internal agents (`reviewed_by="deployer"`)
+        registered = await register_all_internal_agents(store1, apply_baseline=True)
         assert len(registered) == 4
         assert all(
             r["status"] == "approved"
-            and r["reviewed_by"] == "dana"
-            and r["second_approved_by"] == "coo"
+            and r["reviewed_by"] == "deployer"
+            and r["second_approved_by"] is None
             for r in registered
         )
         await store1.close()

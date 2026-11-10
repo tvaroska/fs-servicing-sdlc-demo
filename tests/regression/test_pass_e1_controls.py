@@ -70,7 +70,6 @@ from bank.common.servicing import (
     build_servicing_agent_card,
 )
 from bank.common.store import InMemoryBackend, SqlBackend
-from bank.control_plane.catalog import seed_catalog_approval
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
@@ -84,12 +83,16 @@ from bank.records.store import RECORDS_METADATA, RecordsStore
 from model_gateway.custom_auth import RevokedKeyCache, verify_model_caller_key
 from model_gateway.litellm_provider import get_litellm_proxy_app
 from scripts.auditor_check import _run_against_db_dir, _run_against_http
-from scripts.register_agents import build_specialist_card_dicts, register_all_via_http
+from scripts.register_agents import (
+    apply_baseline_to_store,
+    build_specialist_card_dicts,
+    register_all_via_http,
+)
 from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
 from specialists.open_account.server import create_open_account_app
-from tests.conftest import A2A_HEADERS, extract_result
+from tests.conftest import A2A_HEADERS, extract_result, wired_phone_egress
 from tests.regression._probe_reference import (
     ScriptedLlm,
     call_tool_step,
@@ -113,24 +116,15 @@ async def _seed_approved_specialists_over_http(
     cp_store: ControlPlaneStore,
     cp_client: httpx.AsyncClient,
 ) -> None:
-    """Seed baseline approvals and register internal specialists over HTTP."""
-    reg_headers = _svc_headers("registrar")
-    for card_dict in build_specialist_card_dicts(docker_urls=False):
-        name = str(card_dict["name"])
-        digest = f"sha256:pass_e1:{name}"
-        await seed_catalog_approval(
-            cp_store,
-            card=card_dict,
-            image_digest=digest,
-            reviewer_id="dana",
-            second_approver_id="coo",
-        )
-        resp = await cp_client.post(
-            "/catalog/register",
-            json={"card": card_dict, "image_digest": digest},
-            headers=reg_headers,
-        )
-        assert resp.status_code == 200, resp.text
+    """Apply deployer-signed baseline and verify specialist registration over HTTP."""
+    del cp_store
+    rows = await register_all_via_http(
+        "http://control-plane",
+        apply_baseline=True,
+        image_digest="sha256:pass_e1",
+        client=cp_client,
+    )
+    assert len(rows) == 4
 
 
 # ---------------------------------------------------------------------------
@@ -390,9 +384,17 @@ async def test_e1_2b_control_plane_auth_otp_ownership_hmac_and_redaction(
             await cp_store.initialize()
             cp_app = create_control_plane_app(store=cp_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                wired_phone_egress(
+                    cp_client=cp_client,
+                    rec_client=rec_client,
+                    core_client=core_client,
+                    cp_store=cp_store,
+                ) as (_, _),
+            ):
                 core_store.control_plane_client = cp_client
                 # 1. Every non-health route rejects unauthenticated callers
                 unauth_calls = [
@@ -770,9 +772,17 @@ async def test_e1_2d_form_path_rejects_unapproved_and_rechecks_catalog_before_ex
             await cp_store.initialize()
             cp_app = create_control_plane_app(store=cp_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                wired_phone_egress(
+                    cp_client=cp_client,
+                    rec_client=rec_client,
+                    core_client=core_client,
+                    cp_store=cp_store,
+                ) as (_, _),
+            ):
                 core_store.control_plane_client = cp_client
 
                 # Register mail_hold in PENDING state only (no seeded approvals)
@@ -790,13 +800,11 @@ async def test_e1_2d_form_path_rejects_unapproved_and_rechecks_catalog_before_ex
                 assert reg_mh.status_code == 200
                 assert reg_mh.json()["status"] == "pending"
 
-                # Seed & approve address_change
-                await seed_catalog_approval(
+                # Baseline-approve address_change
+                await apply_baseline_to_store(
                     cp_store,
-                    card=cards_by_name["address_change"],
+                    internal_cards=[cards_by_name["address_change"]],
                     image_digest="sha256:ok:address_change",
-                    reviewer_id="dana",
-                    second_approver_id="coo",
                 )
                 reg_ac = await cp_client.post(
                     "/catalog/register",
@@ -962,9 +970,17 @@ async def test_e1_2e_policy_facts_come_from_core_and_missing_facts_stop(
             await cp_store.initialize()
             cp_app = create_control_plane_app(store=cp_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                wired_phone_egress(
+                    cp_client=cp_client,
+                    rec_client=rec_client,
+                    core_client=core_client,
+                    cp_store=cp_store,
+                ) as (_, _),
+            ):
                 core_store.control_plane_client = cp_client
 
                 # 1. Spoofed balance=0.00 cannot evade staff gate on ACC-1001 ($5,200.00 in Core)
@@ -1560,7 +1576,7 @@ async def test_e1_2i_cli_tools_succeed_without_web_identity_private_key(
             core_store.control_plane_client = cp_client
             rows = await register_all_via_http(
                 "http://control-plane",
-                seed_approvals=True,
+                apply_baseline=True,
                 client=cp_client,
             )
             assert len(rows) == 4
@@ -1944,9 +1960,17 @@ async def test_e1_4_no_demo_fallbacks_keyword_routing_or_request_fault_flags(
             await cp_store.initialize()
             cp_app = create_control_plane_app(store=cp_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                wired_phone_egress(
+                    cp_client=cp_client,
+                    rec_client=rec_client,
+                    core_client=core_client,
+                    cp_store=cp_store,
+                ) as (_, _),
+            ):
                 core_store.control_plane_client = cp_client
                 await _seed_approved_specialists_over_http(cp_store, cp_client)
 

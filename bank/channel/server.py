@@ -527,27 +527,6 @@ def create_channel_app(
             res = await rec_typed.list_notices(identity_token=token_str, customer_id=claims.sub)
             payload = res.model_dump(mode="json")
             notices = list(payload.get("notices") or [])
-            try:
-                phone_msgs = await cp_typed.list_phone_outbox(
-                    identity_token=token_str,
-                    caller_service="channel",
-                )
-                for pm in phone_msgs:
-                    notices.append(
-                        {
-                            "notice_id": f"phone_{pm['id']}",
-                            "at": pm["at"],
-                            "request_id": pm["request_id"],
-                            "customer_id": pm["customer_id"],
-                            "channel": "sms",
-                            "destination": pm["destination"],
-                            "subject": pm["subject"],
-                            "body": pm["body"],
-                            "body_hash": "",
-                        }
-                    )
-            except ServiceClientError:
-                pass
             return {"notices": notices}
         except ServiceClientError as exc:
             return JSONResponse(
@@ -560,16 +539,17 @@ def create_channel_app(
         identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
     ) -> Any:
         try:
-            _, token_str = _require_customer(identity_token)
+            claims, token_str = _require_customer(identity_token)
         except IdentityTokenError as exc:
             return JSONResponse(status_code=401, content={"detail": str(exc)})
 
         try:
-            phone_msgs = await cp_typed.list_phone_outbox(
-                identity_token=token_str,
-                caller_service="channel",
-            )
-            return {"messages": phone_msgs}
+            res = await rec_typed.list_notices(identity_token=token_str, customer_id=claims.sub)
+            payload = res.model_dump(mode="json")
+            sms_notices = [
+                n for n in (payload.get("notices") or []) if n.get("channel") == "sms"
+            ]
+            return {"messages": sms_notices}
         except ServiceClientError as exc:
             return JSONResponse(
                 status_code=exc.status_code or 502,

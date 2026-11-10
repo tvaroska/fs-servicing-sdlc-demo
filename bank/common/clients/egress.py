@@ -160,3 +160,26 @@ class EgressClient(BaseServiceClient):
         )
         data = resp.json()
         return dict(data) if isinstance(data, dict) else {}
+
+    async def send_otp_sms(
+        self,
+        *,
+        phone: str,
+        body: str,
+        request_id: str,
+        conversation_id: str = "conv_system",
+        caller_agent: str | None = None,
+    ) -> dict[str, Any]:
+        hdrs = self._egress_headers(
+            caller_override=caller_agent or self.caller_agent or "control_plane",
+            request_id=request_id,
+            conversation_id=conversation_id,
+        )
+        resp = await self.request_raw(
+            "POST",
+            "/sms/send",
+            headers=hdrs,
+            json_body={"phone": phone, "body": body},
+        )
+        data = resp.json()
+        return dict(data) if isinstance(data, dict) else {}

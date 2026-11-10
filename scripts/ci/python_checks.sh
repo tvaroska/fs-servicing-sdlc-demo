@@ -6,7 +6,7 @@ node --version
 
 uv sync --locked --extra dev --extra gateway
 /workspace/.venv/bin/ruff check --no-cache .
-/workspace/.venv/bin/mypy bank specialists model_gateway scripts tests
+/workspace/.venv/bin/mypy bank specialists model_gateway vendor/phone_simulator scripts tests
 
 # Enforce that TypeScript<->Python card vendor contract tests run unskipped
 CONTRACT_OUT=$(/workspace/.venv/bin/pytest -p no:cacheprovider -v -rs tests/contracts/test_card_vendor_contract.py)

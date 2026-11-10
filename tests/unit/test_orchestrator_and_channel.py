@@ -15,7 +15,7 @@ from bank.channel.server import create_channel_app
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
-from bank.control_plane.catalog import seed_catalog_approval, suspend_catalog_agent
+from bank.control_plane.catalog import suspend_catalog_agent
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
@@ -30,6 +30,7 @@ from bank.orchestrator.templates import (
 from bank.orchestrator.toolset import FORBIDDEN_TOOL_PARAMS, ServicingToolset
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
+from scripts.register_agents import apply_baseline_to_store
 from specialists.address_change.server import AGENT_CARD as ADDR_CARD
 from specialists.close_account.server import AGENT_CARD as CLOSE_CARD
 from specialists.mail_hold.server import AGENT_CARD as HOLD_CARD
@@ -89,9 +90,9 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
             records_client=rec_client,
         )
         await cp_store.initialize()
-        await seed_catalog_approval(cp_store, card=ADDR_CARD, image_digest="sha256:addr")
-        await seed_catalog_approval(cp_store, card=HOLD_CARD, image_digest="sha256:hold")
-        await seed_catalog_approval(cp_store, card=CLOSE_CARD, image_digest="sha256:close")
+        await apply_baseline_to_store(
+            cp_store, internal_cards=[ADDR_CARD, HOLD_CARD, CLOSE_CARD]
+        )
         cp_app = create_control_plane_app(store=cp_store)
 
         async with httpx.AsyncClient(

@@ -28,6 +28,7 @@ from bank.common.ids import (
     HEADER_EGRESS_KEY,
     HEADER_IDENTITY,
     HEADER_REQUEST_ID,
+    new_vendor_call_id,
 )
 from bank.common.keys import (
     load_egress_keys,
@@ -53,6 +54,8 @@ def create_egress_app(
     vendor_clients: Mapping[str, httpx.AsyncClient] | None = None,
     vendor_urls: Mapping[str, str] | None = None,
     usps_client: httpx.AsyncClient | None = None,
+    phone_simulator_client: httpx.AsyncClient | None = None,
+    phone_simulator_url: str | None = None,
     config_path: Path | None = None,
     secrets_dir: Path | None = None,
 ) -> FastAPI:
@@ -91,6 +94,11 @@ def create_egress_app(
             "card_services": os.getenv("FS_CARD_VENDOR_URL", "http://localhost:8401"),
         }
     )
+    eff_phone_url = (
+        phone_simulator_url
+        or os.getenv("FS_PHONE_SIMULATOR_URL")
+        or "http://localhost:8402"
+    ).rstrip("/")
 
     revoked_cache: dict[str, Any] = {"expires_at": 0.0, "hashes": set()}
 
@@ -547,6 +555,89 @@ def create_egress_app(
                 status_code=502,
                 content={"code": "vendor_reconciliation_failed", "message": str(exc)},
             )
+        return JSONResponse(status_code=resp_code, content=resp_json)
+
+    @app.post("/sms/send")
+    async def post_sms_send(
+        request: Request,
+        egress_key: str | None = Header(default=None, alias=HEADER_EGRESS_KEY),
+        req_id_hdr: str | None = Header(default=None, alias=HEADER_REQUEST_ID),
+        conv_id_hdr: str | None = Header(default=None, alias=HEADER_CONVERSATION_ID),
+    ) -> JSONResponse:
+        effective_req_id = req_id_hdr or "req_sms"
+        effective_conv_id = conv_id_hdr or "conv_sms"
+        destination = "sms:phone_simulator"
+        try:
+            revoked_hashes = await _get_revoked_key_hashes()
+            source_agent = engine.resolve_source_agent(
+                egress_key, revoked_key_hashes=revoked_hashes
+            )
+            engine.check_destination_allowed(source_agent, destination)
+            payload = await request.json()
+            phone = str(payload.get("phone") or "").strip()
+            body = str(payload.get("body") or "").strip()
+            if not phone or not body:
+                raise EgressViolationError(
+                    "invalid_sms_payload",
+                    "Both phone and body are required for SMS delivery",
+                    source_agent=source_agent,
+                    destination=destination,
+                )
+        except EgressViolationError as exc:
+            try:
+                await _record_blocked_attempt(
+                    request_id=effective_req_id,
+                    conversation_id=effective_conv_id,
+                    exc=exc,
+                )
+            except ServiceClientError as rec_exc:
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "code": "audit_ledger_unavailable",
+                        "message": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                        "detail": f"Audit ledger unreachable; failing closed: {rec_exc}",
+                    },
+                )
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={
+                    "code": exc.code,
+                    "message": exc.message,
+                    "detail": exc.message,
+                },
+            )
+
+        vcall_id = new_vendor_call_id()
+        cred = load_egress_keys(secrets_dir).get("phone_simulator_credential", "")
+        hdrs = {"Authorization": f"Bearer {cred}"}
+        outbound_json = {"phone": phone, "body": body, "vendor_call_id": vcall_id}
+        try:
+            if phone_simulator_client is not None:
+                s_resp = await phone_simulator_client.post("/sms", headers=hdrs, json=outbound_json)
+            else:
+                s_resp = await vendor_a2a._pool.post(
+                    f"{eff_phone_url}/sms",
+                    headers=hdrs,
+                    json=outbound_json,
+                )
+            resp_code = s_resp.status_code
+            resp_json = s_resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            return JSONResponse(
+                status_code=502,
+                content={"code": "phone_simulator_unavailable", "message": str(exc)},
+            )
+
+        await _record_outside_call(
+            request_id=effective_req_id,
+            conversation_id=effective_conv_id,
+            source_agent=source_agent,
+            destination=destination,
+            vendor_call_id=vcall_id,
+            field_names=["phone", "otp_sms"],
+            status_code=resp_code,
+        )
         return JSONResponse(status_code=resp_code, content=resp_json)
 
     return app

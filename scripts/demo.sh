@@ -53,15 +53,16 @@ sys.exit(0)"; then
         exit 1
     fi
 else
-    echo "Seeding baseline Dana/COO catalog approvals (internal specialists + card-vendor)..."
+    echo "Applying deployer-signed catalog baseline (internal specialists + card-vendor)..."
     docker compose --profile tools run --rm tools \
         uv run --no-sync python -m scripts.register_agents \
         --docker \
-        --seed-approvals \
+        --apply-baseline \
         --vendor-url "http://card-vendor:8401"
     echo ""
     echo "Springfield Savings demo stack is live:"
     echo "  Web UI & Staff Console : http://127.0.0.1:3000"
+    echo "  John's Phone Simulator : http://127.0.0.1:8402"
     echo "  Auditor Check CLI      : docker compose --profile tools run --rm tools uv run --no-sync python -m scripts.auditor_check"
     echo "  Stop stack             : docker compose down -v"
 fi

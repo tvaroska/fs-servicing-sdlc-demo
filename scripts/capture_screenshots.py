@@ -318,14 +318,27 @@ async def _capture_all_flows(env: dict[str, str], repo_py: str) -> None:
         await page.click('button:has-text("Verify Code")')
         await page.wait_for_timeout(400)
 
-        # Read real 6-digit OTP from Phone Panel on screen and verify
-        body_text = await page.inner_text("body")
-        otp_matches = re.findall(r"\b(\d{6})\b", body_text)
+        # Read real 6-digit OTP from the external Phone Simulator ("John's phone")
+        import httpx as _httpx
+
+        async with _httpx.AsyncClient(base_url="http://localhost:8402", timeout=5.0) as ph_http:
+            dev_login = await ph_http.post(
+                "/device/login", json={"phone": "555-0101", "pin": "0101"}
+            )
+            dev_login.raise_for_status()
+            dev_cookie = dev_login.cookies.get("phone_device_session", "")
+            dev_msgs = await ph_http.get(
+                "/device/messages", headers={"Cookie": f"phone_device_session={dev_cookie}"}
+            )
+            dev_msgs.raise_for_status()
+            sms_items = dev_msgs.json().get("messages") or []
+            sms_blob = "\n".join(str(m.get("body") or "") for m in sms_items)
+        otp_matches = re.findall(r"\b(\d{6})\b", sms_blob)
         real_codes = [c for c in otp_matches if c not in {"000000", "62704"}]
         if not real_codes:
-            msg = f"Could not find 6-digit SMS OTP in Phone Panel text:\n{body_text}"
+            msg = f"Could not find 6-digit SMS OTP in Phone Simulator:\n{sms_blob}"
             raise RuntimeError(msg)
-        await page.fill('input[placeholder="6-digit code"]', real_codes[0])
+        await page.fill('input[placeholder="6-digit code"]', real_codes[-1])
         await page.click('button:has-text("Verify Code")')
 
         # Address Change executes + Mail Hold executes + Close Account asks for consent
@@ -496,9 +509,11 @@ def run_capture() -> None:
                 "FS_ORCHESTRATOR_URL": "http://localhost:8100",
                 "FS_CHANNEL_URL": "http://localhost:8300",
                 "FS_CARD_VENDOR_URL": "http://localhost:8401",
+                "FS_PHONE_SIMULATOR_URL": "http://localhost:8402",
                 "FS_MODEL_GATEWAY_URL": "http://localhost:4000/v1",
                 "FS_MODEL": "fs-default",
-                "FS_UPSTREAM_MODEL": "scripted/fs-default",
+                "FS_MODEL_UPSTREAM": "scripted/fs-default",
+                "FS_MODEL_LOCATION": "us-central1",
                 "CARD_STORE_PATH": str(card_store_path),
                 "OTEL_EXPORTER": "none",
             }
@@ -574,6 +589,13 @@ def run_capture() -> None:
             )
             _wait_http_ok("http://localhost:8401/health", log_file=l_cv)
 
+            l_ph = _spawn(
+                "phone-simulator",
+                [repo_py, "-m", "vendor.phone_simulator.server"],
+                extra_env={"PORT": "8402"},
+            )
+            _wait_http_ok("http://localhost:8402/health", log_file=l_ph)
+
             subprocess.run(
                 [
                     repo_py,
@@ -581,7 +603,7 @@ def run_capture() -> None:
                     "scripts.register_agents",
                     "--control-plane-url",
                     "http://localhost:8000",
-                    "--seed-approvals",
+                    "--apply-baseline",
                     "--vendor-url",
                     "http://localhost:8401",
                 ],

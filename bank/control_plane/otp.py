@@ -121,12 +121,14 @@ async def send_approval_otp(
     contact = _lookup_customer_contact(str(row["customer_id"]), store.customers_path)
     phone_str = str(contact["phone"])
     last4_phone = phone_str[-4:] if len(phone_str) >= 4 else phone_str
-    await store.add_phone_message(
+    await store.deliver_otp_sms(
         request_id=str(row["request_id"]),
-        customer_id=str(row["customer_id"]),
-        destination=phone_str,
-        subject="Springfield Savings Verification Code",
-        body=f"Your Springfield Savings verification code for {row['action']} is {code}.",
+        conversation_id=str(row["conversation_id"]),
+        phone=phone_str,
+        body=(
+            f"Springfield Savings: Your verification code for {row['action']} is {code}. "
+            "Never share this code."
+        ),
     )
     await store.send_notice(
         request_id=str(row["request_id"]),

@@ -2,15 +2,21 @@
 
 import atexit
 import os
+import re
 import shutil
 import tempfile
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
+from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
 from bank.common.keys import write_all_keys
+from bank.egress.server import create_egress_app
+from vendor.phone_simulator.server import create_phone_simulator_app
 
 A2A_HEADERS = {"A2A-Version": "1.0"}
 
@@ -66,3 +72,62 @@ def make_a2a_client(app) -> httpx.AsyncClient:
         base_url="http://test",
         headers=A2A_HEADERS,
     )
+
+
+async def read_latest_phone_otp(
+    phone_client: httpx.AsyncClient,
+    *,
+    phone: str = "555-0101",
+    pin: str = "0101",
+) -> str:
+    """Unlock `phone_simulator` with its device PIN and extract the latest 6-digit OTP."""
+    login_resp = await phone_client.post("/device/login", json={"phone": phone, "pin": pin})
+    login_resp.raise_for_status()
+    cookie_val = login_resp.cookies.get("phone_device_session", "")
+    msgs_resp = await phone_client.get(
+        "/device/messages",
+        headers={"Cookie": f"phone_device_session={cookie_val}"},
+    )
+    msgs_resp.raise_for_status()
+    messages = msgs_resp.json().get("messages") or []
+    for item in reversed(messages):
+        match = re.search(r"\b(\d{6})\b", str(item.get("body") or ""))
+        if match:
+            return match.group(1)
+    msg = f"No 6-digit OTP found on phone {phone!r}: {messages}"
+    raise AssertionError(msg)
+
+
+@asynccontextmanager
+async def wired_phone_egress(
+    *,
+    cp_client: httpx.AsyncClient,
+    rec_client: httpx.AsyncClient,
+    core_client: httpx.AsyncClient,
+    cp_store: Any = None,
+    vendor_clients: dict[str, httpx.AsyncClient] | None = None,
+):
+    """Yield `(egress_client, phone_client)` over `ASGITransport` attached to `cp_store`."""
+    phone_app = create_phone_simulator_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=phone_app),
+        base_url="http://phone-simulator",
+    ) as phone_client:
+        egress_app = create_egress_app(
+            control_plane_client=ControlPlaneClient(
+                http_client=cp_client, caller_service="egress"
+            ),
+            records_client=RecordsClient(http_client=rec_client, caller_service="egress"),
+            core_client=CoreClient(http_client=core_client, caller_agent="egress"),
+            vendor_clients=vendor_clients,
+            phone_simulator_client=phone_client,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=egress_app),
+            base_url="http://egress",
+        ) as egress_client:
+            if cp_store is not None:
+                cp_store.egress_client = EgressClient(
+                    http_client=egress_client, caller_agent="control_plane"
+                )
+            yield egress_client, phone_client

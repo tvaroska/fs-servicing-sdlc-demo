@@ -35,7 +35,9 @@ from bank.common.ids import (
 )
 from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
 from scripts.auditor_check import main_async as auditor_check_async
-from scripts.register_agents import DEMO_STAFF_PASSWORD, register_all_via_http
+from scripts.register_agents import register_all_via_http
+
+DEMO_STAFF_PASSWORD = "password123"
 
 
 def _resolve_urls() -> dict[str, str]:
@@ -49,6 +51,9 @@ def _resolve_urls() -> dict[str, str]:
         "core": os.getenv("FS_CORE_URL", "http://core:8020").rstrip("/"),
         "egress": os.getenv("FS_EGRESS_URL", "http://egress:8030").rstrip("/"),
         "card_vendor": os.getenv("FS_CARD_VENDOR_URL", "http://card-vendor:8401").rstrip("/"),
+        "phone_simulator": os.getenv(
+            "FS_PHONE_SIMULATOR_URL", "http://phone-simulator:8402"
+        ).rstrip("/"),
         "model_gateway": gw_base,
         "orchestrator": os.getenv("FS_ORCHESTRATOR_URL", "http://orchestrator:8100").rstrip("/"),
         "channel": os.getenv("FS_CHANNEL_URL", "http://channel:8300").rstrip("/"),
@@ -63,6 +68,7 @@ def _health_targets(urls: dict[str, str]) -> tuple[tuple[str, str], ...]:
         ("core", f"{urls['core']}/health"),
         ("egress", f"{urls['egress']}/health"),
         ("card-vendor", f"{urls['card_vendor']}/health"),
+        ("phone-simulator", f"{urls['phone_simulator']}/health"),
         ("model-gateway", f"{urls['model_gateway']}/health/liveliness"),
         ("orchestrator", f"{urls['orchestrator']}/health"),
         ("channel", f"{urls['channel']}/health"),
@@ -216,13 +222,12 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
     await _wait_for_stack_health(urls)
     print("  [OK] Stack services healthy.")
 
-    print("2. Registering & approving internal specialists + live TypeScript card-vendor...")
+    print("2. Applying deployer-signed baseline (internal specialists + TypeScript card-vendor)...")
     rows = await register_all_via_http(
         urls["control_plane"],
         docker_urls=True,
-        seed_approvals=True,
+        apply_baseline=True,
         vendor_url=urls["card_vendor"],
-        ui_url=urls["ui"],
     )
     approved_names = {str(r["name"]) for r in rows if r.get("status") == "approved"}
     expected_agents = {

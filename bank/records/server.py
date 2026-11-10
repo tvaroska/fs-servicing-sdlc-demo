@@ -72,6 +72,7 @@ SERVICE_ALLOWED_EVENT_TYPES: dict[str, frozenset[str]] = {
             "fraud_case_opened",
             "blocked_attempt",
             "catalog_registered",
+            "catalog_baseline_approved",
             "catalog_reviewed",
             "catalog_sent_back",
             "catalog_second_approval",
@@ -334,7 +335,14 @@ def create_records_app(
                 status_code=403,
                 detail=f"Service {caller!r} is not permitted to write event type {payload.type!r}",
             )
-        if identity_header:
+        if payload.type == "catalog_baseline_approved":
+            if identity_header:
+                raise HTTPException(
+                    status_code=400,
+                    detail="catalog_baseline_approved must be attributed to deployer, not staff",
+                )
+            bound_actor = EventActor(kind="service", id="deployer")
+        elif identity_header:
             try:
                 id_claims = verify_identity_token(identity_header)
             except IdentityTokenError as exc:
