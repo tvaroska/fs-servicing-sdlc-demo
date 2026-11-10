@@ -5,6 +5,7 @@ export PATH="/workspace/.ci-bin:$PATH"
 node --version
 
 uv sync --locked --extra dev --extra gateway
+uvx --from "ast-grep-cli>=0.35" ast-grep scan --rule /workspace/specs/ast.rules.yaml
 /workspace/.venv/bin/ruff check --no-cache .
 /workspace/.venv/bin/mypy bank specialists model_gateway vendor/phone_simulator scripts tests
 

@@ -1,0 +1,133 @@
+# Declarative Structural & Security AST Contract (ast-grep)
+# Enforces multi-service banking zone isolation, SQLAlchemy 2.0 Core purity,
+# and static security invariants across Python and TypeScript modules in <30ms.
+
+id: specialists-never-import-bank-core-or-records
+language: Python
+severity: error
+message: "Hexagonal zone violation: specialists/ must talk over HTTP/A2A, never import bank.core or bank.records."
+files:
+  - "specialists/**/*.py"
+metadata:
+  test_path: "specialists/address_change/probe.py"
+  invalid_examples:
+    - "from bank.core import server"
+    - "import bank.records.ledger"
+  valid_examples:
+    - "import httpx"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+bank\\.(core|records)(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+bank\\.(core|records)(\\b|\\.)"
+---
+id: no-legacy-agents-imports
+language: Python
+severity: error
+message: "Hygiene violation: legacy agents/ package imports are forbidden."
+ignores:
+  - "tests/**"
+metadata:
+  test_path: "bank/orchestrator/probe.py"
+  invalid_examples:
+    - "import agents"
+    - "from agents.legacy import run"
+  valid_examples:
+    - "from specialists.mail_hold import server"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+agents(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+agents(\\b|\\.)"
+---
+id: no-sqlalchemy-orm
+language: Python
+severity: error
+message: "Persistence violation: sqlalchemy.orm is banned; use SQLAlchemy 2.0 Core."
+ignores:
+  - "tests/**"
+metadata:
+  test_path: "bank/core/sql_probe.py"
+  invalid_examples:
+    - "from sqlalchemy.orm import relationship"
+    - "import sqlalchemy.orm"
+  valid_examples:
+    - "from sqlalchemy import Table, select, insert"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+sqlalchemy\\.orm(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+sqlalchemy\\.orm\\b"
+    - kind: import_from_statement
+      regex: "^from\\s+sqlalchemy\\s+import\\b.*\\borm\\b"
+---
+id: no-subprocess-shell-true
+language: Python
+severity: error
+message: "Security violation: subprocess with shell=True or os.system() is forbidden."
+ignores:
+  - "tests/**"
+  - "scripts/**"
+metadata:
+  test_path: "bank/egress/proc_probe.py"
+  invalid_examples:
+    - "subprocess.run(cmd, shell=True)"
+    - "subprocess.Popen(cmd, shell=True, text=True)"
+    - "os.system(cmd)"
+  valid_examples:
+    - 'subprocess.run(["git", "status"], check=True)'
+rule:
+  any:
+    - pattern: subprocess.$FN($$$, shell=True)
+    - pattern: subprocess.$FN($$$, shell=True, $$$)
+    - pattern: subprocess.$FN(shell=True)
+    - pattern: subprocess.$FN(shell=True, $$$)
+    - pattern: os.system($$$)
+---
+id: no-dynamic-sql-execute
+language: Python
+severity: error
+message: "Security violation: dynamic f-string or concatenated SQL passed to .execute()."
+ignores:
+  - "tests/**"
+metadata:
+  test_path: "bank/records/query_probe.py"
+  invalid_examples:
+    - 'conn.execute(f"SELECT * FROM accounts WHERE id = {acct_id}")'
+    - 'conn.execute("SELECT * FROM accounts WHERE id = " + acct_id, params)'
+  valid_examples:
+    - 'conn.execute("SELECT * FROM accounts WHERE id = :id", {"id": acct_id})'
+constraints:
+  QUERY:
+    any:
+      - has:
+          kind: interpolation
+      - kind: binary_operator
+rule:
+  any:
+    - pattern: $DB.execute($QUERY)
+    - pattern: $DB.execute($QUERY, $$$)
+---
+id: ts-no-child-process-or-eval
+language: TypeScript
+severity: error
+message: "Security violation: child_process and eval() are forbidden in Card Vendor and UI BFF."
+files:
+  - "vendor/card_services/src/**/*.ts"
+  - "ui/src/**/*.ts"
+  - "ui/src/**/*.tsx"
+metadata:
+  test_path: "vendor/card_services/src/probe.ts"
+  invalid_examples:
+    - 'import { execSync } from "node:child_process";'
+    - "eval(payload);"
+  valid_examples:
+    - 'import { SignJWT } from "jose";'
+rule:
+  any:
+    - kind: import_statement
+      regex: "[\"'](node:)?child_process[\"']"
+    - pattern: eval($CODE)
