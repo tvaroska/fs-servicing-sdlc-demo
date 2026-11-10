@@ -55,57 +55,58 @@ async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) 
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
     vendor_app, vendor_cards, vendor_calls = create_recorded_card_vendor_app(version="1.0.0")
 
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        core_store = CoreStore(backend=core_backend, records_client=rec_client)
-        await core_store.initialize(seed=True)
-        core_app = create_core_app(store=core_store)
-
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
+        ) as vendor_client,
+    ):
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client:
-            cp_store = ControlPlaneStore(
-                backend=cp_backend,
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            core_store = CoreStore(
+                backend=core_backend,
                 records_client=rec_client,
-                core_client=core_client,
+                control_plane_client=cp_client,
             )
-            await cp_store.initialize()
-            v1_card = build_python_signed_vendor_card("1")
-            await upload_vendor_card(
-                cp_store, card=v1_card, staff_id="dana", request_id="req_upload_v1"
-            )
-            await review_catalog_agent(
-                cp_store,
-                name="card_services",
-                reviewer_id="dana",
-                decision="approve",
-                data_scopes={"freeze_card": ["card_token"]},
-                request_id="req_rev_v1",
-            )
-            await second_approve_catalog_agent(
-                cp_store,
-                name="card_services",
-                approver_id="coo",
-                decision="approve",
-                request_id="req_app_v1",
-            )
-            cp_app = create_control_plane_app(store=cp_store)
-            chan_store = ConversationStore(backend=chan_backend)
-            await chan_store.initialize()
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
 
-            async with (
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-                ) as cp_client,
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
-                ) as vendor_client,
-            ):
-                core_store.control_plane_client = cp_client
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                await cp_store.initialize()
+                v1_card = build_python_signed_vendor_card("1")
+                await upload_vendor_card(
+                    cp_store, card=v1_card, staff_id="dana", request_id="req_upload_v1"
+                )
+                await review_catalog_agent(
+                    cp_store,
+                    name="card_services",
+                    reviewer_id="dana",
+                    decision="approve",
+                    data_scopes={"freeze_card": ["card_token"]},
+                    request_id="req_rev_v1",
+                )
+                await second_approve_catalog_agent(
+                    cp_store,
+                    name="card_services",
+                    approver_id="coo",
+                    decision="approve",
+                    request_id="req_app_v1",
+                )
+                chan_store = ConversationStore(backend=chan_backend)
+                await chan_store.initialize()
                 egress_app = create_egress_app(
                     control_plane_client=cp_client,
                     records_client=rec_client,
@@ -226,7 +227,7 @@ async def test_uc1_card_freeze_form_and_chat(backend_kind: str, tmp_path: Path) 
                             verify_res = (await rec_client.get("/verify")).json()
                             assert verify_res["valid"] is True
 
-            await chan_store.close()
-            await cp_store.close()
-        await core_store.close()
+                await chan_store.close()
+                await cp_store.close()
+            await core_store.close()
     await rec_store.close()

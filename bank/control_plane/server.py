@@ -30,6 +30,7 @@ from bank.control_plane.approvals import (
     record_customer_consent,
 )
 from bank.control_plane.catalog import (
+    BaselineConflictError,
     register_internal_agent,
     review_catalog_agent,
     second_approve_catalog_agent,
@@ -279,6 +280,8 @@ def create_control_plane_app(
                 request_id=req.request_id,
             )
             return {"agents": rows}
+        except BaselineConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

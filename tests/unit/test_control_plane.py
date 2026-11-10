@@ -50,31 +50,32 @@ async def cp_env(request: pytest.FixtureRequest, tmp_path: Path):
     otp_state = {"next": "123456"}
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(
+        backend=cp_backend,
+        otp_generator=lambda: otp_state["next"],
+    )
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        core_store = CoreStore(backend=core_backend, records_client=rec_client)
-        await core_store.initialize(seed=True)
-        core_app = create_core_app(store=core_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client:
-            cp_store = ControlPlaneStore(
-                backend=cp_backend,
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            core_store = CoreStore(
+                backend=core_backend,
                 records_client=rec_client,
-                core_client=core_client,
-                otp_generator=lambda: otp_state["next"],
+                control_plane_client=client,
             )
-            await cp_store.initialize()
-            cp_app = create_control_plane_app(store=cp_store)
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
 
             async with (
                 httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-                ) as client,
+                    transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+                ) as core_client,
                 wired_phone_egress(
                     cp_client=client,
                     rec_client=rec_client,
@@ -82,7 +83,9 @@ async def cp_env(request: pytest.FixtureRequest, tmp_path: Path):
                     cp_store=cp_store,
                 ) as (_, phone_client),
             ):
-                core_store.control_plane_client = client
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                await cp_store.initialize()
                 yield {
                     "cp_store": cp_store,
                     "rec_store": rec_store,
@@ -577,3 +580,96 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
         await client.get("/catalog/revoked-keys", headers=_svc_headers("core"))
     ).json()["revoked_key_hashes"]
     assert hash_key_material("vendor:card_services") in revoked_hashes
+
+
+@pytest.mark.asyncio
+async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
+    """Baseline apply is idempotent on unchanged rows and 409 on suspended/reviewed/drifted."""
+    from scripts.register_agents import build_signed_baseline_manifest
+    from tests.contracts.test_card_vendor_contract import build_python_signed_vendor_card
+
+    client: httpx.AsyncClient = cp_env["client"]
+    registrar_hdr = _svc_headers("registrar")
+    dana_hdr = {HEADER_IDENTITY: issue_identity_token("dana", "risk")}
+    coo_hdr = {HEADER_IDENTITY: issue_identity_token("coo", "coo")}
+
+    v1_card = build_python_signed_vendor_card("1")
+    bundle_v1 = build_signed_baseline_manifest(vendor_card=v1_card)
+
+    # 1. Initial baseline apply succeeds
+    r1 = await client.post("/catalog/baseline", headers=registrar_hdr, json=bundle_v1)
+    assert r1.status_code == 200
+    assert {a["name"] for a in r1.json()["agents"] if a["status"] == "approved"} == {
+        "address_change",
+        "mail_hold",
+        "open_account",
+        "close_account",
+        "card_services",
+    }
+
+    # 2. Re-applying the identical baseline to unchanged baseline rows is idempotent
+    r2 = await client.post("/catalog/baseline", headers=registrar_hdr, json=bundle_v1)
+    assert r2.status_code == 200
+
+    # 3. Baseline with a different digest on an existing baseline row is refused (409)
+    bundle_changed_digest = build_signed_baseline_manifest(
+        image_digest="sha256:different_digest", vendor_card=v1_card
+    )
+    r_drift = await client.post(
+        "/catalog/baseline", headers=registrar_hdr, json=bundle_changed_digest
+    )
+    assert r_drift.status_code == 409
+
+    # 4. Upload v2 vendor card and approve via four-eyes -> replaying v1 baseline is refused (409)
+    v2_card = build_python_signed_vendor_card("2")
+    up_v2 = await client.post("/catalog/vendor-cards", headers=dana_hdr, json={"card": v2_card})
+    assert up_v2.status_code == 200
+    rev_v2 = await client.post(
+        "/catalog/card_services/review",
+        headers=dana_hdr,
+        json={
+            "decision": "approve",
+            "data_scopes": {
+                "freeze_card": ["card_token"],
+                "replace_card": ["card_token", "mailing_address"],
+            },
+        },
+    )
+    assert rev_v2.status_code == 200
+    sec_v2 = await client.post(
+        "/catalog/card_services/second-approval",
+        headers=coo_hdr,
+        json={"decision": "approve"},
+    )
+    assert sec_v2.status_code == 200
+
+    r_replay_four_eyes = await client.post(
+        "/catalog/baseline", headers=registrar_hdr, json=bundle_v1
+    )
+    assert r_replay_four_eyes.status_code == 409
+
+    # Even a fresh baseline manifest signed for v2 cannot overwrite a four-eyes approved row
+    bundle_v2 = build_signed_baseline_manifest(vendor_card=v2_card)
+    r_replay_v2_on_four_eyes = await client.post(
+        "/catalog/baseline", headers=registrar_hdr, json=bundle_v2
+    )
+    assert r_replay_v2_on_four_eyes.status_code == 409
+
+    # 5. Suspending an untouched baseline agent (`mail_hold`) also blocks baseline replay (409)
+    susp = await client.post(
+        "/catalog/mail_hold/suspend",
+        headers=dana_hdr,
+        json={"reason": "incident"},
+    )
+    assert susp.status_code == 200
+
+    bundle_internal_only = build_signed_baseline_manifest()
+    r_replay_suspended = await client.post(
+        "/catalog/baseline", headers=registrar_hdr, json=bundle_internal_only
+    )
+    assert r_replay_suspended.status_code == 409
+    cat = (await client.get("/catalog", headers=dana_hdr)).json()["agents"]
+    by_name = {a["name"]: a for a in cat}
+    assert by_name["mail_hold"]["status"] == "suspended"
+    assert by_name["card_services"]["second_approved_by"] == "coo"
+

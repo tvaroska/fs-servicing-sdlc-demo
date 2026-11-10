@@ -671,11 +671,14 @@ async def test_c1_usps_base_url_and_city_state_or_zip_parameter_rule() -> None:
 async def test_c2_catalog_survives_control_plane_restart_with_sqlite(tmp_path: Path) -> None:
     """C2: Specialists registered via `register_agents.py` persist across Control Plane restarts."""
     db_url = f"sqlite+aiosqlite:///{tmp_path / 'control_plane.db'}"
+    from tests.conftest import make_asgi_cp_client
+
     rec_store = RecordsStore(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    _, cp_client_tmp = await make_asgi_cp_client()
+    rec_app = create_records_app(store=rec_store, control_plane_client=cp_client_tmp)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:

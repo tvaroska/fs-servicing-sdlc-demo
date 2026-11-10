@@ -149,42 +149,40 @@ async def running_servicing_stack(
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        core_store = CoreStore(
-            backend=InMemoryBackend(CORE_METADATA),
-            records_client=rec_client,
-        )
-        await core_store.initialize(seed=True)
-        core_app = create_core_app(store=core_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client:
-            cp_store = ControlPlaneStore(
-                backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            core_store = CoreStore(
+                backend=InMemoryBackend(CORE_METADATA),
                 records_client=rec_client,
-                core_client=core_client,
+                control_plane_client=cp_client,
             )
-            await cp_store.initialize()
-            await register_all_internal_agents(cp_store, apply_baseline=True)
-            cp_app = create_control_plane_app(store=cp_store)
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
 
             conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
             await conv_store.initialize()
 
-            async with (
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-                ) as cp_client,
-                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
-            ):
-                core_store.control_plane_client = cp_client
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                await cp_store.initialize()
+                await register_all_internal_agents(cp_store, apply_baseline=True)
 
-                ac_app = create_address_change_app(
+                async with wired_model_gateway(
+                    rec_client=rec_client, cp_client=cp_client
+                ) as gw_client:
+                    ac_app = create_address_change_app(
                     core_client=core_client,
                     records_client=rec_client,
                     gateway_http_client=gw_client,

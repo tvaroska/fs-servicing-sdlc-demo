@@ -92,7 +92,13 @@ from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
 from specialists.open_account.server import create_open_account_app
-from tests.conftest import A2A_HEADERS, extract_result, wired_model_gateway, wired_phone_egress
+from tests.conftest import (
+    A2A_HEADERS,
+    extract_result,
+    make_sync_cp_client,
+    wired_model_gateway,
+    wired_phone_egress,
+)
 from tests.regression._probe_reference import (
     ScriptedLlm,
     call_tool_step,
@@ -181,7 +187,7 @@ async def test_e1_2a_policy_non_2xx_and_unmapped_action_stop_and_catalog_refuses
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -358,7 +364,7 @@ async def test_e1_2b_control_plane_auth_otp_ownership_hmac_and_redaction(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -526,7 +532,7 @@ async def test_e1_2b_channel_proxy_per_role_path_allowlist(tmp_path: Path) -> No
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -600,7 +606,7 @@ async def test_e1_2c_core_hashes_executed_params_enforces_allowed_steps_and_atom
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -747,7 +753,7 @@ async def test_e1_2d_form_path_rejects_unapproved_and_rechecks_catalog_before_ex
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -951,7 +957,7 @@ async def test_e1_2e_policy_facts_come_from_core_and_missing_facts_stop(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -1043,7 +1049,7 @@ async def test_e1_2f_revocation_fails_closed_and_publishes_key_hashes_only(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -1201,7 +1207,7 @@ async def test_e1_2g_egress_refuses_unowned_card_token_and_rebuilds_body_from_sc
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -1382,7 +1388,7 @@ async def test_e1_2h_sanctions_screens_core_name_stops_on_missing_files_and_hide
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -1550,7 +1556,7 @@ async def test_e1_2i_cli_tools_succeed_without_web_identity_private_key(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -1587,25 +1593,30 @@ async def test_e1_2i_cli_tools_succeed_without_web_identity_private_key(
 
             from scripts.anchor_writer import write_anchor_once
 
-            await write_anchor_once(records_client=rec_client, anchor_path=tmp_path / "anchors.log")
-            audit_kwargs: dict[str, Any] = {}
-            sig_params = inspect.signature(_run_against_http).parameters
-            if "records_client" in sig_params:
-                audit_kwargs = {
-                    "records_client": rec_client,
-                    "control_plane_client": cp_client,
-                    "core_client": core_client,
-                    "vendor_client": v_client,
-                }
-            report = await _run_against_http(
-                "http://records",
-                "http://control-plane",
-                "http://core",
-                "http://card-vendor",
-                anchor_path=tmp_path / "anchors.log",
-                **audit_kwargs,
+            egress_app = create_egress_app(
+                control_plane_client=cp_client,
+                records_client=rec_client,
+                core_client=core_client,
+                vendor_clients={"card_services": v_client},
             )
-            assert report["passed"] is True
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
+            ) as eg_client:
+                await write_anchor_once(
+                    records_client=rec_client, anchor_path=tmp_path / "anchors.log"
+                )
+                report = await _run_against_http(
+                    "http://records",
+                    "http://control-plane",
+                    "http://core",
+                    egress_url="http://egress",
+                    anchor_path=tmp_path / "anchors.log",
+                    records_client=rec_client,
+                    control_plane_client=cp_client,
+                    core_client=core_client,
+                    egress_client=eg_client,
+                )
+                assert report["passed"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1626,7 +1637,8 @@ async def test_e1_3abc_auditor_catches_unapproved_actions_and_missing_sources(
     await rec_store.initialize()
     rec_app = create_records_app(
         store=rec_store,
-        # Intentionally leave core_client and vendor_client unset first to verify 3.c
+        control_plane_client=make_sync_cp_client(),
+        # Intentionally leave core_client and egress_client unset first to verify 3.c
     )
 
     async with httpx.AsyncClient(
@@ -1695,11 +1707,25 @@ async def test_e1_3abc_auditor_catches_unapproved_actions_and_missing_sources(
             anchor_path=tmp_path / "anchors2.log",
         )
         await rec_store2.initialize()
+        egress_app2 = create_egress_app(
+            control_plane_client=cp_client,
+            records_client=httpx.AsyncClient(
+                transport=httpx.ASGITransport(
+                    app=create_records_app(store=rec_store2, control_plane_client=cp_client)
+                ),
+                base_url="http://records2",
+            ),
+            core_client=core_client,
+            vendor_clients={"card_services": v_client},
+        )
+        eg_client2 = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=egress_app2), base_url="http://egress"
+        )
         rec_app2 = create_records_app(
             store=rec_store2,
             control_plane_client=cp_client,
             core_client=core_client,
-            vendor_client=v_client,
+            egress_client=eg_client2,
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=rec_app2), base_url="http://records2"
@@ -1786,7 +1812,7 @@ async def test_e1_3def_records_binds_actor_signs_all_tables_verifies_anchors_and
     core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{core_db}")
     await core_backend.initialize()
 
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:
@@ -1943,7 +1969,7 @@ async def test_e1_4_no_demo_fallbacks_keyword_routing_or_request_fault_flags(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"

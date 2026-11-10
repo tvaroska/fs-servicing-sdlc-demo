@@ -52,7 +52,12 @@ from specialists.close_account.workflow import build_close_account_workflow
 from specialists.mail_hold.server import create_mail_hold_app
 from specialists.open_account.graph import build_open_account_graph
 from specialists.open_account.server import create_open_account_app
-from tests.conftest import read_latest_phone_otp, wired_model_gateway, wired_phone_egress
+from tests.conftest import (
+    make_sync_cp_client,
+    read_latest_phone_otp,
+    wired_model_gateway,
+    wired_phone_egress,
+)
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -73,7 +78,7 @@ async def test_e3_p3_1_egress_route_scoping_and_reconciliation_catalog_and_outsi
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
     vendor_app, _, _ = create_recorded_card_vendor_app(version="1.0.0")
 
     async with httpx.AsyncClient(
@@ -272,7 +277,7 @@ async def test_e3_p3_3_separate_anchor_writer_key_readonly_records_mount_and_no_
         anchor_path=anchor_file,
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -311,7 +316,7 @@ async def test_e3_p3_4_partial_card_cancel_handoff_uses_valid_tag_end_to_end(
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -507,7 +512,7 @@ async def test_e3_p3_5_no_swallowed_errors_no_dead_guards_and_specialists_requir
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
     async with (
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -598,7 +603,7 @@ async def test_e3_p3_6_dispatcher_a2a_llm_clients_closed_and_no_eager_module_app
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:

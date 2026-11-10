@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from bank.common.clients import (
     RecordsClient,
     ServiceClientError,
 )
-from bank.common.keys import load_egress_keys, load_public_key_pem
+from bank.common.keys import load_public_key_pem
 from bank.common.store import SqlBackend
 from bank.control_plane.store import CONTROL_PLANE_METADATA
 from bank.core.store import CORE_METADATA
@@ -80,7 +81,6 @@ async def _run_against_http(
     records_url: str,
     control_plane_url: str | None,
     core_url: str | None,
-    vendor_url: str | None,
     *,
     egress_url: str | None = None,
     anchor_path: Path | None = None,
@@ -88,7 +88,6 @@ async def _run_against_http(
     control_plane_client: httpx.AsyncClient | None = None,
     core_client: httpx.AsyncClient | None = None,
     egress_client: httpx.AsyncClient | None = None,
-    vendor_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     resolved_anchor = get_anchor_log_path(anchor_path)
     rec_typed = RecordsClient(
@@ -146,32 +145,37 @@ async def _run_against_http(
                 core_receipts = None
 
         vendor_recon: dict[str, Any] | None = None
-        if egress_typed is not None:
-            try:
-                vendor_recon = await egress_typed.get_vendor_reconciliation(
-                    "card_services", caller_agent="auditor"
-                )
-            except (ServiceClientError, KeyError, FileNotFoundError):
-                vendor_recon = None
-        elif vendor_url or vendor_client is not None:
-            cred = load_egress_keys().get("card_vendor_credential", "")
-            hdrs = {"Authorization": f"Bearer {cred}"}
-            own_vclient = vendor_client is None
-            vhttp = vendor_client or httpx.AsyncClient(timeout=10.0)
-            try:
-                target_vurl = (
-                    "/reconciliation"
-                    if vendor_client is not None
-                    else f"{(vendor_url or '').rstrip('/')}/reconciliation"
-                )
-                v_resp = await vhttp.get(target_vurl, headers=hdrs)
-                if v_resp.status_code == 200:
-                    vendor_recon = v_resp.json()
-            except httpx.HTTPError:
-                vendor_recon = None
-            finally:
-                if own_vclient:
-                    await vhttp.aclose()
+        if egress_typed is not None and catalog_entries is not None:
+            approved_vendors = [
+                str(entry["name"])
+                for entry in catalog_entries
+                if entry.get("kind") == "vendor"
+                and entry.get("status") == "approved"
+                and entry.get("name")
+            ]
+            merged_calls: list[dict[str, Any]] = []
+            merged_cards: dict[str, Any] = {}
+            by_vendor: dict[str, Any] = {}
+            recon_ok = True
+            for vname in approved_vendors:
+                try:
+                    vr = await egress_typed.get_vendor_reconciliation(
+                        vname, caller_agent="auditor"
+                    )
+                except (ServiceClientError, ValueError, KeyError, FileNotFoundError):
+                    recon_ok = False
+                    break
+                by_vendor[vname] = vr
+                merged_calls.extend(list(vr.get("calls") or []))
+                raw_cards = vr.get("cards")
+                if isinstance(raw_cards, Mapping):
+                    merged_cards.update(raw_cards)
+            if recon_ok:
+                vendor_recon = {
+                    "calls": merged_calls,
+                    "cards": merged_cards,
+                    "vendors": by_vendor,
+                }
     finally:
         await rec_typed.aclose()
         if cp_typed is not None:
@@ -267,13 +271,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--egress-url",
-        default=os.getenv("FS_EGRESS_URL"),
+        default=os.getenv("FS_EGRESS_URL", "http://localhost:8030"),
         help="Egress Guard HTTP URL for vendor reconciliation.",
-    )
-    parser.add_argument(
-        "--vendor-url",
-        default=os.getenv("FS_CARD_VENDOR_URL", "http://localhost:8401"),
-        help="Card vendor HTTP URL for reconciliation.",
     )
     parser.add_argument(
         "--json",
@@ -300,7 +299,6 @@ async def main_async(argv: list[str] | None = None) -> int:
             args.records_url,
             args.control_plane_url,
             args.core_url,
-            args.vendor_url,
             egress_url=args.egress_url,
             anchor_path=args.anchor_path,
         )

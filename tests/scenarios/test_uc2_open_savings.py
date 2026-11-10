@@ -50,34 +50,36 @@ async def test_uc2_open_savings_and_sanctions_stop(
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        core_store = CoreStore(backend=core_backend, records_client=rec_client)
-        await core_store.initialize(seed=True)
-        core_app = create_core_app(store=core_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client:
-            cp_store = ControlPlaneStore(
-                backend=cp_backend,
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            core_store = CoreStore(
+                backend=core_backend,
                 records_client=rec_client,
-                core_client=core_client,
+                control_plane_client=cp_client,
             )
-            await cp_store.initialize()
-            await register_all_internal_agents(cp_store, apply_baseline=True)
-            cp_app = create_control_plane_app(store=cp_store)
-
-            chan_store = ConversationStore(backend=chan_backend)
-            await chan_store.initialize()
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
 
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
-                core_store.control_plane_client = cp_client
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                await cp_store.initialize()
+                await register_all_internal_agents(cp_store, apply_baseline=True)
+
+                chan_store = ConversationStore(backend=chan_backend)
+                await chan_store.initialize()
+
                 open_app = create_open_account_app(
                     core_client=core_client,
                     records_client=rec_client,

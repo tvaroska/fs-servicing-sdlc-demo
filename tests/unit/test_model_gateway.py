@@ -47,21 +47,19 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        cp_store = ControlPlaneStore(
-            backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-            records_client=rec_client,
-        )
-        await cp_store.initialize()
-        cp_app = create_control_plane_app(store=cp_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client:
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            cp_store.records_client = rec_client
+            await cp_store.initialize()
             model_keys = load_model_keys()
             orch_key = model_keys["orchestrator"]
             addr_key = model_keys["address_change"]
@@ -212,13 +210,15 @@ async def test_litellm_custom_provider_and_records_logger_callback(tmp_path: Pat
 
     from model_gateway.litellm_provider import register_scripted_provider
     from model_gateway.records_logger import RecordsLoggerCallback
+    from tests.conftest import make_asgi_cp_client
 
     rec_store = RecordsStore(
         backend=InMemoryBackend(RECORDS_METADATA),
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    _, cp_client_tmp = await make_asgi_cp_client()
+    rec_app = create_records_app(store=rec_store, control_plane_client=cp_client_tmp)
 
     register_scripted_provider()
     async with httpx.AsyncClient(

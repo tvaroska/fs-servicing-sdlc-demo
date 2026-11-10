@@ -53,39 +53,41 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
     vendor_app, _vendor_cards, _vendor_calls = create_recorded_card_vendor_app(version="2.0.0")
 
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        core_store = CoreStore(backend=core_backend, records_client=rec_client)
-        await core_store.initialize(seed=True)
-        core_app = create_core_app(store=core_store)
-
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
+        ) as vendor_client,
+    ):
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client:
-            cp_store = ControlPlaneStore(
-                backend=cp_backend,
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            core_store = CoreStore(
+                backend=core_backend,
                 records_client=rec_client,
-                core_client=core_client,
+                control_plane_client=cp_client,
             )
-            await cp_store.initialize()
-            cp_app = create_control_plane_app(store=cp_store)
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
 
-            chan_store = ConversationStore(backend=chan_backend)
-            await chan_store.initialize()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                await cp_store.initialize()
 
-            async with (
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-                ) as cp_client,
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
-                ) as vendor_client,
-            ):
-                core_store.control_plane_client = cp_client
+                chan_store = ConversationStore(backend=chan_backend)
+                await chan_store.initialize()
+
                 egress_app = create_egress_app(
                     control_plane_client=cp_client,
                     records_client=rec_client,

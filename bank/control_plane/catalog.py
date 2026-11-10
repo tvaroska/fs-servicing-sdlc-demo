@@ -238,6 +238,56 @@ def _verify_baseline_manifest_signature(
         raise ValueError(msg) from exc
 
 
+class BaselineConflictError(ValueError):
+    """Raised when a baseline manifest would overwrite a suspended, reviewed, or modified row."""
+
+
+def _check_baseline_overwrite_allowed(
+    existing: Mapping[str, Any] | None,
+    *,
+    name: str,
+    expected_kind: str,
+    card_sha: str,
+    image_digest: str,
+    approved_scopes: Mapping[str, list[str]],
+) -> bool:
+    """Validate whether `existing` may be initialized or idempotently matched by baseline.
+
+    Returns `True` when `existing` is already an identical baseline-approved row (idempotent no-op),
+    `False` when `existing` should be inserted or promoted from an identical initial pending row,
+    or raises `BaselineConflictError` / `ValueError` on any conflict.
+    """
+    if existing is None:
+        return False
+    if existing.get("kind") != expected_kind:
+        msg = (
+            f"Cannot overwrite {existing.get('kind')!r} catalog entry {name!r} "
+            f"as {expected_kind!r}"
+        )
+        raise ValueError(msg)
+    if existing.get("status") == "suspended":
+        msg = f"Cannot overwrite suspended catalog entry {name!r} with baseline manifest"
+        raise BaselineConflictError(msg)
+    if existing.get("second_approved_by") is not None:
+        msg = f"Cannot overwrite four-eyes approved catalog entry {name!r} with baseline manifest"
+        raise BaselineConflictError(msg)
+    if existing.get("reviewed_by") not in {None, "deployer"}:
+        msg = f"Cannot overwrite reviewed catalog entry {name!r} with baseline manifest"
+        raise BaselineConflictError(msg)
+    if existing.get("card_sha") != card_sha or existing.get("image_digest") != image_digest:
+        msg = (
+            f"Baseline card_sha or image_digest differs from existing catalog row {name!r}; "
+            "four-eyes review is required for post-baseline changes"
+        )
+        raise BaselineConflictError(msg)
+    if existing.get("reviewed_by") == "deployer" and existing.get("status") == "approved":
+        if dict(existing.get("approved_scopes") or {}) != dict(approved_scopes):
+            msg = f"Baseline approved_scopes differs from existing baseline row {name!r}"
+            raise BaselineConflictError(msg)
+        return True
+    return False
+
+
 async def verify_and_apply_baseline(
     store: ControlPlaneStore,
     *,
@@ -251,7 +301,7 @@ async def verify_and_apply_baseline(
         msg = f"Unsupported baseline manifest version: {manifest.get('version')!r}"
         raise ValueError(msg)
 
-    applied: list[dict[str, Any]] = []
+    staged: list[tuple[dict[str, Any] | None, bool, dict[str, Any]]] = []
 
     for entry in manifest.get("internal_agents") or ():
         card_model = dict_to_agent_card(entry["card"])
@@ -273,10 +323,14 @@ async def verify_and_apply_baseline(
             raise ValueError(msg)
 
         existing = await store.backend.select_one("catalog", where={"name": card_model.name})
-        if existing is not None and existing.get("kind") == "vendor":
-            msg = f"Cannot overwrite vendor entry {card_model.name!r} as internal"
-            raise ValueError(msg)
-
+        unchanged_baseline = _check_baseline_overwrite_allowed(
+            existing,
+            name=card_model.name,
+            expected_kind="internal",
+            card_sha=actual_sha,
+            image_digest=image_digest,
+            approved_scopes=normalized_scopes,
+        )
         values = {
             "name": card_model.name,
             "kind": "internal",
@@ -291,29 +345,7 @@ async def verify_and_apply_baseline(
             "send_back_reason": None,
             "updated_at": utc_now_iso(),
         }
-        if existing is not None:
-            await store.backend.update_rows(
-                "catalog", where={"name": card_model.name}, values=values
-            )
-            row = await store.backend.select_one("catalog", where={"name": card_model.name})
-        else:
-            row = await store.backend.insert_row("catalog", values)
-
-        await store.record_event(
-            request_id=request_id,
-            event_type="catalog_baseline_approved",
-            actor_kind="service",
-            actor_id="deployer",
-            data={
-                "agent": card_model.name,
-                "kind": "internal",
-                "card_sha": actual_sha,
-                "image_digest": image_digest,
-                "approved_scopes": normalized_scopes,
-            },
-            versions={"card_sha": actual_sha, "image_digest": image_digest},
-        )
-        applied.append(dict(row or {}))
+        staged.append((existing, unchanged_baseline, values))
 
     for entry in manifest.get("vendor_cards") or ():
         card_model = dict_to_agent_card(entry["card"])
@@ -336,6 +368,14 @@ async def verify_and_apply_baseline(
             raise ValueError(msg)
 
         existing = await store.backend.select_one("catalog", where={"name": card_model.name})
+        unchanged_baseline = _check_baseline_overwrite_allowed(
+            existing,
+            name=card_model.name,
+            expected_kind="vendor",
+            card_sha=actual_sha,
+            image_digest=image_digest,
+            approved_scopes=normalized_scopes,
+        )
         values = {
             "name": card_model.name,
             "kind": "vendor",
@@ -350,11 +390,17 @@ async def verify_and_apply_baseline(
             "send_back_reason": None,
             "updated_at": utc_now_iso(),
         }
+        staged.append((existing, unchanged_baseline, values))
+
+    applied: list[dict[str, Any]] = []
+    for existing, unchanged_baseline, values in staged:
+        if unchanged_baseline and existing is not None:
+            applied.append(dict(existing))
+            continue
+        name = str(values["name"])
         if existing is not None:
-            await store.backend.update_rows(
-                "catalog", where={"name": card_model.name}, values=values
-            )
-            row = await store.backend.select_one("catalog", where={"name": card_model.name})
+            await store.backend.update_rows("catalog", where={"name": name}, values=values)
+            row = await store.backend.select_one("catalog", where={"name": name})
         else:
             row = await store.backend.insert_row("catalog", values)
 
@@ -364,13 +410,16 @@ async def verify_and_apply_baseline(
             actor_kind="service",
             actor_id="deployer",
             data={
-                "agent": card_model.name,
-                "kind": "vendor",
-                "card_sha": actual_sha,
-                "image_digest": image_digest,
-                "approved_scopes": normalized_scopes,
+                "agent": name,
+                "kind": values["kind"],
+                "card_sha": values["card_sha"],
+                "image_digest": values["image_digest"],
+                "approved_scopes": values["approved_scopes"],
             },
-            versions={"card_sha": actual_sha, "image_digest": image_digest},
+            versions={
+                "card_sha": values["card_sha"],
+                "image_digest": values["image_digest"],
+            },
         )
         applied.append(dict(row or {}))
 

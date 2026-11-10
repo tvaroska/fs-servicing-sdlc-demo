@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -101,64 +102,79 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
     anchor_file = tmp_path / "anchors.log"
     rec_store = RecordsStore(backend=rec_backend, anchor_path=anchor_file)
     await rec_store.initialize()
-    boot_rec_http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=create_records_app(store=rec_store)),
-        base_url="http://records",
-    )
-
-    vendor_app, vendor_cards, _ = create_recorded_card_vendor_app(version="1.0.0")
-    core_store = CoreStore(backend=core_backend, records_client=boot_rec_http)
-    await core_store.initialize(seed=True)
-    cp_store = ControlPlaneStore(backend=cp_backend, records_client=boot_rec_http)
-    await cp_store.initialize()
-    await boot_rec_http.aclose()
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.backend.initialize()
     chan_store = ConversationStore(backend=chan_backend)
     await chan_store.initialize()
 
+    vendor_app, vendor_cards, _ = create_recorded_card_vendor_app(version="1.0.0")
+    phone_app = create_phone_simulator_app()
     cp_app = create_control_plane_app(store=cp_store)
-    core_app = create_core_app(store=core_store)
 
     async with (
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
         ) as cp_client,
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client,
-        httpx.AsyncClient(
             transport=httpx.ASGITransport(app=vendor_app), base_url="http://card-vendor"
         ) as vendor_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=phone_app), base_url="http://phone-simulator"
+        ) as phone_client,
     ):
-        rec_app = create_records_app(
-            store=rec_store,
-            control_plane_client=cp_client,
-            core_client=core_client,
-            vendor_client=vendor_client,
-        )
+        boot_rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-        ) as rec_client:
-            cp_store.records_client = rec_client
-            cp_store.core_client = core_client
-            core_store.records_client = rec_client
-            core_store.control_plane_client = cp_client
-
-            # Apply deployer-signed baseline (internal specialists + signed vendor v1 card)
-            v1_card = build_python_signed_vendor_card("1")
-            await apply_baseline_to_store(
-                cp_store,
-                internal_cards=[ADDR_CARD, HOLD_CARD, OPEN_CARD, CLOSE_CARD],
-                vendor_card=v1_card,
-                request_id="req_deploy",
+            transport=httpx.ASGITransport(app=boot_rec_app), base_url="http://records"
+        ) as boot_rec_client:
+            core_store = CoreStore(
+                backend=core_backend,
+                records_client=boot_rec_client,
+                control_plane_client=cp_client,
             )
+            await core_store.initialize(seed=True)
+            cp_store.records_client = boot_rec_client
+            await cp_store.initialize()
 
-            phone_app = create_phone_simulator_app()
+        core_app = create_core_app(store=core_store)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+        ) as core_client:
+            egress_holder: dict[str, Any] = {}
+
+            async def _egress_proxy_asgi(scope: Any, receive: Any, send: Any) -> None:
+                await egress_holder["app"](scope, receive, send)
+
             async with (
                 httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=phone_app), base_url="http://phone-simulator"
-                ) as phone_client,
+                    transport=httpx.ASGITransport(app=_egress_proxy_asgi), base_url="http://egress"
+                ) as egress_proxy_client,
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(
+                        app=create_records_app(
+                            store=rec_store,
+                            control_plane_client=cp_client,
+                            core_client=core_client,
+                            egress_client=egress_proxy_client,
+                        )
+                    ),
+                    base_url="http://records",
+                ) as rec_client,
                 wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
             ):
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                core_store.records_client = rec_client
+                core_store.control_plane_client = cp_client
+
+                # Apply deployer-signed baseline (internal specialists + signed vendor v1 card)
+                v1_card = build_python_signed_vendor_card("1")
+                await apply_baseline_to_store(
+                    cp_store,
+                    internal_cards=[ADDR_CARD, HOLD_CARD, OPEN_CARD, CLOSE_CARD],
+                    vendor_card=v1_card,
+                    request_id="req_deploy",
+                )
+
                 egress_app = create_egress_app(
                     control_plane_client=cp_client,
                     records_client=rec_client,
@@ -166,6 +182,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                     vendor_clients={"card_services": vendor_client},
                     phone_simulator_client=phone_client,
                 )
+                egress_holder["app"] = egress_app
                 ac_app = create_address_change_app(
                     core_client=core_client,
                     records_client=rec_client,

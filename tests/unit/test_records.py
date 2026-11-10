@@ -33,16 +33,23 @@ async def records_env(request: pytest.FixtureRequest, tmp_path: Path):
 
     store = RecordsStore(backend=backend, anchor_path=anchor_file)
     await store.initialize()
-    app = create_records_app(store=store, anchor_path=anchor_file)
+    from tests.conftest import make_asgi_cp_client
+
+    cp_store, cp_client = await make_asgi_cp_client()
+    app = create_records_app(
+        store=store, anchor_path=anchor_file, control_plane_client=cp_client
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://records") as client:
         yield {"store": store, "client": client, "app": app, "anchor_file": anchor_file}
+    await cp_client.aclose()
+    await cp_store.close()
     await store.close()
 
 
 def test_records_has_zero_update_or_delete_routes() -> None:
     """Build Plan §3.1: A route-table test proves there are no update or delete endpoints."""
-    app = create_records_app()
+    app = create_records_app(control_plane_url="http://localhost:8000")
     forbidden_methods = {"PUT", "PATCH", "DELETE"}
     for route in app.routes:
         if isinstance(route, APIRoute):
@@ -267,3 +274,226 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
     ).json()
     assert new_tl["model_calls"][0]["prompt_messages"] is not None
     assert new_tl["model_calls"][0]["purged"] is False
+
+
+def test_records_refuses_startup_without_control_plane_client_or_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Records refuses startup without `control_plane_client` or `FS_CONTROL_PLANE_URL`."""
+    monkeypatch.delenv("FS_CONTROL_PLANE_URL", raising=False)
+    store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA))
+    with pytest.raises(RuntimeError, match=r"FS_CONTROL_PLANE_URL|control_plane_client"):
+        create_records_app(store=store)
+
+
+def test_vendor_credential_only_in_egress_and_card_vendor_and_no_direct_vendor_fallback(
+    tmp_path: Path,
+) -> None:
+    """Only `egress` and `card_vendor` bundles hold `card_vendor_credential`; direct vendor
+    reconciliation fallbacks are absent from `bank.records.server` and `scripts.auditor_check`.
+    """
+    import inspect
+
+    import yaml
+
+    import bank.records.server as rec_server_mod
+    import scripts.auditor_check as auditor_cli_mod
+    from bank.common.keys import write_all_keys
+
+    sec_dir = tmp_path / "secrets_check"
+    write_all_keys(sec_dir)
+    holders: set[str] = set()
+    for bundle_file in (sec_dir / "services").glob("*.yaml"):
+        parsed = yaml.safe_load(bundle_file.read_text(encoding="utf-8")) or {}
+        if "card_vendor_credential" in parsed:
+            holders.add(bundle_file.stem)
+    assert holders == {"egress", "card_vendor"}
+
+    assert not hasattr(rec_server_mod, "_VendorReconciliationClient")
+    rec_params = set(inspect.signature(create_records_app).parameters)
+    assert "vendor_client" not in rec_params
+    assert "vendor_url" not in rec_params
+
+    cli_params = set(inspect.signature(auditor_cli_mod._run_against_http).parameters)
+    assert "vendor_client" not in cli_params
+    assert "vendor_url" not in cli_params
+
+
+@pytest.mark.asyncio
+async def test_egress_only_reconciliation_iterates_all_approved_vendors(tmp_path: Path) -> None:
+    """Records `/auditor-check` and `auditor_check` iterate every approved `kind == 'vendor'`
+    catalog entry through `egress` rather than hard-coding `card_services`.
+    """
+    from fastapi import FastAPI
+
+    from bank.control_plane.server import create_control_plane_app
+    from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+    from bank.core.server import create_core_app
+    from bank.core.store import CORE_METADATA, CoreStore
+    from bank.egress.server import create_egress_app
+    from scripts.anchor_writer import write_anchor_once
+    from scripts.auditor_check import _run_against_http
+
+    queried_vendors: list[str] = []
+
+    def _make_vendor_app(vname: str, vcall_id: str) -> FastAPI:
+        vapp = FastAPI()
+
+        @vapp.get("/reconciliation")
+        async def _recon() -> dict[str, list[dict[str, str]]]:
+            queried_vendors.append(vname)
+            return {"calls": [{"vendor_call_id": vcall_id}], "cards": []}
+
+        return vapp
+
+    egress_cfg = tmp_path / "egress_multi.yaml"
+    egress_cfg.write_text(
+        "version: 1\n"
+        "sources:\n"
+        "  records:\n"
+        "    allowed_destinations:\n"
+        "      vendor:card_services: [reconciliation]\n"
+        "      vendor:wire_services: [reconciliation]\n"
+        "  auditor:\n"
+        "    allowed_destinations:\n"
+        "      vendor:card_services: [reconciliation]\n"
+        "      vendor:wire_services: [reconciliation]\n",
+        encoding="utf-8",
+    )
+
+    anchor_file = tmp_path / "anchors.log"
+    rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA), anchor_path=anchor_file)
+    await rec_store.initialize()
+
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    for vname, skill_name, scope_field in (
+        ("card_services", "freeze_card", "card_token"),
+        ("wire_services", "freeze_card", "card_token"),
+    ):
+        await cp_store.backend.insert_row(
+            "catalog",
+            {
+                "name": vname,
+                "kind": "vendor",
+                "status": "approved",
+                "card": {"name": vname, "version": "1.0.0"},
+                "card_sha": f"sha_{vname}",
+                "image_digest": "vendor:1.0.0",
+                "approved_scopes": {skill_name: [scope_field]},
+                "broad_personal_data": False,
+                "reviewed_by": "deployer",
+                "second_approved_by": None,
+                "send_back_reason": None,
+                "updated_at": "2026-11-10T00:00:00Z",
+            },
+        )
+
+    cp_app = create_control_plane_app(store=cp_store)
+    v1_app = _make_vendor_app("card_services", "vcall_cs_1")
+    v2_app = _make_vendor_app("wire_services", "vcall_ws_1")
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+        ) as cp_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=v1_app), base_url="http://card-vendor"
+        ) as v1_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=v2_app), base_url="http://wire-vendor"
+        ) as v2_client,
+    ):
+        boot_rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=boot_rec_app), base_url="http://records"
+        ) as boot_rec_client:
+            cp_store.records_client = boot_rec_client
+            await cp_store.initialize()
+
+            core_store = CoreStore(
+                backend=InMemoryBackend(CORE_METADATA),
+                records_client=boot_rec_client,
+                control_plane_client=cp_client,
+            )
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                egress_app = create_egress_app(
+                    control_plane_client=cp_client,
+                    records_client=boot_rec_client,
+                    core_client=core_client,
+                    vendor_clients={"card_services": v1_client, "wire_services": v2_client},
+                    config_path=egress_cfg,
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
+                ) as egress_client:
+                    rec_app = create_records_app(
+                        store=rec_store,
+                        control_plane_client=cp_client,
+                        core_client=core_client,
+                        egress_client=egress_client,
+                    )
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+                    ) as rec_client:
+                        # Seed matching outside_calls for card_services ONLY -> wire_services call
+                        # `vcall_ws_1` will be caught as missing ONLY if wire_services was queried!
+                        await rec_client.post(
+                            "/events",
+                            headers=_svc_headers("orchestrator"),
+                            json={
+                                "request_id": "req_mv_1",
+                                "type": "request_started",
+                                "data": {"channel": "web"},
+                            },
+                        )
+                        await rec_client.post(
+                            "/outside-calls",
+                            headers=_svc_headers("egress"),
+                            json={
+                                "request_id": "req_mv_1",
+                                "conversation_id": "conv_mv_1",
+                                "source_agent": "orchestrator",
+                                "destination": "vendor:card_services",
+                                "vendor_call_id": "vcall_cs_1",
+                                "field_names": ["card_token"],
+                                "status_code": 200,
+                            },
+                        )
+                        await write_anchor_once(records_client=rec_client, anchor_path=anchor_file)
+
+                        auditor_tok = issue_identity_token("auditor", "auditor")
+                        r_http = await rec_client.get(
+                            "/auditor-check", headers={HEADER_IDENTITY: auditor_tok}
+                        )
+                        assert r_http.status_code == 200
+                        rep_http = r_http.json()
+                        assert "wire_services" in queried_vendors
+                        assert rep_http["logs_agree"] is False
+                        assert any("vcall_ws_1" in d for d in rep_http["log_discrepancies"])
+
+                        queried_vendors.clear()
+                        rep_cli = await _run_against_http(
+                            "http://records",
+                            "http://control-plane",
+                            "http://core",
+                            egress_url="http://egress",
+                            anchor_path=anchor_file,
+                            records_client=rec_client,
+                            control_plane_client=cp_client,
+                            core_client=core_client,
+                            egress_client=egress_client,
+                        )
+                        assert "wire_services" in queried_vendors
+                        assert rep_cli["logs_agree"] is False
+                        assert any("vcall_ws_1" in d for d in rep_cli["log_discrepancies"])
+
+                await core_store.close()
+        await cp_store.close()
+    await rec_store.close()
+

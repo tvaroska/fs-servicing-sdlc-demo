@@ -404,8 +404,6 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             urls["core"],
             "--egress-url",
             urls["egress"],
-            "--vendor-url",
-            urls["card_vendor"],
         ]
     )
     if rc != 0:

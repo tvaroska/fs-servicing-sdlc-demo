@@ -422,9 +422,8 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
             bundle["customer_hmac_key"] = customer_hmac_key
         if svc == "control_plane":
             bundle["otp_hmac_key"] = otp_hmac_key
-        if svc in {"egress", "auditor", "records"}:
-            bundle["card_vendor_credential"] = egress_keys["card_vendor_credential"]
         if svc == "egress":
+            bundle["card_vendor_credential"] = egress_keys["card_vendor_credential"]
             bundle["phone_simulator_credential"] = egress_keys["phone_simulator_credential"]
         _write_secret_file(
             services_dir / f"{svc}.yaml",

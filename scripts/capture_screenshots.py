@@ -508,6 +508,7 @@ def run_capture() -> None:
                 "FS_MODEL": "fs-default",
                 "FS_MODEL_UPSTREAM": "scripted/fs-default",
                 "FS_MODEL_LOCATION": "us-central1",
+                "LITELLM_LOCAL_MODEL_COST_MAP": "True",
                 "CARD_STORE_PATH": str(card_store_path),
                 "OTEL_EXPORTER": "none",
             }

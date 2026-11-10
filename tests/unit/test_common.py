@@ -477,12 +477,14 @@ async def test_storage_backend_parity(backend_kind: str, tmp_path: Path) -> None
 async def test_servicing_agent_executor_plain_and_adk_workflow(tmp_path: Path) -> None:
     from bank.records.server import create_records_app
     from bank.records.store import RECORDS_METADATA, RecordsStore
+    from tests.conftest import make_asgi_cp_client
 
     rec_store = RecordsStore(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    _cp_store_tmp, cp_client_tmp = await make_asgi_cp_client()
+    rec_app = create_records_app(store=rec_store, control_plane_client=cp_client_tmp)
     card = build_servicing_agent_card(
         name="close_account",
         description="Close account workflow specialist",
@@ -586,12 +588,14 @@ class _QuestionLlm(BaseLlm):
 async def test_servicing_agent_executor_llm_question_emits_input_required(tmp_path: Path) -> None:
     from bank.records.server import create_records_app
     from bank.records.store import RECORDS_METADATA, RecordsStore
+    from tests.conftest import make_asgi_cp_client
 
     rec_store = RecordsStore(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    _cp_store_tmp, cp_client_tmp = await make_asgi_cp_client()
+    rec_app = create_records_app(store=rec_store, control_plane_client=cp_client_tmp)
     card = build_servicing_agent_card(
         name="address_change",
         description="Address specialist",

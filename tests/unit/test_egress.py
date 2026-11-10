@@ -121,21 +121,19 @@ async def test_egress_allowlist_matrix_and_usps_proxy(tmp_path: Path) -> None:
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        cp_store = ControlPlaneStore(
-            backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-            records_client=rec_client,
-        )
-        await cp_store.initialize()
-        cp_app = create_control_plane_app(store=cp_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client:
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            cp_store.records_client = rec_client
+            await cp_store.initialize()
             core_store = CoreStore(
                 backend=InMemoryBackend(CORE_METADATA),
                 records_client=rec_client,
@@ -222,7 +220,9 @@ async def test_egress_vendor_scope_filtering_id_rewriting_and_suspension(tmp_pat
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     received_by_vendor: list[dict[str, Any]] = []
     vendor_app = FastAPI()
@@ -265,35 +265,31 @@ async def test_egress_vendor_scope_filtering_id_rewriting_and_suspension(tmp_pat
         )
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        cp_store = ControlPlaneStore(
-            backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-            records_client=rec_client,
-        )
-        await cp_store.initialize()
-        await upload_vendor_card(cp_store, card=_build_signed_vendor_card(), staff_id="dana")
-        await review_catalog_agent(
-            cp_store,
-            name="card_services",
-            reviewer_id="dana",
-            decision="approve",
-            data_scopes={
-                "freeze_card": ["card_token"],
-                "replace_card": ["card_token", "mailing_address"],
-            },
-        )
-        await second_approve_catalog_agent(
-            cp_store,
-            name="card_services",
-            approver_id="coo",
-            decision="approve",
-        )
-        cp_app = create_control_plane_app(store=cp_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client:
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            cp_store.records_client = rec_client
+            await cp_store.initialize()
+            await upload_vendor_card(cp_store, card=_build_signed_vendor_card(), staff_id="dana")
+            await review_catalog_agent(
+                cp_store,
+                name="card_services",
+                reviewer_id="dana",
+                decision="approve",
+                data_scopes={
+                    "freeze_card": ["card_token"],
+                    "replace_card": ["card_token", "mailing_address"],
+                },
+            )
+            await second_approve_catalog_agent(
+                cp_store,
+                name="card_services",
+                approver_id="coo",
+                decision="approve",
+            )
             core_store = CoreStore(
                 backend=InMemoryBackend(CORE_METADATA),
                 records_client=rec_client,

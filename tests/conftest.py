@@ -15,6 +15,9 @@ import pytest
 
 from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
 from bank.common.keys import write_all_keys
+from bank.common.store import InMemoryBackend
+from bank.control_plane.server import create_control_plane_app
+from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.egress.server import create_egress_app
 from model_gateway.litellm_provider import get_litellm_proxy_app
 from vendor.phone_simulator.server import create_phone_simulator_app
@@ -28,6 +31,7 @@ os.environ["FS_SECRETS_DIR"] = str(_SESSION_SECRETS_DIR)
 os.environ.setdefault("FS_LOGS_DIR", str(_SESSION_LOGS_DIR))
 os.environ.setdefault("FS_MODEL_UPSTREAM", "scripted/fs-default")
 os.environ.setdefault("FS_MODEL_LOCATION", "us-central1")
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 atexit.register(shutil.rmtree, _SESSION_SECRETS_DIR, ignore_errors=True)
 atexit.register(shutil.rmtree, _SESSION_LOGS_DIR, ignore_errors=True)
 
@@ -75,6 +79,30 @@ def make_a2a_client(app) -> httpx.AsyncClient:
         base_url="http://test",
         headers=A2A_HEADERS,
     )
+
+
+def make_sync_cp_client(cp_store: ControlPlaneStore | None = None) -> httpx.AsyncClient:
+    """Create a synchronous ASGI `httpx.AsyncClient` over a `ControlPlaneStore`."""
+    store = cp_store or ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    cp_app = create_control_plane_app(store=store)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=cp_app),
+        base_url="http://control-plane",
+    )
+
+
+async def make_asgi_cp_client(
+    cp_store: ControlPlaneStore | None = None,
+) -> tuple[ControlPlaneStore, httpx.AsyncClient]:
+    """Create an initialized `ControlPlaneStore` + ASGI `httpx.AsyncClient` for `records`."""
+    store = cp_store or ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await store.backend.initialize()
+    cp_app = create_control_plane_app(store=store)
+    cp_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=cp_app),
+        base_url="http://control-plane",
+    )
+    return store, cp_client
 
 
 async def read_latest_phone_otp(

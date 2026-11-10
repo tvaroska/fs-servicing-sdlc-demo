@@ -329,9 +329,12 @@ async def test_typescript_signed_v1_and_v2_cards_verify_in_python() -> None:
     # Also verify control-plane upload accepts both TypeScript-signed cards
     import httpx
 
+    from tests.conftest import make_asgi_cp_client
+
     rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA))
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    _, cp_client_tmp = await make_asgi_cp_client()
+    rec_app = create_records_app(store=rec_store, control_plane_client=cp_client_tmp)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:

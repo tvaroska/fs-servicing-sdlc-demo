@@ -80,24 +80,22 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        cp_store = ControlPlaneStore(
-            backend=InMemoryBackend(CONTROL_PLANE_METADATA),
-            records_client=rec_client,
-        )
-        await cp_store.initialize()
-        await apply_baseline_to_store(
-            cp_store, internal_cards=[ADDR_CARD, HOLD_CARD, CLOSE_CARD]
-        )
-        cp_app = create_control_plane_app(store=cp_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client:
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            cp_store.records_client = rec_client
+            await cp_store.initialize()
+            await apply_baseline_to_store(
+                cp_store, internal_cards=[ADDR_CARD, HOLD_CARD, CLOSE_CARD]
+            )
             core_store = CoreStore(
                 backend=InMemoryBackend(CORE_METADATA),
                 records_client=rec_client,

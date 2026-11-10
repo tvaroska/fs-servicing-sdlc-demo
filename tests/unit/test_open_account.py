@@ -40,18 +40,19 @@ async def open_account_env(request: pytest.FixtureRequest, tmp_path: Path):
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        cp_store = ControlPlaneStore(backend=cp_backend, records_client=rec_client)
-        await cp_store.initialize()
-        cp_app = create_control_plane_app(store=cp_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-        ) as cp_client:
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            cp_store.records_client = rec_client
+            await cp_store.initialize()
             core_store = CoreStore(
                 backend=core_backend,
                 records_client=rec_client,

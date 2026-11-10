@@ -54,6 +54,7 @@ from scripts.register_agents import build_specialist_card_dicts, register_all_vi
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
 from specialists.mail_hold.service import handle_mail_hold
+from tests.conftest import make_sync_cp_client
 from tests.contracts.test_card_vendor_contract import build_python_signed_vendor_card
 
 
@@ -97,7 +98,10 @@ async def test_e2_p1_1_four_eyes_not_forgeable_and_vendor_rejects_unsigned_card(
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_http = await _asgi_client(create_records_app(store=rec_store), "http://records")
+    rec_http = await _asgi_client(
+        create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+        "http://records",
+    )
     rec_client = RecordsClient(http_client=rec_http, caller_service="control_plane")
 
     core_store = CoreStore(
@@ -202,8 +206,21 @@ async def test_e2_p1_1_four_eyes_not_forgeable_and_vendor_rejects_unsigned_card(
     )
     assert overwrite_vendor.status_code == 400
 
-    # (d) register_all_via_http(apply_baseline=True) applies deployer-signed baseline
-    await register_all_via_http("http://control-plane", apply_baseline=True, client=cp_http)
+    # (d) Baseline replay refuses modified rows on cp_http; clean store accepts deployer baseline
+    with pytest.raises(ServiceClientError) as exc_info:
+        await register_all_via_http("http://control-plane", apply_baseline=True, client=cp_http)
+    assert exc_info.value.status_code == 409
+
+    fresh_cp_store = ControlPlaneStore(
+        backend=InMemoryBackend(CONTROL_PLANE_METADATA),
+        records_client=rec_client,
+        core_client=core_client,
+    )
+    await fresh_cp_store.initialize()
+    fresh_cp_http = await _asgi_client(
+        create_control_plane_app(store=fresh_cp_store), "http://control-plane"
+    )
+    await register_all_via_http("http://control-plane", apply_baseline=True, client=fresh_cp_http)
     events = await rec_store.backend.select_rows("events", order_by="seq")
     baseline_actors = {
         f"{(e.get('actor') or {}).get('kind')}:{(e.get('actor') or {}).get('id')}"
@@ -212,6 +229,7 @@ async def test_e2_p1_1_four_eyes_not_forgeable_and_vendor_rejects_unsigned_card(
     }
     assert "service:deployer" in baseline_actors
 
+    await fresh_cp_http.aclose()
     await cp_http.aclose()
     await core_http.aclose()
     await rec_http.aclose()
@@ -238,7 +256,10 @@ async def test_e2_p1_2_callers_fail_closed_on_service_client_errors_and_missing_
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_http = await _asgi_client(create_records_app(store=rec_store), "http://records")
+    rec_http = await _asgi_client(
+        create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+        "http://records",
+    )
     rec_cp = RecordsClient(http_client=rec_http, caller_service="control_plane")
     rec_core = RecordsClient(http_client=rec_http, caller_service="core")
     rec_orch = RecordsClient(http_client=rec_http, caller_service="orchestrator")
@@ -255,9 +276,7 @@ async def test_e2_p1_2_callers_fail_closed_on_service_client_errors_and_missing_
     )
     await cp_store.initialize()
     cp_http = await _asgi_client(create_control_plane_app(store=cp_store), "http://control-plane")
-    core_store.control_plane_client = ControlPlaneClient(
-        http_client=cp_http, caller_service="core"
-    )
+    core_store.control_plane_client = ControlPlaneClient(http_client=cp_http, caller_service="core")
 
     # Broken 503 transport for negative tests
     async def _always_503(request: httpx.Request) -> httpx.Response:
@@ -516,7 +535,10 @@ async def test_e2_p1_3_transactions_base_exception_protocol_split_no_nesting_and
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_http = await _asgi_client(create_records_app(store=rec_store), "http://records")
+    rec_http = await _asgi_client(
+        create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+        "http://records",
+    )
     rec_core = RecordsClient(http_client=rec_http, caller_service="core")
     rec_cp = RecordsClient(http_client=rec_http, caller_service="control_plane")
 
@@ -738,7 +760,10 @@ async def test_e2_p1_4_narrowed_service_keys_and_service_key_revocation(
     cp_store = ControlPlaneStore(
         backend=InMemoryBackend(CONTROL_PLANE_METADATA),
         records_client=RecordsClient(
-            http_client=await _asgi_client(create_records_app(store=rec_store), "http://records"),
+            http_client=await _asgi_client(
+                create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+                "http://records",
+            ),
             caller_service="control_plane",
         ),
     )
@@ -748,7 +773,10 @@ async def test_e2_p1_4_narrowed_service_keys_and_service_key_revocation(
     core_store = CoreStore(
         backend=InMemoryBackend(CORE_METADATA),
         records_client=RecordsClient(
-            http_client=await _asgi_client(create_records_app(store=rec_store), "http://records"),
+            http_client=await _asgi_client(
+                create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+                "http://records",
+            ),
             caller_service="core",
         ),
         control_plane_client=ControlPlaneClient(http_client=cp_http, caller_service="core"),
@@ -897,7 +925,10 @@ async def test_e2_p1_5_records_evidence_purge_redacted_otp_per_request_sanctions
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_http = await _asgi_client(create_records_app(store=rec_store), "http://records")
+    rec_http = await _asgi_client(
+        create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+        "http://records",
+    )
 
     core_store = CoreStore(
         backend=InMemoryBackend(CORE_METADATA),
@@ -917,9 +948,7 @@ async def test_e2_p1_5_records_evidence_purge_redacted_otp_per_request_sanctions
         create_control_plane_app(store=cp_store),
         "http://control-plane",
     )
-    core_store.control_plane_client = ControlPlaneClient(
-        http_client=cp_http, caller_service="core"
-    )
+    core_store.control_plane_client = ControlPlaneClient(http_client=cp_http, caller_service="core")
     from vendor.phone_simulator.server import create_phone_simulator_app
 
     phone_http_p5 = await _asgi_client(create_phone_simulator_app(), "http://phone-sim")
@@ -932,9 +961,7 @@ async def test_e2_p1_5_records_evidence_purge_redacted_otp_per_request_sanctions
         ),
         "http://egress-p5",
     )
-    cp_store.egress_client = EgressClient(
-        http_client=egress_http_p5, caller_agent="control_plane"
-    )
+    cp_store.egress_client = EgressClient(http_client=egress_http_p5, caller_agent="control_plane")
 
     # (a) Records ignores caller-supplied versions
     ev_resp = await rec_http.post(
@@ -1177,9 +1204,7 @@ async def test_e2_p1_6_anchors_startup_schedule_24h_freshness_and_auditor_via_eg
     anchor younger than 24 hours, and /auditor-check fetches vendor reconciliation through egress.
     """
     anchor_file = tmp_path / "anchors.log"
-    rec_store = RecordsStore(
-        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=anchor_file
-    )
+    rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA), anchor_path=anchor_file)
     await rec_store.initialize()
 
     async def _vendor_handler(request: httpx.Request) -> httpx.Response:
@@ -1195,7 +1220,10 @@ async def test_e2_p1_6_anchors_startup_schedule_24h_freshness_and_auditor_via_eg
     cp_store = ControlPlaneStore(
         backend=InMemoryBackend(CONTROL_PLANE_METADATA),
         records_client=RecordsClient(
-            http_client=await _asgi_client(create_records_app(store=rec_store), "http://records"),
+            http_client=await _asgi_client(
+                create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+                "http://records",
+            ),
             caller_service="control_plane",
         ),
     )
@@ -1205,7 +1233,10 @@ async def test_e2_p1_6_anchors_startup_schedule_24h_freshness_and_auditor_via_eg
     core_store = CoreStore(
         backend=InMemoryBackend(CORE_METADATA),
         records_client=RecordsClient(
-            http_client=await _asgi_client(create_records_app(store=rec_store), "http://records"),
+            http_client=await _asgi_client(
+                create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+                "http://records",
+            ),
             caller_service="core",
         ),
         control_plane_client=ControlPlaneClient(http_client=cp_http, caller_service="core"),
@@ -1216,7 +1247,10 @@ async def test_e2_p1_6_anchors_startup_schedule_24h_freshness_and_auditor_via_eg
 
     egress_app = create_egress_app(
         records_client=RecordsClient(
-            http_client=await _asgi_client(create_records_app(store=rec_store), "http://records"),
+            http_client=await _asgi_client(
+                create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+                "http://records",
+            ),
             caller_service="egress",
         ),
         core_client=CoreClient(http_client=core_http, caller_agent="egress"),

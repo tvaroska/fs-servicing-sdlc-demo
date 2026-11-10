@@ -50,7 +50,7 @@ from specialists.address_change.server import (
 from specialists.address_change.server import (
     create_address_change_app,
 )
-from tests.conftest import wired_model_gateway
+from tests.conftest import make_sync_cp_client, wired_model_gateway
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -146,7 +146,7 @@ async def test_e2_p2_2_address_change_calls_gateway_over_http_and_versions_come_
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -293,7 +293,7 @@ async def test_e2_p2_3_real_litellm_proxy_subprocess_uc1_and_key_revocation(
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with _serve_asgi_on_localhost(rec_app) as rec_url:
         async with httpx.AsyncClient(

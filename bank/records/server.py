@@ -6,7 +6,7 @@ import logging
 import os
 import secrets
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -16,7 +16,6 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 
 from bank.common.canonical import hmac_customer_id
 from bank.common.clients import (
-    BaseServiceClient,
     ControlPlaneClient,
     CoreClient,
     EgressClient,
@@ -33,7 +32,7 @@ from bank.common.events import (
 )
 from bank.common.identity import IdentityClaims, IdentityTokenError, verify_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
-from bank.common.keys import hash_key_material, load_egress_keys, load_service_keys
+from bank.common.keys import hash_key_material, load_service_keys
 from bank.common.store import SqlBackend
 from bank.records.auditor import evaluate_audit_bundle
 from bank.records.retention import purge_expired_prompts
@@ -99,19 +98,11 @@ CHAIN_HEAD_READER_SERVICES: frozenset[str] = frozenset({"anchor_writer", "audito
 PURGE_CALLER_SERVICES: frozenset[str] = frozenset({"control_plane", "records", "auditor"})
 
 
-class _VendorReconciliationClient(BaseServiceClient):
-    service_name = "card_vendor"
-    default_url = "http://localhost:8401"
-    env_var = "FS_CARD_VENDOR_URL"
-
-
 async def _check_service_key_not_revoked(
     request: Request,
     service_key: str,
 ) -> None:
-    cp_typed: ControlPlaneClient | None = getattr(request.app.state, "cp_client", None)
-    if cp_typed is None:
-        return
+    cp_typed: ControlPlaneClient = request.app.state.cp_client
     try:
         revoked = await cp_typed.get_revoked_key_hashes(caller_service="records")
     except ServiceClientError as exc:
@@ -190,8 +181,6 @@ def create_records_app(
     core_url: str | None = None,
     egress_client: EgressClient | httpx.AsyncClient | None = None,
     egress_url: str | None = None,
-    vendor_client: httpx.AsyncClient | None = None,
-    vendor_url: str | None = None,
 ) -> FastAPI:
     """Create the append-only Records FastAPI application (`zero PUT/PATCH/DELETE routes`)."""
     if store is None:
@@ -201,29 +190,25 @@ def create_records_app(
     else:
         records_store = store
 
-    has_cp_source = bool(
-        control_plane_client is not None
-        or control_plane_url
-        or os.getenv("FS_CONTROL_PLANE_URL")
-    )
+    resolved_cp_url = (control_plane_url or os.getenv("FS_CONTROL_PLANE_URL") or "").strip()
+    if control_plane_client is None and not resolved_cp_url:
+        msg = (
+            "Records service requires control_plane_client or FS_CONTROL_PLANE_URL "
+            "at startup (fail-closed service-key revocation)."
+        )
+        raise RuntimeError(msg)
+
     has_core_source = bool(
         core_client is not None or core_url or os.getenv("FS_CORE_URL")
     )
     has_egress_source = bool(
         egress_client is not None or egress_url or os.getenv("FS_EGRESS_URL")
     )
-    has_vendor_source = bool(
-        vendor_client is not None or vendor_url or os.getenv("FS_CARD_VENDOR_URL")
-    )
 
-    cp_typed: ControlPlaneClient | None = (
-        ControlPlaneClient.coerce(
-            control_plane_client,
-            base_url=control_plane_url,
-            caller_service="records",
-        )
-        if has_cp_source
-        else None
+    cp_typed: ControlPlaneClient = ControlPlaneClient.coerce(
+        control_plane_client,
+        base_url=resolved_cp_url or None,
+        caller_service="records",
     )
     core_typed: CoreClient | None = (
         CoreClient.coerce(
@@ -243,13 +228,8 @@ def create_records_app(
         if has_egress_source
         else None
     )
-    vendor_typed: _VendorReconciliationClient | None = (
-        _VendorReconciliationClient(http_client=vendor_client, base_url=vendor_url)
-        if has_vendor_source
-        else None
-    )
 
-    if records_store._version_provider is None and cp_typed is not None:
+    if records_store._version_provider is None:
         version_cache: dict[str, Any] = {"expires_at": 0.0, "stamps": {}}
 
         async def _http_catalog_version_provider() -> dict[str, Any]:
@@ -281,14 +261,11 @@ def create_records_app(
         try:
             yield
         finally:
-            if cp_typed is not None:
-                await cp_typed.aclose()
+            await cp_typed.aclose()
             if core_typed is not None:
                 await core_typed.aclose()
             if egress_typed is not None:
                 await egress_typed.aclose()
-            if vendor_typed is not None:
-                await vendor_typed.aclose()
             await records_store.close()
 
     app = FastAPI(
@@ -442,13 +419,13 @@ def create_records_app(
     ) -> dict[str, Any]:
         export_data = await records_store.export_all(viewer_role=viewer_role)
 
-        catalog_entries: list[dict[str, Any]] | None = None
-        if cp_typed is not None:
-            try:
-                cat_models = await cp_typed.list_catalog(caller_service="records")
-                catalog_entries = [m.model_dump(mode="json") for m in cat_models]
-            except ServiceClientError:
-                catalog_entries = None
+        try:
+            cat_models = await cp_typed.list_catalog(caller_service="records")
+            catalog_entries: list[dict[str, Any]] | None = [
+                m.model_dump(mode="json") for m in cat_models
+            ]
+        except ServiceClientError:
+            catalog_entries = None
 
         core_receipts: list[dict[str, Any]] | None = None
         if core_typed is not None:
@@ -460,26 +437,37 @@ def create_records_app(
                 core_receipts = None
 
         vendor_recon: dict[str, Any] | None = None
-        if egress_typed is not None:
-            try:
-                vendor_recon = await egress_typed.get_vendor_reconciliation(
-                    "card_services", caller_agent="records"
-                )
-            except (ServiceClientError, ValueError, FileNotFoundError, KeyError):
-                vendor_recon = None
-        elif vendor_typed is not None:
-            try:
-                cred = load_egress_keys().get("card_vendor_credential", "")
-                v_resp = await vendor_typed.request_raw(
-                    "GET",
-                    "/reconciliation",
-                    headers={"Authorization": f"Bearer {cred}"},
-                )
-                raw_vr = v_resp.json()
-                if isinstance(raw_vr, dict):
-                    vendor_recon = raw_vr
-            except (ServiceClientError, ValueError, FileNotFoundError):
-                vendor_recon = None
+        if egress_typed is not None and catalog_entries is not None:
+            approved_vendors = [
+                str(entry["name"])
+                for entry in catalog_entries
+                if entry.get("kind") == "vendor"
+                and entry.get("status") == "approved"
+                and entry.get("name")
+            ]
+            merged_calls: list[dict[str, Any]] = []
+            merged_cards: dict[str, Any] = {}
+            by_vendor: dict[str, Any] = {}
+            recon_ok = True
+            for vname in approved_vendors:
+                try:
+                    vr = await egress_typed.get_vendor_reconciliation(
+                        vname, caller_agent="records"
+                    )
+                except (ServiceClientError, ValueError, FileNotFoundError, KeyError):
+                    recon_ok = False
+                    break
+                by_vendor[vname] = vr
+                merged_calls.extend(list(vr.get("calls") or []))
+                raw_cards = vr.get("cards")
+                if isinstance(raw_cards, Mapping):
+                    merged_cards.update(raw_cards)
+            if recon_ok:
+                vendor_recon = {
+                    "calls": merged_calls,
+                    "cards": merged_cards,
+                    "vendors": by_vendor,
+                }
 
         return evaluate_audit_bundle(
             export_data,

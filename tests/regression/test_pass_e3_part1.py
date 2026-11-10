@@ -34,6 +34,7 @@ from bank.records.auditor import evaluate_audit_bundle
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from specialists.address_change.server import create_address_change_app
+from tests.conftest import make_sync_cp_client
 from tests.contracts.test_card_vendor_contract import build_python_signed_vendor_card
 
 
@@ -61,7 +62,10 @@ async def test_e3_p1_1_control_plane_no_session_login_no_cookie_auth_no_ui_key_c
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_http = await _asgi(create_records_app(store=rec_store), "http://records")
+    rec_http = await _asgi(
+        create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+        "http://records",
+    )
 
     core_store = CoreStore(
         backend=InMemoryBackend(CORE_METADATA),
@@ -126,7 +130,7 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
     rec_http = await _asgi(rec_app, "http://records")
 
     core_store = CoreStore(
@@ -143,9 +147,7 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
     )
     await cp_store.initialize()
     cp_http = await _asgi(create_control_plane_app(store=cp_store), "http://control-plane")
-    core_store.control_plane_client = ControlPlaneClient(
-        http_client=cp_http, caller_service="core"
-    )
+    core_store.control_plane_client = ControlPlaneClient(http_client=cp_http, caller_service="core")
     from scripts.anchor_writer import write_anchor_once
 
     await write_anchor_once(records_client=rec_http, anchor_path=tmp_path / "anchors.log")
@@ -189,9 +191,7 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
     for ev in baseline_evs:
         assert ev["actor"]["id"] == "deployer"
         assert ev["actor"]["id"] not in {"dana", "coo"}
-    assert not any(
-        e["type"] in {"catalog_reviewed", "catalog_second_approval"} for e in events
-    )
+    assert not any(e["type"] in {"catalog_reviewed", "catalog_second_approval"} for e in events)
 
     # Auditor reports baseline approvals separately from four-eyes approvals
     await write_anchor_once(records_client=rec_http, anchor_path=tmp_path / "anchors.log")
@@ -286,7 +286,10 @@ async def test_e3_p1_3_otp_goes_via_egress_to_phone_simulator_with_separate_devi
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
     await rec_store.initialize()
-    rec_http = await _asgi(create_records_app(store=rec_store), "http://records")
+    rec_http = await _asgi(
+        create_records_app(store=rec_store, control_plane_client=make_sync_cp_client()),
+        "http://records",
+    )
 
     core_store = CoreStore(
         backend=InMemoryBackend(CORE_METADATA),
@@ -306,9 +309,7 @@ async def test_e3_p1_3_otp_goes_via_egress_to_phone_simulator_with_separate_devi
     )
     await cp_store.initialize()
     cp_http = await _asgi(create_control_plane_app(store=cp_store), "http://control-plane")
-    core_store.control_plane_client = ControlPlaneClient(
-        http_client=cp_http, caller_service="core"
-    )
+    core_store.control_plane_client = ControlPlaneClient(http_client=cp_http, caller_service="core")
 
     egress_app = create_egress_app(
         control_plane_client=ControlPlaneClient(http_client=cp_http, caller_service="egress"),

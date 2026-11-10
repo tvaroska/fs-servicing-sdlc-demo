@@ -375,4 +375,20 @@ def test_compose_secret_mounts_least_privilege() -> None:
                     )
 
 
+def test_litellm_local_model_cost_map_offline_hygiene() -> None:
+    """Ensure client-side LiteLLM never fetches remote cost maps inside offline networks."""
+    common_env = (REPO_ROOT / "docker" / "common.env").read_text(encoding="utf-8")
+    assert "LITELLM_LOCAL_MODEL_COST_MAP=True" in common_env
+
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "LITELLM_LOCAL_MODEL_COST_MAP=True" in env_example
+
+    run_all = (REPO_ROOT / "scripts" / "run_all.sh").read_text(encoding="utf-8")
+    assert "LITELLM_LOCAL_MODEL_COST_MAP" in run_all
+
+    screenshots_py = (REPO_ROOT / "scripts" / "capture_screenshots.py").read_text(encoding="utf-8")
+    assert '"LITELLM_LOCAL_MODEL_COST_MAP": "True"' in screenshots_py
+
+
+
 

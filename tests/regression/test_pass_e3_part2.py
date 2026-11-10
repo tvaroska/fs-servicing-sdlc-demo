@@ -40,6 +40,7 @@ from model_gateway.litellm_provider import ScriptedCustomLLM
 from model_gateway.records_logger import log_model_call_to_records, records_logger_callback
 from scripts.register_agents import apply_baseline_to_store
 from specialists.address_change.server import create_address_change_app
+from tests.conftest import make_sync_cp_client
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -89,9 +90,7 @@ def test_e3_p2_1_model_gateway_zero_import_side_effects_and_no_gcloud_dir() -> N
     """
     # 1. Importing all model_gateway modules in a clean process writes no env vars
     clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in {"FS_MODEL_UPSTREAM", "FS_MODEL_LOCATION"}
+        k: v for k, v in os.environ.items() if k not in {"FS_MODEL_UPSTREAM", "FS_MODEL_LOCATION"}
     }
     clean_env["PYTHONPATH"] = str(REPO_ROOT)
     probe_code = (
@@ -202,7 +201,7 @@ async def test_e3_p2_2_per_call_litellm_metadata_isolated_across_concurrent_conv
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
@@ -347,9 +346,7 @@ async def test_e3_p2_2_per_call_litellm_metadata_isolated_across_concurrent_conv
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
                 ) as egress_client:
-                    shared_llm = build_litellm_model(
-                        "orchestrator", gateway_url=f"{probe_url}/v1"
-                    )
+                    shared_llm = build_litellm_model("orchestrator", gateway_url=f"{probe_url}/v1")
                     orch_app = create_orchestrator_app(
                         control_plane_client=cp_client,
                         core_client=core_client,
@@ -450,11 +447,13 @@ async def test_e3_p2_3_missing_gateway_url_fails_at_startup_and_bank_never_impor
             anchor_path=tmp_path / "anchors.log",
         )
         await rec_store.initialize()
-        _ = create_records_app(store=rec_store)
+        _ = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
         assert records_logger_callback.records_client is None
 
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=create_records_app(store=rec_store)),
+            transport=httpx.ASGITransport(
+                app=create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
+            ),
             base_url="http://records",
         ) as rec_http:
             cp_store = ControlPlaneStore(
@@ -514,7 +513,7 @@ async def test_e3_p2_4_proxy_routes_reject_stream_disable_docs_ui_and_share_cach
         anchor_path=tmp_path / "anchors.log",
     )
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
 
     async with _serve_asgi_on_localhost(rec_app, rec_port) as rec_url:
         async with httpx.AsyncClient(base_url=rec_url, timeout=10.0, trust_env=False) as rec_http:
@@ -699,9 +698,7 @@ async def test_e3_p2_5_scripted_provider_one_yaml_per_agent_loaded_once_no_hardc
     assert addr_tc.function.name == "check_address"  # type: ignore[union-attr]
     assert load_count == loads_at_init
 
-    provider_src = (REPO_ROOT / "model_gateway" / "litellm_provider.py").read_text(
-        encoding="utf-8"
-    )
+    provider_src = (REPO_ROOT / "model_gateway" / "litellm_provider.py").read_text(encoding="utf-8")
     for forbidden in (
         "address change specialist",
         "ADDRESS_FOLLOWUP_QUESTION",

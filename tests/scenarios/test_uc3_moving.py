@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import httpx
@@ -56,81 +57,85 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
         core_backend = InMemoryBackend(CORE_METADATA)
         chan_backend = InMemoryBackend(CHANNEL_METADATA)
     else:
-        rec_backend = SqlBackend(
-            RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}"
-        )
-        cp_backend = SqlBackend(
-            CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}"
-        )
-        core_backend = SqlBackend(
-            CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}"
-        )
-        chan_backend = SqlBackend(
-            CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'chan.db'}"
-        )
+        rec_backend = SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'rec.db'}")
+        cp_backend = SqlBackend(CONTROL_PLANE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'cp.db'}")
+        core_backend = SqlBackend(CORE_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'core.db'}")
+        chan_backend = SqlBackend(CHANNEL_METADATA, f"sqlite+aiosqlite:///{tmp_path / 'chan.db'}")
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    rec_app = create_records_app(store=rec_store)
+    cp_store = ControlPlaneStore(backend=cp_backend)
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
-    ) as rec_client:
-        core_store = CoreStore(backend=core_backend, records_client=rec_client)
-        await core_store.initialize(seed=True)
-        core_app = create_core_app(store=core_store)
-
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-        ) as core_client:
-            cp_store = ControlPlaneStore(
-                backend=cp_backend,
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            core_store = CoreStore(
+                backend=core_backend,
                 records_client=rec_client,
-                core_client=core_client,
+                control_plane_client=cp_client,
             )
-            await cp_store.initialize()
-            await apply_baseline_to_store(
-                cp_store, internal_cards=[ADDR_CARD, HOLD_CARD, CLOSE_CARD]
-            )
-            cp_app = create_control_plane_app(store=cp_store)
+            await core_store.initialize(seed=True)
+            core_app = create_core_app(store=core_store)
 
-            chan_store = ConversationStore(backend=chan_backend)
-            await chan_store.initialize()
-
-            async with (
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-                ) as cp_client,
-                wired_phone_egress(
-                    cp_client=cp_client,
-                    rec_client=rec_client,
-                    core_client=core_client,
-                    cp_store=cp_store,
-                ) as (egress_client, phone_client),
-                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
-            ):
-                core_store.control_plane_client = cp_client
-                ac_app = create_address_change_app(
-                    core_client=core_client,
-                    records_client=rec_client,
-                    gateway_http_client=gw_client,
-                )
-                mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
-                ca_app = create_close_account_app(
-                    core_client=core_client, records_client=rec_client
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+            ) as core_client:
+                cp_store.records_client = rec_client
+                cp_store.core_client = core_client
+                await cp_store.initialize()
+                await apply_baseline_to_store(
+                    cp_store, internal_cards=[ADDR_CARD, HOLD_CARD, CLOSE_CARD]
                 )
 
-                async with (
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
-                    ) as ac_client,
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
-                    ) as mh_client,
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=ca_app), base_url="http://close-account"
-                    ) as ca_client,
-                ):
+                chan_store = ConversationStore(backend=chan_backend)
+                await chan_store.initialize()
+
+                async with AsyncExitStack() as aux_stack:
+                    egress_client, phone_client = await aux_stack.enter_async_context(
+                        wired_phone_egress(
+                            cp_client=cp_client,
+                            rec_client=rec_client,
+                            core_client=core_client,
+                            cp_store=cp_store,
+                        )
+                    )
+                    gw_client = await aux_stack.enter_async_context(
+                        wired_model_gateway(rec_client=rec_client, cp_client=cp_client)
+                    )
+                    ac_app = create_address_change_app(
+                        core_client=core_client,
+                        records_client=rec_client,
+                        gateway_http_client=gw_client,
+                    )
+                    mh_app = create_mail_hold_app(
+                        core_client=core_client, records_client=rec_client
+                    )
+                    ca_app = create_close_account_app(
+                        core_client=core_client, records_client=rec_client
+                    )
+                    ac_client = await aux_stack.enter_async_context(
+                        httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=ac_app),
+                            base_url="http://address-change",
+                        )
+                    )
+                    mh_client = await aux_stack.enter_async_context(
+                        httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
+                        )
+                    )
+                    ca_client = await aux_stack.enter_async_context(
+                        httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=ca_app),
+                            base_url="http://close-account",
+                        )
+                    )
                     orch_app = create_orchestrator_app(
                         control_plane_client=cp_client,
                         core_client=core_client,
@@ -239,11 +244,13 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
                                 "address_change",
                                 "mail_hold",
                             ]
-                            assert "Address updated to 742 Evergreen Ter" in (
-                                orch_after_otp["response"]
+                            assert (
+                                "Address updated to 742 Evergreen Ter"
+                                in (orch_after_otp["response"])
                             )
-                            assert "Mail hold active from 2026-03-16 through 2026-04-15" in (
-                                orch_after_otp["response"]
+                            assert (
+                                "Mail hold active from 2026-03-16 through 2026-04-15"
+                                in (orch_after_otp["response"])
                             )
 
                             close_card = orch_after_otp["approval_card"]
