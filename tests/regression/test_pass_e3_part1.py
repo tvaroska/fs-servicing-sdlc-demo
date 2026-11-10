@@ -166,8 +166,8 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
     )
     assert bad_resp.status_code in {400, 403}
 
-    # Valid deployer-signed baseline activates all 5 agents with actor `deployer`
-    valid_bundle = build_signed_baseline_manifest(vendor_card=signed_v1)
+    # Valid deployer-signed baseline (including `--docker` URL rewriting) activates all 5 agents
+    valid_bundle = build_signed_baseline_manifest(docker_urls=True, vendor_card=signed_v1)
     ok_resp = await cp_http.post(
         "/catalog/baseline",
         headers=registrar_hdr,

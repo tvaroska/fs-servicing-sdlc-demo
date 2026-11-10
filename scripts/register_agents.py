@@ -40,7 +40,8 @@ INTERNAL_CARDS = (ADDR_CARD, HOLD_CARD, OPEN_CARD, CLOSE_CARD)
 
 
 def _rewrite_card_url(card_dict: dict[str, Any], target_url: str) -> None:
-    card_dict["url"] = target_url
+    if "url" in card_dict:
+        card_dict["url"] = target_url
     for key in ("supportedInterfaces", "supported_interfaces"):
         ifaces = card_dict.get(key)
         if isinstance(ifaces, list):
@@ -62,6 +63,7 @@ def build_specialist_card_dicts(
         card_dict = agent_card_to_dict(card_model)
         if docker_urls and card_model.name in DOCKER_URLS:
             _rewrite_card_url(card_dict, DOCKER_URLS[card_model.name])
+            card_dict = agent_card_to_dict(dict_to_agent_card(card_dict))
         out.append(card_dict)
     return out
 
