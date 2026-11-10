@@ -42,6 +42,8 @@ fi
 export FS_MODEL="${FS_MODEL:-fs-default}"
 export FS_MODEL_UPSTREAM="${FS_MODEL_UPSTREAM:-scripted/fs-default}"
 export FS_MODEL_LOCATION="${FS_MODEL_LOCATION:-us-central1}"
+export NO_DOCS="${NO_DOCS:-True}"
+export NO_OPENAPI="${NO_OPENAPI:-True}"
 export FS_MODEL_GATEWAY_URL="${FS_MODEL_GATEWAY_URL:-http://localhost:4000/v1}"
 export FS_RECORDS_URL="${FS_RECORDS_URL:-http://localhost:8010}"
 export FS_CONTROL_PLANE_URL="${FS_CONTROL_PLANE_URL:-http://localhost:8000}"

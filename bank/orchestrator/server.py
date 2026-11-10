@@ -17,6 +17,7 @@ from bank.common.clients import (
     EgressClient,
     RecordsClient,
 )
+from bank.common.llm import LlmClientCloser
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from bank.orchestrator.agent import build_orchestrator_agent
 from bank.orchestrator.dispatch import SpecialistDispatcher
@@ -69,6 +70,8 @@ def create_orchestrator_app(
     egress_url: str | None = None,
     specialist_clients: Mapping[str, httpx.AsyncClient] | None = None,
     llm: BaseLlm | None = None,
+    gateway_url: str | None = None,
+    gateway_http_client: httpx.AsyncClient | None = None,
     agent_url: str | None = None,
 ) -> Starlette:
     card = build_orchestrator_card(agent_url) if agent_url else AGENT_CARD
@@ -105,16 +108,24 @@ def create_orchestrator_app(
         egress_client=egress_typed,
         specialist_clients=specialist_clients,
     )
-    adk_agent = build_orchestrator_agent(toolset=toolset, llm=llm)
+    adk_agent = build_orchestrator_agent(
+        toolset=toolset,
+        llm=llm,
+        gateway_url=gateway_url,
+        gateway_http_client=gateway_http_client,
+    )
     executor = OrchestratorExecutor(
         agent=adk_agent,
         toolset=toolset,
         dispatcher=dispatcher,
     )
+    managed: list[object] = [cp_typed, core_typed, rec_typed, egress_typed]
+    if llm is None:
+        managed.append(LlmClientCloser(adk_agent.model))
     app = create_servicing_app(
         agent_card=card,
         executor=executor,  # type: ignore[arg-type]
-        clients=[cp_typed, core_typed, rec_typed, egress_typed],
+        clients=managed,
     )
     app.state.executor = executor
     app.state.toolset = toolset

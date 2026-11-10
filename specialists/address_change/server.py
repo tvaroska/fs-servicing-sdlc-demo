@@ -12,6 +12,7 @@ from starlette.applications import Starlette
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
 from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
+from bank.common.llm import LlmClientCloser
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from specialists.address_change.address_check import AddressVerifier
 from specialists.address_change.agent import build_address_change_agent
@@ -88,6 +89,8 @@ def create_address_change_app(
     egress_client: EgressClient | httpx.AsyncClient | None = None,
     egress_url: str | None = None,
     llm: BaseLlm | None = None,
+    gateway_url: str | None = None,
+    gateway_http_client: httpx.AsyncClient | None = None,
     agent_url: str | None = None,
 ) -> Starlette:
     card = build_address_change_card(agent_url) if agent_url else AGENT_CARD
@@ -101,8 +104,8 @@ def create_address_change_app(
         core_url=core_url,
         egress_client=egress_typed,
         egress_url=egress_url,
-        records_client=records_client,
-        control_plane_client=control_plane_client,
+        gateway_url=gateway_url,
+        gateway_http_client=gateway_http_client,
         llm=llm,
     )
     executor = ServicingAgentExecutor(
@@ -111,10 +114,14 @@ def create_address_change_app(
         records_url=records_url or os.getenv("FS_RECORDS_URL"),
         records_client=records_client,
     )
+    del control_plane_client
+    managed: list[Any] = [core_typed, egress_typed]
+    if llm is None:
+        managed.append(LlmClientCloser(adk_agent.model))
     return create_servicing_app(
         agent_card=card,
         executor=executor,
-        clients=[core_typed, egress_typed],
+        clients=managed,
     )
 
 

@@ -1,19 +1,16 @@
-"""Per-agent static key authentication and fail-closed revocation check for Model Gateway (§3.4)."""
+"""Per-agent static key authentication, route surface guard, and fail-closed revocation (§3.4)."""
 
 from __future__ import annotations
 
 import contextlib
-import os
 import secrets
-import subprocess
+import sys
 import time
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
-import litellm
 
 from bank.common.clients import ControlPlaneClient, ServiceClientError
 from bank.common.keys import hash_key_material, load_model_keys
@@ -23,84 +20,23 @@ from model_gateway.records_logger import (
     records_logger_callback,
 )
 
-# Ensure `model_gateway/config.yaml`'s `os.environ/...` references resolve when
-# `litellm --config model_gateway/config.yaml` is invoked without env vars.
-os.environ.setdefault("FS_MODEL_UPSTREAM", "scripted/fs-default")
-os.environ.setdefault("FS_MODEL_LOCATION", "us-central1")
-
-
-def _prime_gcloud_vertex_credentials() -> None:
-    """Fallback to `gcloud auth print-access-token` when running live Vertex AI without ADC file."""
-    upstream = os.environ.get("FS_MODEL_UPSTREAM", "")
-    project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("VERTEXAI_PROJECT")
-    if not upstream.startswith("vertex_ai/") or not project:
-        return
-    os.environ.setdefault("GOOGLE_CLOUD_PROJECT", project)
-    os.environ.setdefault("VERTEXAI_PROJECT", project)
-    if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
-        return
-    try:
-        from google.oauth2.credentials import Credentials as OAuth2Credentials
-
-        candidates = [
-            Path.home() / ".config/gcloud-personal",
-            Path.home() / ".config/gcloud",
-        ]
-        for cfg_dir in candidates:
-            env = os.environ.copy()
-            if cfg_dir.is_dir():
-                env["CLOUDSDK_CONFIG"] = str(cfg_dir)
-            proc = subprocess.run(
-                ["/usr/bin/gcloud", "auth", "print-access-token"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-            token = proc.stdout.strip()
-            if proc.returncode == 0 and token:
-                creds = OAuth2Credentials(
-                    token=token,
-                    expiry=datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=50),
-                    quota_project_id=project,
-                )
-                mapping = litellm.vertex_chat_completion._credentials_project_mapping
-                mapping[(None, project)] = (creds, project)
-                mapping[(None, None)] = (creds, project)
-                from litellm.llms.vertex_ai.vertex_llm_base import VertexBase
-
-                def _default_auth(
-                    _self: Any,
-                    _scopes: Any = None,
-                    _c: Any = creds,
-                    _p: str = project,
-                ) -> tuple[Any, str]:
-                    return (_c, _p)
-
-                def _noop_refresh(_self: Any, _credentials: Any = None) -> None:
-                    return None
-
-                VertexBase._credentials_from_default_auth = _default_auth  # type: ignore[method-assign]
-                VertexBase.refresh_auth = _noop_refresh  # type: ignore[method-assign,assignment]
-                return
-    except (ImportError, OSError, subprocess.SubprocessError):
-        return
-
-
-_prime_gcloud_vertex_credentials()
-
 REVOKED_CACHE_TTL_SECONDS = 2.0
 
-_default_control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None
+ALLOWED_PROXY_PATHS: frozenset[str] = frozenset(
+    {
+        "/v1/chat/completions",
+        "/health/liveliness",
+        "/health/liveness",
+        "/health/readiness",
+    }
+)
+ALLOWED_AGENT_AUTH_PATHS: frozenset[str] = frozenset({"/v1/chat/completions"})
 
-
-def set_default_control_plane_client(
-    client: ControlPlaneClient | httpx.AsyncClient | None,
-) -> None:
-    """Bind an in-process `ControlPlaneClient` or ASGI `httpx.AsyncClient` for auth checks."""
-    global _default_control_plane_client
-    _default_control_plane_client = client
+_PROXY_REVOKED_CACHE: ContextVar[RevokedKeyCache | None] = ContextVar(
+    "fs_proxy_revoked_cache", default=None
+)
+_startup_revoked_cache: RevokedKeyCache | None = None
+_proxy_shutdown_registered: bool = False
 
 
 class ModelAuthError(PermissionError):
@@ -131,13 +67,8 @@ class RevokedKeyCache:
         control_plane_url: str | None = None,
         ttl_seconds: float = REVOKED_CACHE_TTL_SECONDS,
     ) -> None:
-        effective_client = (
-            control_plane_client
-            if control_plane_client is not None
-            else _default_control_plane_client
-        )
         self.cp_client = ControlPlaneClient.coerce(
-            effective_client,
+            control_plane_client,
             base_url=control_plane_url,
             caller_service="model_gateway",
         )
@@ -161,6 +92,51 @@ class RevokedKeyCache:
                 f"Revoked-key lookup failed closed: {exc.message}",
                 status_code=503,
             ) from exc
+
+    async def aclose(self) -> None:
+        """Close the underlying `ControlPlaneClient` HTTP pool."""
+        await self.cp_client.aclose()
+
+
+def lock_down_proxy_app(app: Any) -> None:
+    """Disable docs/OpenAPI/UI and restrict proxy routes to `/v1/chat/completions` + health."""
+    app.openapi_url = None
+    app.docs_url = None
+    app.redoc_url = None
+    app.openapi_schema = None
+    router = getattr(app, "router", None)
+    routes = getattr(router, "routes", None)
+    if isinstance(routes, list):
+        routes[:] = [
+            route for route in routes if getattr(route, "path", None) in ALLOWED_PROXY_PATHS
+        ]
+
+
+async def _shutdown_proxy_gateway() -> None:
+    global _startup_revoked_cache
+    if _startup_revoked_cache is not None:
+        await _startup_revoked_cache.aclose()
+        _startup_revoked_cache = None
+    await records_logger_callback.aclose()
+
+
+def startup_proxy_gateway() -> RevokedKeyCache:
+    """Build the shared `RevokedKeyCache` once at proxy startup and lock down proxy routes."""
+    global _startup_revoked_cache, _proxy_shutdown_registered
+    if _startup_revoked_cache is None:
+        _startup_revoked_cache = RevokedKeyCache()
+
+    proxy_mod = sys.modules.get("litellm.proxy.proxy_server")
+    proxy_app = getattr(proxy_mod, "app", None) if proxy_mod is not None else None
+    if proxy_app is not None:
+        lock_down_proxy_app(proxy_app)
+        if not _proxy_shutdown_registered:
+            add_handler = getattr(proxy_app, "add_event_handler", None)
+            if callable(add_handler):
+                add_handler("shutdown", _shutdown_proxy_gateway)
+            _proxy_shutdown_registered = True
+
+    return _startup_revoked_cache
 
 
 async def verify_model_caller_key(
@@ -192,22 +168,51 @@ async def verify_model_caller_key(
             agent="unknown",
         )
 
+    owned_cache = revoked_cache is None
     cache = revoked_cache or RevokedKeyCache(
         control_plane_client=control_plane_client,
         control_plane_url=control_plane_url,
     )
-    if await cache.is_revoked(clean_key):
-        raise ModelAuthError(
-            "revoked_model_key",
-            f"Model gateway key for agent {matched_agent!r} has been revoked",
-            status_code=403,
-            agent=matched_agent,
-        )
+    try:
+        if await cache.is_revoked(clean_key):
+            raise ModelAuthError(
+                "revoked_model_key",
+                f"Model gateway key for agent {matched_agent!r} has been revoked",
+                status_code=403,
+                agent=matched_agent,
+            )
+    finally:
+        if owned_cache and control_plane_client is None:
+            await cache.aclose()
     return matched_agent
+
+
+def _proxy_error(message: str, *, error_type: str, param: str, code: int) -> Exception:
+    try:
+        from litellm.proxy._types import ProxyException
+
+        return ProxyException(
+            message=message,
+            type=error_type,
+            param=param,
+            code=code,
+        )
+    except ImportError:
+        return ModelAuthError(error_type, message, status_code=code)
 
 
 async def user_api_key_auth(request: Any, api_key: str) -> Any:
     """LiteLLM proxy `general_settings.custom_auth` hook."""
+    req_url = getattr(request, "url", None)
+    req_path = str(getattr(req_url, "path", "") or "")
+    if req_path and req_path not in ALLOWED_AGENT_AUTH_PATHS:
+        raise _proxy_error(
+            f"Route {req_path!r} is not permitted for agent keys",
+            error_type="permission_error",
+            param="path",
+            code=403,
+        )
+
     req_headers: Mapping[str, Any] = {}
     raw_headers = getattr(request, "headers", None)
     if isinstance(raw_headers, Mapping):
@@ -216,8 +221,9 @@ async def user_api_key_auth(request: Any, api_key: str) -> Any:
         req_headers = dict(raw_headers.items())
     hdr_meta = parse_litellm_metadata_header(req_headers)
 
+    active_cache = _PROXY_REVOKED_CACHE.get() or _startup_revoked_cache
     try:
-        agent_name = await verify_model_caller_key(api_key)
+        agent_name = await verify_model_caller_key(api_key, revoked_cache=active_cache)
     except ModelAuthError as exc:
         eff_agent = (
             exc.agent
@@ -235,19 +241,28 @@ async def user_api_key_auth(request: Any, api_key: str) -> Any:
                 response_text=None,
                 tool_calls=[],
                 status="failure",
-                records_client=records_logger_callback.records_client,
+                records_client=records_logger_callback._resolve_records_client(),
                 records_url=records_logger_callback.records_url,
             )
-        try:
-            from litellm.proxy._types import ProxyException
-        except ImportError:
-            raise exc from None
-        raise ProxyException(
-            message=exc.message,
-            type="authentication_error",
+        raise _proxy_error(
+            exc.message,
+            error_type="authentication_error",
             param="api_key",
             code=exc.status_code,
         ) from exc
+
+    json_fn = getattr(request, "json", None)
+    if callable(json_fn):
+        body: Any = None
+        with contextlib.suppress(Exception):
+            body = await json_fn()
+        if isinstance(body, Mapping) and bool(body.get("stream")):
+            raise _proxy_error(
+                "Streaming (stream=true) is disabled on model gateway",
+                error_type="invalid_request_error",
+                param="stream",
+                code=400,
+            )
 
     try:
         from litellm.proxy._types import UserAPIKeyAuth
@@ -265,3 +280,11 @@ async def user_api_key_auth(request: Any, api_key: str) -> Any:
             "agent": agent_name,
             "metadata": dict(hdr_meta),
         }
+
+
+def __getattr__(name: str) -> Any:
+    if name == "proxy_user_api_key_auth":
+        startup_proxy_gateway()
+        return user_api_key_auth
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)

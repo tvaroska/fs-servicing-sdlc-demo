@@ -577,7 +577,13 @@ def run_capture() -> None:
                     "--port",
                     "4000",
                 ],
-                extra_env={"PORT": "4000"},
+                extra_env={
+                    "PORT": "4000",
+                    "FS_MODEL_UPSTREAM": "scripted/fs-default",
+                    "FS_MODEL_LOCATION": "us-central1",
+                    "NO_DOCS": "True",
+                    "NO_OPENAPI": "True",
+                },
             )
             _wait_http_ok("http://localhost:4000/health/liveliness", log_file=l_mg)
 

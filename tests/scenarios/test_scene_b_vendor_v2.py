@@ -21,6 +21,7 @@ from bank.egress.server import create_egress_app
 from bank.orchestrator.server import create_orchestrator_app
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
+from tests.conftest import wired_model_gateway
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -91,14 +92,18 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                     core_client=core_client,
                     vendor_clients={"card_services": vendor_client},
                 )
-                async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
-                ) as egress_client:
+                async with (
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
+                    ) as egress_client,
+                    wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
+                ):
                     orch_app = create_orchestrator_app(
                         control_plane_client=cp_client,
                         core_client=core_client,
                         records_client=rec_client,
                         egress_client=egress_client,
+                        gateway_http_client=gw_client,
                     )
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"

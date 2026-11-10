@@ -77,9 +77,12 @@ def build_address_change_agent(
     egress_url: str | None = None,
     records_client: RecordsClient | httpx.AsyncClient | None = None,
     control_plane_client: ControlPlaneClient | httpx.AsyncClient | None = None,
+    gateway_url: str | None = None,
+    gateway_http_client: httpx.AsyncClient | None = None,
     llm: BaseLlm | None = None,
 ) -> LlmAgent:
     """Build the ADK `LlmAgent` for address validation, follow-ups, and Core Banking submission."""
+    del records_client, control_plane_client
     core_typed = CoreClient.coerce(
         core_client, base_url=core_url, caller_agent="address_change"
     )
@@ -370,8 +373,8 @@ def build_address_change_agent(
 
     active_llm: BaseLlm = llm or build_litellm_model(
         "address_change",
-        records_client=records_client,
-        control_plane_client=control_plane_client,
+        gateway_url=gateway_url,
+        gateway_http_client=gateway_http_client,
     )
     return LlmAgent(
         name="address_change",

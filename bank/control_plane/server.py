@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -243,14 +242,6 @@ def create_control_plane_app(
         lifespan=lifespan,
     )
     app.state.store = cp_store
-    if not os.getenv("FS_CONTROL_PLANE_URL"):
-        from model_gateway.custom_auth import set_default_control_plane_client
-
-        set_default_control_plane_client(
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://control-plane"
-            )
-        )
 
     @app.get("/health")
     async def health() -> dict[str, str]:

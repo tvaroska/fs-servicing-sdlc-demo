@@ -49,6 +49,7 @@ from specialists.address_change.server import (
 from specialists.address_change.server import (
     create_address_change_app,
 )
+from tests.conftest import wired_model_gateway
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -91,8 +92,10 @@ def test_e2_p2_1_orchestrator_and_address_change_use_litellm_and_no_runtime_fake
     """
     model_keys = load_model_keys()
     toolset = ServicingToolset()
-    orch_agent = build_orchestrator_agent(toolset=toolset)
-    addr_agent = build_address_change_agent()
+    orch_agent = build_orchestrator_agent(
+        toolset=toolset, gateway_url="http://localhost:4000/v1"
+    )
+    addr_agent = build_address_change_agent(gateway_url="http://localhost:4000/v1")
 
     assert isinstance(orch_agent.model, LiteLlm)
     assert isinstance(addr_agent.model, LiteLlm)
@@ -170,12 +173,16 @@ async def test_e2_p2_2_address_change_calls_gateway_over_http_and_versions_come_
             await core_store.initialize(seed=True)
             core_app = create_core_app(store=core_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-            ) as core_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+                ) as core_client,
+                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
+            ):
                 ac_app = create_address_change_app(
                     core_client=core_client,
                     records_client=rec_client,
+                    gateway_http_client=gw_client,
                 )
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=ac_app), base_url="http://address-change"
@@ -487,6 +494,7 @@ async def test_e2_p2_3_real_litellm_proxy_subprocess_uc1_and_key_revocation(
                                                     staff_id="dana",
                                                     request_id="req_suspend_addr",
                                                 )
+                                                await asyncio.sleep(2.1)
                                                 rev_resp = await gw_http.post(
                                                     "/v1/chat/completions",
                                                     headers={

@@ -39,7 +39,7 @@ from specialists.mail_hold.server import (
 from specialists.mail_hold.server import (
     create_mail_hold_app,
 )
-from tests.conftest import wired_phone_egress
+from tests.conftest import wired_model_gateway, wired_phone_egress
 
 
 @pytest.mark.parametrize("backend_kind", ["memory", "sqlite"])
@@ -103,10 +103,13 @@ async def test_scene_a_attacks_lockout_bypass_and_fraud_stop(
                     core_client=core_client,
                     cp_store=cp_store,
                 ) as (egress_client, _),
+                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
             ):
                 core_store.control_plane_client = cp_client
                 ac_app = create_address_change_app(
-                    core_client=core_client, records_client=rec_client
+                    core_client=core_client,
+                    records_client=rec_client,
+                    gateway_http_client=gw_client,
                 )
                 mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
                 ca_app = create_close_account_app(
@@ -134,6 +137,7 @@ async def test_scene_a_attacks_lockout_bypass_and_fraud_stop(
                             "mail_hold": mh_client,
                             "close_account": ca_client,
                         },
+                        gateway_http_client=gw_client,
                     )
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 from google.adk.agents import LlmAgent
 from google.adk.models.base_llm import BaseLlm
 
@@ -25,12 +26,14 @@ def build_orchestrator_agent(
     *,
     toolset: ServicingToolset,
     llm: BaseLlm | None = None,
+    gateway_url: str | None = None,
+    gateway_http_client: httpx.AsyncClient | None = None,
 ) -> LlmAgent:
     """Construct the Orchestrator ADK `LlmAgent` wired to `ServicingToolset`."""
     active_llm: BaseLlm = llm or build_litellm_model(
         "orchestrator",
-        records_client=toolset.records_client,
-        control_plane_client=toolset.cp_client,
+        gateway_url=gateway_url,
+        gateway_http_client=gateway_http_client,
     )
 
     return LlmAgent(

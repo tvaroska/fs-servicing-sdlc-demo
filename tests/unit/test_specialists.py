@@ -31,6 +31,7 @@ from specialists.address_change.address_check import FixtureVerifier, UspsVerifi
 from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
+from tests.conftest import wired_model_gateway
 
 
 @pytest.fixture
@@ -63,14 +64,19 @@ async def spec_env(tmp_path: Path):
             await core_store.initialize(seed=True)
             core_app = create_core_app(store=core_store)
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=core_app), base_url="http://core"
-            ) as core_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=core_app), base_url="http://core"
+                ) as core_client,
+                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
+            ):
                 mh_app = create_mail_hold_app(
                     core_client=core_client, records_client=rec_client
                 )
                 ac_app = create_address_change_app(
-                    core_client=core_client, records_client=rec_client
+                    core_client=core_client,
+                    records_client=rec_client,
+                    gateway_http_client=gw_client,
                 )
                 ca_app = create_close_account_app(
                     core_client=core_client, records_client=rec_client

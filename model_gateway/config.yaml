@@ -13,5 +13,5 @@ litellm_settings:
   drop_params: true
 
 general_settings:
-  custom_auth: model_gateway.custom_auth.user_api_key_auth
+  custom_auth: model_gateway.custom_auth.proxy_user_api_key_auth
   disable_spend_logs: true

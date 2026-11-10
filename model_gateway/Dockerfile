@@ -10,7 +10,9 @@ COPY config ./config
 
 RUN uv sync --locked --no-dev --extra gateway && mkdir -p /app/secrets/services /app/logs
 
-ENV PYTHONPATH=/app
+ENV PYTHONPATH=/app \
+    NO_DOCS=True \
+    NO_OPENAPI=True
 EXPOSE 4000
 
 CMD ["uv", "run", "--no-sync", "litellm", "--config", "/app/model_gateway/config.yaml", "--host", "0.0.0.0", "--port", "4000"]

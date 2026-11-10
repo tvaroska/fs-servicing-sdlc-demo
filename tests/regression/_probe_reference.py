@@ -32,7 +32,7 @@ from scripts.register_agents import register_all_internal_agents
 from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
-from tests.conftest import wired_phone_egress
+from tests.conftest import wired_model_gateway, wired_phone_egress
 
 
 class ScriptedLlm(BaseLlm):
@@ -176,13 +176,18 @@ async def running_servicing_stack(
             conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
             await conv_store.initialize()
 
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
-            ) as cp_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+                ) as cp_client,
+                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
+            ):
                 core_store.control_plane_client = cp_client
 
                 ac_app = create_address_change_app(
-                    core_client=core_client, records_client=rec_client
+                    core_client=core_client,
+                    records_client=rec_client,
+                    gateway_http_client=gw_client,
                 )
                 mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
                 ca_app = create_close_account_app(
@@ -221,6 +226,7 @@ async def running_servicing_stack(
                         egress_client=egress_client,
                         specialist_clients=specialist_clients,
                         llm=llm,
+                        gateway_http_client=gw_client,
                     )
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"

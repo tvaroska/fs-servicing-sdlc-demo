@@ -19,10 +19,7 @@ import asyncio
 import base64
 import json
 import os
-import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import litellm
@@ -32,7 +29,6 @@ from google.adk.models.lite_llm import LiteLlm
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
-from google.oauth2.credentials import Credentials as OAuth2Credentials
 
 
 def list_services() -> dict[str, Any]:
@@ -315,41 +311,6 @@ async def _run_adk_two_turn_chain(api_base: str) -> tuple[str, str]:
     return turn1_text, turn2_text
 
 
-def _prime_gcloud_vertex_credentials(project: str) -> bool:
-    """Prime LiteLLM Vertex credentials from gcloud CLI when GCE metadata has no scopes."""
-    candidates = [
-        Path.home() / ".config/gcloud-personal",
-        Path.home() / ".config/gcloud",
-    ]
-    for cfg_dir in candidates:
-        env = os.environ.copy()
-        if cfg_dir.is_dir():
-            env["CLOUDSDK_CONFIG"] = str(cfg_dir)
-        try:
-            proc = subprocess.run(
-                ["/usr/bin/gcloud", "auth", "print-access-token"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-        except OSError:
-            continue
-        token = proc.stdout.strip()
-        if proc.returncode == 0 and token:
-            creds = OAuth2Credentials(
-                token=token,
-                expiry=datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=50),
-                quota_project_id=project,
-            )
-            mapping = litellm.vertex_chat_completion._credentials_project_mapping
-            mapping[(None, project)] = (creds, project)
-            mapping[(None, None)] = (creds, project)
-            return True
-    return False
-
-
 async def main() -> int:
     """Run deterministic wire verification and optional live Vertex verification."""
     os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
@@ -390,7 +351,6 @@ async def main() -> int:
         os.environ["GOOGLE_CLOUD_PROJECT"] = project
         os.environ.setdefault("VERTEXAI_PROJECT", project)
         os.environ.setdefault("VERTEXAI_LOCATION", "us-central1")
-        _prime_gcloud_vertex_credentials(project)
         candidate_models = [
             os.environ.get("SPIKE_VERTEX_MODEL", "").strip(),
             "vertex_ai/gemini-3.8-flash",

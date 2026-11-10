@@ -40,7 +40,7 @@ from bank.common.keys import (
     load_service_keys,
     require_service_keys_present,
 )
-from bank.common.llm import set_litellm_context
+from bank.common.llm import litellm_call_context
 from bank.common.servicing import ServiceResult, ServicingPayload
 
 logger = logging.getLogger(__name__)
@@ -183,15 +183,10 @@ class ServicingAgentExecutor(AgentExecutor):
             **merged_values,
         }
         session_id = str(meta.get("conversation_id") or task_id)
+        req_id_str = str(meta.get("request_id") or "req_unknown")
         new_message: genai_types.Content | None = None
         node_model = getattr(self._adk_node, "model", None)
         if node_model is not None:
-            set_litellm_context(
-                node_model,
-                agent_name=self.agent_name,
-                request_id=str(meta.get("request_id") or "req_unknown"),
-                conversation_id=session_id,
-            )
             prompt_text = f"mode={payload.mode} skill={payload.skill} values={merged_values}"
             new_message = genai_types.Content(
                 role="user",
@@ -205,19 +200,24 @@ class ServicingAgentExecutor(AgentExecutor):
 
         last_output: dict[str, Any] | None = None
         last_text_parts: list[str] = []
-        async for event in self._runner.run_async(
-            user_id=str(meta.get("customer_id") or "specialist"),
-            session_id=session_id,
-            new_message=new_message,
-            state_delta=state_delta,
+        with litellm_call_context(
+            agent_name=self.agent_name,
+            request_id=req_id_str,
+            conversation_id=session_id,
         ):
-            ev_output = getattr(event, "output", None)
-            if isinstance(ev_output, dict):
-                last_output = ev_output
-            if event.content and event.content.parts:
-                for p in event.content.parts:
-                    if p.text:
-                        last_text_parts.append(p.text)
+            async for event in self._runner.run_async(
+                user_id=str(meta.get("customer_id") or "specialist"),
+                session_id=session_id,
+                new_message=new_message,
+                state_delta=state_delta,
+            ):
+                ev_output = getattr(event, "output", None)
+                if isinstance(ev_output, dict):
+                    last_output = ev_output
+                if event.content and event.content.parts:
+                    for p in event.content.parts:
+                        if p.text:
+                            last_text_parts.append(p.text)
 
         session = await self._session_service.get_session(
             app_name=self.agent_name,

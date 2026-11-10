@@ -56,7 +56,7 @@ from specialists.open_account.server import (
 from specialists.open_account.server import (
     create_open_account_app,
 )
-from tests.conftest import read_latest_phone_otp
+from tests.conftest import read_latest_phone_otp, wired_model_gateway
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -154,9 +154,12 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
             )
 
             phone_app = create_phone_simulator_app()
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=phone_app), base_url="http://phone-simulator"
-            ) as phone_client:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=phone_app), base_url="http://phone-simulator"
+                ) as phone_client,
+                wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
+            ):
                 egress_app = create_egress_app(
                     control_plane_client=cp_client,
                     records_client=rec_client,
@@ -165,7 +168,9 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                     phone_simulator_client=phone_client,
                 )
                 ac_app = create_address_change_app(
-                    core_client=core_client, records_client=rec_client
+                    core_client=core_client,
+                    records_client=rec_client,
+                    gateway_http_client=gw_client,
                 )
                 mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
                 oa_app = create_open_account_app(core_client=core_client, records_client=rec_client)
@@ -204,6 +209,7 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                             "open_account": oa_client,
                             "close_account": ca_client,
                         },
+                        gateway_http_client=gw_client,
                     )
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=orch_app), base_url="http://orchestrator"

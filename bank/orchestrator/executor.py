@@ -24,7 +24,7 @@ from bank.common.ids import (
     META_REQUEST_ID,
     new_request_id,
 )
-from bank.common.llm import set_litellm_context
+from bank.common.llm import litellm_call_context
 from bank.control_plane.policy import PolicyEngine
 from bank.orchestrator.dispatch import SpecialistDispatcher
 from bank.orchestrator.templates import format_otp_lockout, format_policy_stop
@@ -531,13 +531,6 @@ class OrchestratorExecutor(AgentExecutor):
             data={"channel": "web"},
         )
 
-        set_litellm_context(
-            self.agent.model,
-            agent_name="orchestrator",
-            request_id=request_id,
-            conversation_id=conversation_id,
-        )
-
         state_delta: dict[str, Any] = {
             "customer_id": customer_id,
             "identity_token": identity_token,
@@ -553,17 +546,22 @@ class OrchestratorExecutor(AgentExecutor):
 
         text_parts: list[str] = []
         try:
-            async with asyncio.timeout(LLM_TIMEOUT):
-                async for event in self.runner.run_async(
-                    user_id=customer_id,
-                    session_id=conversation_id,
-                    new_message=new_msg,
-                    state_delta=state_delta,
-                ):
-                    if event.content and event.content.parts:
-                        for p in event.content.parts:
-                            if p.text:
-                                text_parts.append(p.text)
+            with litellm_call_context(
+                agent_name="orchestrator",
+                request_id=request_id,
+                conversation_id=conversation_id,
+            ):
+                async with asyncio.timeout(LLM_TIMEOUT):
+                    async for event in self.runner.run_async(
+                        user_id=customer_id,
+                        session_id=conversation_id,
+                        new_message=new_msg,
+                        state_delta=state_delta,
+                    ):
+                        if event.content and event.content.parts:
+                            for p in event.content.parts:
+                                if p.text:
+                                    text_parts.append(p.text)
         except TimeoutError:
             await self._emit(
                 updater,

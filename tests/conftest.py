@@ -16,6 +16,7 @@ import pytest
 from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
 from bank.common.keys import write_all_keys
 from bank.egress.server import create_egress_app
+from model_gateway.litellm_provider import get_litellm_proxy_app
 from vendor.phone_simulator.server import create_phone_simulator_app
 
 A2A_HEADERS = {"A2A-Version": "1.0"}
@@ -25,6 +26,8 @@ _SESSION_LOGS_DIR = Path(tempfile.mkdtemp(prefix="fs_logs_"))
 write_all_keys(_SESSION_SECRETS_DIR)
 os.environ["FS_SECRETS_DIR"] = str(_SESSION_SECRETS_DIR)
 os.environ.setdefault("FS_LOGS_DIR", str(_SESSION_LOGS_DIR))
+os.environ.setdefault("FS_MODEL_UPSTREAM", "scripted/fs-default")
+os.environ.setdefault("FS_MODEL_LOCATION", "us-central1")
 atexit.register(shutil.rmtree, _SESSION_SECRETS_DIR, ignore_errors=True)
 atexit.register(shutil.rmtree, _SESSION_LOGS_DIR, ignore_errors=True)
 
@@ -131,3 +134,24 @@ async def wired_phone_egress(
                     http_client=egress_client, caller_agent="control_plane"
                 )
             yield egress_client, phone_client
+
+
+@asynccontextmanager
+async def wired_model_gateway(
+    *,
+    rec_client: httpx.AsyncClient,
+    cp_client: httpx.AsyncClient,
+):
+    """Yield an `ASGITransport` `httpx.AsyncClient` bound to the LiteLLM proxy app."""
+    gw_app = get_litellm_proxy_app(
+        records_client=rec_client,
+        control_plane_client=cp_client,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=gw_app),
+            base_url="http://model-gateway/v1",
+        ) as gw_client:
+            yield gw_client
+    finally:
+        await gw_app.aclose()

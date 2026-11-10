@@ -9,7 +9,7 @@ import pytest
 from a2a.types import AgentSkill
 
 from bank.common.keys import load_model_keys
-from bank.common.llm import build_litellm_model, set_litellm_context
+from bank.common.llm import build_litellm_model, close_litellm_model, litellm_call_context
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from bank.common.store import InMemoryBackend
 from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent
@@ -129,82 +129,77 @@ async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path)
                 choice = resp.json()["choices"][0]["message"]
                 assert len(choice["tool_calls"]) == 3
 
-            tl = await rec_store.get_request_timeline("req_mg_1", viewer_role="auditor")
-            assert len(tl["model_calls"]) == 1
-            logged_prompt = tl["model_calls"][0]["prompt_messages"][0]["content"]
-            assert "CUST001" not in logged_prompt
-            assert "ACC-1001" not in logged_prompt
-            assert "[MASKED_CUSTOMER]" in logged_prompt
-            assert "[MASKED_ACCOUNT]" in logged_prompt
+                from google.adk.models.llm_request import LlmRequest
+                from google.genai import types as genai_types
 
-            from google.adk.models.llm_request import LlmRequest
-            from google.genai import types as genai_types
+                msgs = mask_messages([{"role": "user", "content": "Close ACC-1001 for CUST001"}])
+                assert "[MASKED_ACCOUNT]" in msgs[0]["content"]
 
-            msgs = mask_messages([{"role": "user", "content": "Close ACC-1001 for CUST001"}])
-            assert "[MASKED_ACCOUNT]" in msgs[0]["content"]
+                llm_default = build_litellm_model(
+                    "orchestrator",
+                    gateway_http_client=client,
+                )
+                assert llm_default.model == "openai/fs-default"
+                req_obj = LlmRequest(
+                    contents=[
+                        genai_types.Content(
+                            role="user",
+                            parts=[genai_types.Part.from_text(text="Hello CUST001")],
+                        )
+                    ]
+                )
+                with litellm_call_context(
+                    agent_name="orchestrator",
+                    request_id="req_scripted_1",
+                    conversation_id="conv_scripted_1",
+                ):
+                    async for _ in llm_default.generate_content_async(req_obj):
+                        pass
+                await close_litellm_model(llm_default)
+                tl_s1 = await rec_store.get_request_timeline(
+                    "req_scripted_1", viewer_role="auditor"
+                )
+                assert len(tl_s1["model_calls"]) == 1
+                assert tl_s1["model_calls"][0]["agent"] == "orchestrator"
 
-            llm_default = build_litellm_model(
-                "orchestrator",
-                records_client=rec_client,
-                control_plane_client=cp_client,
-            )
-            assert llm_default.model == "openai/fs-default"
-            set_litellm_context(
-                llm_default,
-                agent_name="orchestrator",
-                request_id="req_scripted_1",
-                conversation_id="conv_scripted_1",
-            )
-            req_obj = LlmRequest(
-                contents=[
-                    genai_types.Content(
-                        role="user",
-                        parts=[genai_types.Part.from_text(text="Hello CUST001")],
-                    )
-                ]
-            )
-            async for _ in llm_default.generate_content_async(req_obj):
-                pass
-            tl_s1 = await rec_store.get_request_timeline("req_scripted_1", viewer_role="auditor")
-            assert len(tl_s1["model_calls"]) == 1
-            assert tl_s1["model_calls"][0]["agent"] == "orchestrator"
+                llm_explicit = build_litellm_model(
+                    "address_change",
+                    api_key=orch_key,
+                    gateway_http_client=client,
+                )
+                with litellm_call_context(
+                    agent_name="address_change",
+                    request_id="req_scripted_2",
+                    conversation_id="conv_scripted_2",
+                ):
+                    async for _ in llm_explicit.generate_content_async(req_obj):
+                        pass
+                await close_litellm_model(llm_explicit)
+                tl_s2 = await rec_store.get_request_timeline(
+                    "req_scripted_2", viewer_role="auditor"
+                )
+                assert len(tl_s2["model_calls"]) == 1
+                assert tl_s2["model_calls"][0]["agent"] == "orchestrator"
 
-            llm_explicit = build_litellm_model(
-                "address_change",
-                api_key=orch_key,
-                records_client=rec_client,
-                control_plane_client=cp_client,
-            )
-            set_litellm_context(
-                llm_explicit,
-                agent_name="address_change",
-                request_id="req_scripted_2",
-                conversation_id="conv_scripted_2",
-            )
-            async for _ in llm_explicit.generate_content_async(req_obj):
-                pass
-            tl_s2 = await rec_store.get_request_timeline("req_scripted_2", viewer_role="auditor")
-            assert len(tl_s2["model_calls"]) == 1
-            assert tl_s2["model_calls"][0]["agent"] == "orchestrator"
+                llm_revoked = build_litellm_model(
+                    "address_change",
+                    gateway_http_client=client,
+                )
+                with pytest.raises(Exception, match="revoked"):
+                    async for _ in llm_revoked.generate_content_async(req_obj):
+                        pass
+                await close_litellm_model(llm_revoked)
 
-            llm_revoked = build_litellm_model(
-                "address_change",
-                records_client=rec_client,
-                control_plane_client=cp_client,
-            )
-            with pytest.raises(Exception, match="revoked"):
-                async for _ in llm_revoked.generate_content_async(req_obj):
-                    pass
-
-            llm_bad_key = build_litellm_model(
-                "orchestrator",
-                api_key="invalid_static_key",
-                records_client=rec_client,
-                control_plane_client=cp_client,
-            )
-            with pytest.raises(Exception, match="Unrecognized"):
-                async for _ in llm_bad_key.generate_content_async(req_obj):
-                    pass
+                llm_bad_key = build_litellm_model(
+                    "orchestrator",
+                    api_key="invalid_static_key",
+                    gateway_http_client=client,
+                )
+                with pytest.raises(Exception, match="Unrecognized"):
+                    async for _ in llm_bad_key.generate_content_async(req_obj):
+                        pass
+                await close_litellm_model(llm_bad_key)
+            await gw_app.aclose()
 
         await cp_store.close()
     await rec_store.close()

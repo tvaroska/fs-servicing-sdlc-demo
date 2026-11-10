@@ -307,12 +307,6 @@ def create_records_app(
     )
     app.state.store = records_store
     app.state.cp_client = cp_typed
-    if not os.getenv("FS_RECORDS_URL"):
-        from model_gateway.records_logger import records_logger_callback
-
-        records_logger_callback.records_client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://records"
-        )
 
     @app.get("/health")
     async def health() -> dict[str, str]:

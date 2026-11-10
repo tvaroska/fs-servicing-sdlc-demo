@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -14,6 +15,10 @@ from bank.common.clients import RecordsClient
 from bank.common.events import ModelCallWrite
 from bank.common.ids import HEADER_LITELLM_METADATA
 from model_gateway.masking import mask_messages, mask_text
+
+_PROXY_RECORDS_CLIENT: ContextVar[RecordsClient | httpx.AsyncClient | None] = ContextVar(
+    "fs_proxy_records_client", default=None
+)
 
 
 def parse_litellm_metadata_header(headers: Mapping[str, Any] | None) -> dict[str, str]:
@@ -69,13 +74,23 @@ async def log_model_call_to_records(
         tool_calls=[str(t) for t in (tool_calls or [])],
         status=status,
     )
+    active_client = records_client if records_client is not None else _PROXY_RECORDS_CLIENT.get()
+    if isinstance(active_client, RecordsClient):
+        record = await active_client.log_model_call(payload)
+        return record.model_dump(mode="json")
+
+    owned = active_client is None
     rec_typed = RecordsClient.coerce(
-        records_client,
+        active_client,
         base_url=records_url,
         caller_service="model_gateway",
     )
-    record = await rec_typed.log_model_call(payload)
-    return record.model_dump(mode="json")
+    try:
+        record = await rec_typed.log_model_call(payload)
+        return record.model_dump(mode="json")
+    finally:
+        if owned:
+            await rec_typed.aclose()
 
 
 def _resolve_actual_upstream(
@@ -262,6 +277,26 @@ class RecordsLoggerCallback(CustomLogger):
         self.records_client = records_client
         self.records_url = records_url
         self.proxy_hook_only = proxy_hook_only
+        self._pooled_client: RecordsClient | None = None
+
+    def _resolve_records_client(self) -> RecordsClient | httpx.AsyncClient:
+        ctx_client = _PROXY_RECORDS_CLIENT.get()
+        if ctx_client is not None:
+            return ctx_client
+        if self.records_client is not None:
+            return self.records_client
+        if self._pooled_client is None:
+            self._pooled_client = RecordsClient(
+                base_url=self.records_url,
+                caller_service="model_gateway",
+            )
+        return self._pooled_client
+
+    async def aclose(self) -> None:
+        """Close the shared `RecordsClient` HTTP pool if owned by this callback."""
+        if self._pooled_client is not None:
+            await self._pooled_client.aclose()
+            self._pooled_client = None
 
     async def async_pre_call_hook(
         self,
@@ -271,6 +306,10 @@ class RecordsLoggerCallback(CustomLogger):
         call_type: Any,
     ) -> dict[str, Any]:
         del cache, call_type
+        if bool(data.get("stream")):
+            msg = "Streaming (stream=true) is disabled on model gateway"
+            raise ValueError(msg)
+
         raw_msgs = data.get("messages")
         if isinstance(raw_msgs, Sequence) and not isinstance(raw_msgs, (str, bytes, bytearray)):
             dict_msgs = [dict(m) for m in raw_msgs if isinstance(m, Mapping)]
@@ -313,7 +352,7 @@ class RecordsLoggerCallback(CustomLogger):
             response_text=resp_text,
             tool_calls=tool_names,
             status="success",
-            records_client=self.records_client,
+            records_client=self._resolve_records_client(),
             records_url=self.records_url,
         )
         return response
@@ -345,7 +384,7 @@ class RecordsLoggerCallback(CustomLogger):
             response_text=None,
             tool_calls=[],
             status="failure",
-            records_client=self.records_client,
+            records_client=self._resolve_records_client(),
             records_url=self.records_url,
         )
         return None
@@ -381,7 +420,7 @@ class RecordsLoggerCallback(CustomLogger):
             response_text=resp_text,
             tool_calls=tool_names,
             status="success",
-            records_client=self.records_client,
+            records_client=self._resolve_records_client(),
             records_url=self.records_url,
         )
 
@@ -413,7 +452,7 @@ class RecordsLoggerCallback(CustomLogger):
             response_text=None,
             tool_calls=[],
             status="failure",
-            records_client=self.records_client,
+            records_client=self._resolve_records_client(),
             records_url=self.records_url,
         )
 

@@ -282,6 +282,7 @@ def test_gen_keys_and_litellm_helper(tmp_path: Path) -> None:
 
     llm = build_litellm_model(
         "orchestrator",
+        gateway_url="http://localhost:4000/v1",
         request_id="req_123",
         conversation_id="conv_456",
     )

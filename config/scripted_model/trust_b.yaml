@@ -1,9 +1,0 @@
-scenario: trust_scene_b
-description: "Trust Scene B (vendor card v2 review and suspension) scripted model turns."
-turns:
-  - match_substring: "replace my credit card ending 4821"
-    tool_calls:
-      - name: replace_card
-        args:
-          card_token: "credit card ending 4821"
-          mailing_address: "742 Evergreen Ter, Springfield, IL 62704"

@@ -92,7 +92,7 @@ from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
 from specialists.open_account.server import create_open_account_app
-from tests.conftest import A2A_HEADERS, extract_result, wired_phone_egress
+from tests.conftest import A2A_HEADERS, extract_result, wired_model_gateway, wired_phone_egress
 from tests.regression._probe_reference import (
     ScriptedLlm,
     call_tool_step,
@@ -817,121 +817,124 @@ async def test_e1_2d_form_path_rejects_unapproved_and_rechecks_catalog_before_ex
                 assert reg_ac.json()["status"] == "approved"
 
                 mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
-                ac_app = create_address_change_app(
-                    core_client=core_client, records_client=rec_client
-                )
                 conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
                 await conv_store.initialize()
 
                 async with (
+                    wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
                     httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=mh_app), base_url="http://mail-hold"
                     ) as mh_client,
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=ac_app),
-                        base_url="http://address-change",
-                    ) as ac_client,
                 ):
-                    orch_app = create_orchestrator_app(
-                        control_plane_client=cp_client,
+                    ac_app = create_address_change_app(
                         core_client=core_client,
                         records_client=rec_client,
-                        specialist_clients={
-                            "mail_hold": mh_client,
-                            "address_change": ac_client,
-                        },
-                        llm=ScriptedLlm([say_step("ok")]),
+                        gateway_http_client=gw_client,
                     )
                     async with httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=orch_app),
-                        base_url="http://orchestrator",
-                    ) as orch_client:
-                        chan_app = create_channel_app(
-                            store=conv_store,
-                            orchestrator_http_client=orch_client,
+                        transport=httpx.ASGITransport(app=ac_app),
+                        base_url="http://address-change",
+                    ) as ac_client:
+                        orch_app = create_orchestrator_app(
                             control_plane_client=cp_client,
+                            core_client=core_client,
                             records_client=rec_client,
+                            specialist_clients={
+                                "mail_hold": mh_client,
+                                "address_change": ac_client,
+                            },
+                            llm=ScriptedLlm([say_step("ok")]),
                         )
                         async with httpx.AsyncClient(
-                            transport=httpx.ASGITransport(app=chan_app),
-                            base_url="http://channel",
-                        ) as chan_client:
-                            hdrs = customer_headers("CUST001")
-                            conv1 = (await chan_client.post("/conversations", headers=hdrs)).json()[
-                                "conversation_id"
-                            ]
+                            transport=httpx.ASGITransport(app=orch_app),
+                            base_url="http://orchestrator",
+                        ) as orch_client:
+                            chan_app = create_channel_app(
+                                store=conv_store,
+                                orchestrator_http_client=orch_client,
+                                control_plane_client=cp_client,
+                                records_client=rec_client,
+                            )
+                            async with httpx.AsyncClient(
+                                transport=httpx.ASGITransport(app=chan_app),
+                                base_url="http://channel",
+                            ) as chan_client:
+                                hdrs = customer_headers("CUST001")
+                                conv1 = (
+                                    await chan_client.post("/conversations", headers=hdrs)
+                                ).json()["conversation_id"]
 
-                            # 1. Submitting form for `pending` mail_hold must NOT execute
-                            r_pending = await chan_client.post(
-                                f"/conversations/{conv1}/messages",
-                                headers=hdrs,
-                                json={
-                                    "mode": "form",
-                                    "skill": "mail_hold",
-                                    "form_data": {
-                                        "start_date": "2026-07-01",
-                                        "end_date": "2026-07-10",
+                                # 1. Submitting form for `pending` mail_hold must NOT execute
+                                r_pending = await chan_client.post(
+                                    f"/conversations/{conv1}/messages",
+                                    headers=hdrs,
+                                    json={
+                                        "mode": "form",
+                                        "skill": "mail_hold",
+                                        "form_data": {
+                                            "start_date": "2026-07-01",
+                                            "end_date": "2026-07-10",
+                                        },
                                     },
-                                },
-                            )
-                            assert r_pending.json()["status"] != "completed"
-                            assert await core_store.backend.select_rows("mail_holds") == []
+                                )
+                                assert r_pending.json()["status"] != "completed"
+                                assert await core_store.backend.select_rows("mail_holds") == []
 
-                            # 2. Prepare address_change, suspend before execute, then approve
-                            conv2 = (await chan_client.post("/conversations", headers=hdrs)).json()[
-                                "conversation_id"
-                            ]
-                            r_prep = await chan_client.post(
-                                f"/conversations/{conv2}/messages",
-                                headers=hdrs,
-                                json={
-                                    "mode": "form",
-                                    "skill": "address_change",
-                                    "form_data": {
-                                        "street": "742 Evergreen Ter",
-                                        "city": "Springfield",
-                                        "state": "IL",
-                                        "zip_code": "62704",
-                                        "replace_mailing": False,
+                                # 2. Prepare address_change, suspend before execute, then approve
+                                conv2 = (
+                                    await chan_client.post("/conversations", headers=hdrs)
+                                ).json()["conversation_id"]
+                                r_prep = await chan_client.post(
+                                    f"/conversations/{conv2}/messages",
+                                    headers=hdrs,
+                                    json={
+                                        "mode": "form",
+                                        "skill": "address_change",
+                                        "form_data": {
+                                            "street": "742 Evergreen Ter",
+                                            "city": "Springfield",
+                                            "state": "IL",
+                                            "zip_code": "62704",
+                                            "replace_mailing": False,
+                                        },
                                     },
-                                },
-                            )
-                            prep_body = r_prep.json()
-                            assert prep_body["status"] == "input_required"
-                            appr_id = prep_body["approval_card"]["approval_id"]
+                                )
+                                prep_body = r_prep.json()
+                                assert prep_body["status"] == "input_required"
+                                appr_id = prep_body["approval_card"]["approval_id"]
 
-                            # Suspend address_change mid-flight!
-                            susp_resp = await cp_client.post(
-                                "/catalog/address_change/suspend",
-                                headers=_staff_headers("dana", "risk"),
-                                json={"reason": "emergency_kill_switch"},
-                            )
-                            assert susp_resp.status_code == 200
+                                # Suspend address_change mid-flight!
+                                susp_resp = await cp_client.post(
+                                    "/catalog/address_change/suspend",
+                                    headers=_staff_headers("dana", "risk"),
+                                    json={"reason": "emergency_kill_switch"},
+                                )
+                                assert susp_resp.status_code == 200
 
-                            await chan_client.post(
-                                f"/conversations/{conv2}/consent",
-                                headers=hdrs,
-                                json={"approval_id": appr_id, "decision": "approve"},
-                            )
-                            # Read OTP code if legacy or use deterministic generator 222333
-                            appr_row = await cp_store.backend.select_one(
-                                "approvals", where={"approval_id": appr_id}
-                            )
-                            code_to_use = str((appr_row or {}).get("otp_code") or "222333")
-                            await chan_client.post(
-                                f"/conversations/{conv2}/otp",
-                                headers=hdrs,
-                                json={"approval_id": appr_id, "code": code_to_use},
-                            )
+                                await chan_client.post(
+                                    f"/conversations/{conv2}/consent",
+                                    headers=hdrs,
+                                    json={"approval_id": appr_id, "decision": "approve"},
+                                )
+                                # Read OTP code if legacy or use deterministic generator 222333
+                                appr_row = await cp_store.backend.select_one(
+                                    "approvals", where={"approval_id": appr_id}
+                                )
+                                code_to_use = str((appr_row or {}).get("otp_code") or "222333")
+                                await chan_client.post(
+                                    f"/conversations/{conv2}/otp",
+                                    headers=hdrs,
+                                    json={"approval_id": appr_id, "code": code_to_use},
+                                )
 
-                            primary_addr = await core_store.backend.select_one(
-                                "addresses",
-                                where={"customer_id": "CUST001", "type": "primary"},
-                            )
-                            assert primary_addr is not None
-                            assert primary_addr["street"] != "742 Evergreen Ter", (
-                                "Suspended specialist executed without re-checking catalog"
-                            )
+                                primary_addr = await core_store.backend.select_one(
+                                    "addresses",
+                                    where={"customer_id": "CUST001", "type": "primary"},
+                                )
+                                assert primary_addr is not None
+                                assert primary_addr["street"] != "742 Evergreen Ter", (
+                                    "Suspended specialist executed without re-checking catalog"
+                                )
 
 
 # ---------------------------------------------------------------------------

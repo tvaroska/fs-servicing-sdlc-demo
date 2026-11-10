@@ -1,5 +1,30 @@
-scenario: address_change_specialist
-description: "Address Change ADK specialist scripted model turns for prepare and execute modes."
+agent: address_change
+description: "Address Change ADK specialist scripted model turns and declarative tool transitions."
+default_tool_calls:
+  - name: check_address
+    args: {}
+after_tool_rules:
+  - tool_name: submit_change
+    reply_from_field: status
+    default_reply: "completed"
+  - tool_name: check_address
+    when_field_false: valid
+    reply_from_field: reason
+    default_reply: "Invalid address"
+  - tool_name: check_address
+    when_field_true: needs_followup
+    response_text: "Is there an apartment number, and should we keep your mailing PO Box or replace it too?"
+  - tool_name: check_address
+    tool_calls:
+      - name: propose_change
+        args_from_payload:
+          street: ""
+          city: ""
+          state: ""
+          zip_code: ""
+          replace_mailing: false
+  - tool_name: propose_change
+    response_text: "ready"
 turns:
   - match_substring: "mode=execute"
     tool_calls:

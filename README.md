@@ -80,10 +80,12 @@ uv run pytest -v
 
 ### Switching to a Live Model on the Gemini Platform
 
-Agents always call the single `fs-default` alias on `model-gateway` (`:4000`). To switch from offline `scripted/fs-default` to live `gemini-3.8-flash` on the Gemini platform (mounting application-default credentials via `docker-compose.live.yaml`) without changing agent code:
+Agents always call the single `fs-default` alias on `model-gateway` (`:4000`). Create Application Default Credentials with `gcloud auth application-default login`, then mount the resulting ADC file via `docker-compose.live.yaml` to switch from offline `scripted/fs-default` to live `gemini-3.8-flash` without changing agent code:
 
 ```bash
-FS_MODEL_UPSTREAM=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project \
+gcloud auth application-default login
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/application_default_credentials.json \
+  FS_MODEL_UPSTREAM=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project \
   docker compose -f docker-compose.yaml -f docker-compose.live.yaml up -d --build --wait
 ```
 
