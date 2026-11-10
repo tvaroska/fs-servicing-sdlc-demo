@@ -146,7 +146,9 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
     core_store.control_plane_client = ControlPlaneClient(
         http_client=cp_http, caller_service="core"
     )
-    await rec_store.write_anchor()
+    from scripts.anchor_writer import write_anchor_once
+
+    await write_anchor_once(records_client=rec_http, anchor_path=tmp_path / "anchors.log")
 
     signed_v1 = build_python_signed_vendor_card("1")
     registrar_hdr = {HEADER_SERVICE_KEY: load_service_keys()["registrar"]}
@@ -192,7 +194,7 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
     )
 
     # Auditor reports baseline approvals separately from four-eyes approvals
-    await rec_store.write_anchor()
+    await write_anchor_once(records_client=rec_http, anchor_path=tmp_path / "anchors.log")
     export_1 = await rec_store.export_all(viewer_role="auditor")
     cat_1 = await cp_store.backend.select_rows("catalog", order_by="name")
     report_1 = evaluate_audit_bundle(
@@ -249,7 +251,7 @@ async def test_e3_p1_2_deployer_signed_baseline_four_eyes_for_changes_and_audito
     assert sec_v2.status_code == 200
     assert sec_v2.json()["status"] == "approved"
 
-    await rec_store.write_anchor()
+    await write_anchor_once(records_client=rec_http, anchor_path=tmp_path / "anchors.log")
     export_2 = await rec_store.export_all(viewer_role="auditor")
     cat_2 = await cp_store.backend.select_rows("catalog", order_by="name")
     report_2 = evaluate_audit_bundle(

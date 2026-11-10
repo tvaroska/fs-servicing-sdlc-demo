@@ -363,6 +363,7 @@ async def test_e2_p1_2_callers_fail_closed_on_service_client_errors_and_missing_
     )
     close_app = create_close_account_app(
         core_client=CoreClient(http_client=flaky_core_http, caller_agent="close_account"),
+        records_client=RecordsClient(http_client=rec_http, caller_service="close_account"),
     )
     close_http = await _asgi_client(close_app, "http://close-account")
     close_disp = SpecialistDispatcher(
@@ -471,29 +472,38 @@ async def test_e2_p1_3_transactions_base_exception_protocol_split_no_nesting_and
     assert isinstance(mem, StorageBackend)
     assert not isinstance(mem, StorageTransaction)
 
-    # (b) InMemoryBackend rolls back on BaseException (e.g. asyncio.CancelledError)
+    # (b) InMemoryBackend commits on clean exit and rolls back on BaseException (CancelledError)
+    async with mem.transaction() as tx:
+        assert isinstance(tx, StorageTransaction)
+        assert not isinstance(tx, StorageBackend)
+        await tx.insert_row(
+            "customers",
+            {
+                "customer_id": "CUST_COMMITTED",
+                "username": "committed_user",
+                "full_name": "Committed Row",
+                "email": "c@example.com",
+                "phone": "555-0001",
+                "last_address_change_days": 99,
+            },
+        )
+    assert await mem.select_one("customers", where={"customer_id": "CUST_COMMITTED"}) is not None
+
     with pytest.raises(asyncio.CancelledError):
         async with mem.transaction() as tx:
-            assert isinstance(tx, StorageTransaction)
-            assert not isinstance(tx, StorageBackend)
             await tx.insert_row(
                 "customers",
                 {
-                    "id": "CUST_DIRTY",
+                    "customer_id": "CUST_DIRTY",
+                    "username": "dirty_user",
                     "full_name": "Dirty Row",
                     "email": "d@example.com",
                     "phone": "555-0000",
-                    "street": "1 St",
-                    "city": "City",
-                    "state": "IL",
-                    "zip": "62701",
-                    "address_changed_days": 99,
-                    "recent_travel_notice": False,
-                    "eligible": True,
+                    "last_address_change_days": 99,
                 },
             )
             raise asyncio.CancelledError()
-    assert await mem.select_one("customers", where={"id": "CUST_DIRTY"}) is None
+    assert await mem.select_one("customers", where={"customer_id": "CUST_DIRTY"}) is None
 
     # (c) Nested transaction() is rejected
     async with mem.transaction():
@@ -1222,10 +1232,19 @@ async def test_e2_p1_6_anchors_startup_schedule_24h_freshness_and_auditor_via_eg
         egress_client=EgressClient(http_client=egress_http, caller_agent="records"),
     )
 
-    # (a) Lifespan writes an anchor at startup
+    # (a) Anchor writer writes an anchor; /auditor-check fetches vendor reconciliation via egress
+    from scripts.anchor_writer import write_anchor_once
+    from scripts.register_agents import apply_baseline_to_store
+    from tests.contracts.test_card_vendor_contract import build_python_signed_vendor_card
+
+    await apply_baseline_to_store(
+        cp_store,
+        vendor_card=build_python_signed_vendor_card("1"),
+    )
     async with rec_app.router.lifespan_context(rec_app):
-        assert anchor_file.exists()
         rec_http = await _asgi_client(rec_app, "http://records")
+        await write_anchor_once(records_client=rec_http, anchor_path=anchor_file)
+        assert anchor_file.exists()
         auditor_token = _staff_token("auditor1", "auditor")
         check_resp = await rec_http.get(
             "/auditor-check",
@@ -1272,7 +1291,10 @@ async def test_e2_p1_7_lifespan_closes_client_pools_and_mail_hold_uses_shared_cl
             core_client=None,
         )
 
-    mh_app = create_mail_hold_app(core_url="http://localhost:8020")
+    mh_app = create_mail_hold_app(
+        core_url="http://localhost:8020",
+        records_url="http://localhost:8010",
+    )
     async with mh_app.router.lifespan_context(mh_app):
         clients = getattr(mh_app.state, "clients", [])
         assert len(clients) >= 1

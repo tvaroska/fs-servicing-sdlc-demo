@@ -119,7 +119,7 @@ def create_orchestrator_app(
         toolset=toolset,
         dispatcher=dispatcher,
     )
-    managed: list[object] = [cp_typed, core_typed, rec_typed, egress_typed]
+    managed: list[object] = [cp_typed, core_typed, rec_typed, egress_typed, dispatcher]
     if llm is None:
         managed.append(LlmClientCloser(adk_agent.model))
     app = create_servicing_app(

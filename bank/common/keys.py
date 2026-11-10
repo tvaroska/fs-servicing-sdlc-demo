@@ -26,6 +26,7 @@ KEY_NAMES: tuple[str, ...] = (
     "records_signing",
     "card_vendor",
     "deployer",
+    "anchor_writer",
 )
 
 SERVICE_NAMES: tuple[str, ...] = (
@@ -38,6 +39,7 @@ SERVICE_NAMES: tuple[str, ...] = (
     "model_gateway",
     "registrar",
     "auditor",
+    "anchor_writer",
     "address_change",
     "mail_hold",
     "open_account",

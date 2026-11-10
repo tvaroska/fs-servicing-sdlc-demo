@@ -88,8 +88,14 @@ run_compose --profile tools run --rm tools \
   --apply-baseline \
   --vendor-url http://card-vendor:8401
 
+run_compose exec -T anchor-writer \
+  uv run --no-sync python -m scripts.anchor_writer --once
+
 run_compose --profile tools run --rm tools \
   uv run --no-sync python -m scripts.compose_e2e_check --skip-docker-exec
+
+run_compose exec -T anchor-writer \
+  uv run --no-sync python -m scripts.anchor_writer --once
 
 run_compose --profile tools run --rm tools \
   uv run --no-sync python -m scripts.auditor_check

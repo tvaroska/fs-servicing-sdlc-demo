@@ -277,6 +277,7 @@ def test_compose_networks_v1_and_ui_bff_hygiene() -> None:
         "orchestrator": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
         "control-plane": {"core"},
         "records": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
+        "anchor-writer": {"core"},
         "core": {"core", "sp_address", "sp_mailhold", "sp_open", "sp_close"},
         "model-gateway": {"internet", "core", "sp_address"},
         "egress": {"internet", "core", "sp_address"},
@@ -335,6 +336,7 @@ def test_compose_secret_mounts_least_privilege() -> None:
         "records_signing.ed25519": "records",
         "card_vendor.ed25519": "card-vendor",
         "deployer.ed25519": "tools",
+        "anchor_writer.ed25519": "anchor-writer",
     }
 
     specialist_bundle_map = {

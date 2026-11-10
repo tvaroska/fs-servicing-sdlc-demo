@@ -18,9 +18,9 @@ from bank.common.clients.core import (
 )
 from bank.common.clients.egress import EgressClient, VendorA2AResponse
 from bank.common.clients.records import (
-    AnchorRecordResponse,
     AuditExportResponse,
     AuditorReportResponse,
+    ChainHeadResponse,
     RecordsClient,
     VerifyLedgerResponse,
 )
@@ -28,12 +28,12 @@ from bank.common.clients.records import (
 __all__ = [
     "A2AClient",
     "A2ARpcEnvelope",
-    "AnchorRecordResponse",
     "ApprovalRecordModel",
     "AuditExportResponse",
     "AuditorReportResponse",
     "BaseServiceClient",
     "CatalogEntryModel",
+    "ChainHeadResponse",
     "ControlPlaneClient",
     "CoreClient",
     "CustomerFactsResponse",

@@ -643,7 +643,11 @@ def create_channel_app(
     return app
 
 
-app = create_channel_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_channel_app()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 if __name__ == "__main__":

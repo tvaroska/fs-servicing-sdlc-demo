@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -48,7 +47,6 @@ def build_close_account_workflow(
     *,
     core_client: CoreClient | httpx.AsyncClient | None = None,
     core_url: str | None = None,
-    fail_in_close_hook: Callable[[], None] | None = None,
 ) -> Workflow:
     """Build the 4-node ADK `Workflow` (`verify_token -> transfer -> close -> cancel_card`)."""
     core_typed = CoreClient.coerce(
@@ -294,8 +292,6 @@ def build_close_account_workflow(
         close_failed = False
         failure_msg = "Account close failed"
         try:
-            if fail_in_close_hook is not None:
-                fail_in_close_hook()
             rcpt_model = await core_typed.close_account(
                 str(approved_values["account_id"]),
                 payout_account_id=str(approved_values["payout_account_id"]) or None,

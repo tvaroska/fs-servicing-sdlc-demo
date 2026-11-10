@@ -25,7 +25,7 @@ from bank.common.events import (
 )
 from bank.common.keys import REPO_ROOT, require_service_keys_present
 from bank.common.store import InMemoryBackend, StorageBackend
-from bank.records.anchor import append_anchor, verify_anchors_against_events
+from bank.records.anchor import verify_anchors_against_events
 from bank.records.chain import (
     GENESIS_HASH,
     TABLE_SIGNED_FIELDS,
@@ -515,40 +515,20 @@ class RecordsStore:
             return [_redact_staff_notice(r) for r in rows]
         return rows
 
-    async def write_anchor(self) -> dict[str, Any]:
-        """Write the current chain head to `anchors.log` and record `anchor_written`."""
+    async def get_chain_head(self) -> dict[str, Any]:
+        """Return the current signed chain head `(seq, hash, sig)` without writing anchors."""
         events = await self.backend.select_rows("events", order_by="seq")
         if events:
             latest = events[-1]
-            seq = int(latest["seq"])
-            head_hash = str(latest["hash"])
-            sig = str(latest["sig"])
-        else:
-            seq = 0
-            head_hash = GENESIS_HASH
-            sig = sign_event_hash(GENESIS_HASH, private_key_pem=self._private_key_pem)
-
-        anchor_entry = append_anchor(
-            seq=seq,
-            head_hash=head_hash,
-            sig=sig,
-            at=self._now_iso(),
-            anchor_path=self._anchor_path,
-        )
-        await self.append_event(
-            AuditEventCreate(
-                request_id="req_anchor",
-                type="anchor_written",
-                data={"anchored_seq": seq, "anchored_hash": head_hash},
-            ),
-            bound_actor=EventActor(kind="service", id="records"),
-        )
+            return {
+                "seq": int(latest["seq"]),
+                "hash": str(latest["hash"]),
+                "sig": str(latest["sig"]),
+            }
         return {
-            "date": str(anchor_entry["anchored_at"])[:10],
-            "seq": seq,
-            "hash": head_hash,
-            "sig": sig,
-            "at": str(anchor_entry["anchored_at"]),
+            "seq": 0,
+            "hash": GENESIS_HASH,
+            "sig": sign_event_hash(GENESIS_HASH, private_key_pem=self._private_key_pem),
         }
 
     async def verify_all(self) -> dict[str, Any]:

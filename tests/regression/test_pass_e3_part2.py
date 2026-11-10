@@ -159,21 +159,29 @@ def test_e3_p2_1_model_gateway_zero_import_side_effects_and_no_gcloud_dir() -> N
                         )
 
     # 3. No tracked file in the repo mentions a gcloud config directory
+    from tests.test_repo_hygiene import _iter_repo_files
+
     forbidden_dir_a = ".config/" + "gcloud"
     forbidden_dir_b = "gcloud-" + "personal"
-    git_files = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "ls-files"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-    for rel in git_files:
-        fpath = REPO_ROOT / rel
+    if (REPO_ROOT / ".git").exists():
+        candidate_files = [
+            REPO_ROOT / rel
+            for rel in subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "ls-files"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.splitlines()
+        ]
+    else:
+        candidate_files = list(_iter_repo_files())
+    for fpath in candidate_files:
+        rel = str(fpath.relative_to(REPO_ROOT))
         if not fpath.is_file() or fpath.suffix in {".png", ".gif", ".ico", ".woff2", ".lock"}:
             continue
         text = fpath.read_text(encoding="utf-8", errors="ignore")
-        assert forbidden_dir_a not in text, f"{rel} mentions gcloud config dir"
-        assert forbidden_dir_b not in text, f"{rel} mentions gcloud-personal dir"
+        assert forbidden_dir_a not in text, f"{rel} mentions prohibited cloud cli directory"
+        assert forbidden_dir_b not in text, f"{rel} mentions prohibited cloud cli directory"
 
     env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "FS_MODEL_PROVIDER" not in env_example
@@ -677,14 +685,18 @@ async def test_e3_p2_5_scripted_provider_one_yaml_per_agent_loaded_once_no_hardc
         [{"role": "user", "content": "Please freeze my credit card ending 4821"}],
         metadata={"agent": "orchestrator"},
     )
-    assert r_orch.choices[0].message.tool_calls[0].function.name == "freeze_card"
+    orch_tc = (r_orch.choices[0].message.tool_calls or [])[0]
+    assert getattr(orch_tc, "function", None) is not None
+    assert orch_tc.function.name == "freeze_card"  # type: ignore[union-attr]
 
     r_addr = await provider.acompletion(
         "scripted/fs-default",
         [{"role": "user", "content": "mode=prepare skill=address_change"}],
         metadata={"agent": "address_change"},
     )
-    assert r_addr.choices[0].message.tool_calls[0].function.name == "check_address"
+    addr_tc = (r_addr.choices[0].message.tool_calls or [])[0]
+    assert getattr(addr_tc, "function", None) is not None
+    assert addr_tc.function.name == "check_address"  # type: ignore[union-attr]
     assert load_count == loads_at_init
 
     provider_src = (REPO_ROOT / "model_gateway" / "litellm_provider.py").read_text(

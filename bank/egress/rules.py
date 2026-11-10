@@ -50,10 +50,14 @@ class EgressRuleEngine:
         raw = yaml.safe_load(self._path.read_text(encoding="utf-8")) or {}
         sources = raw.get("sources") or {}
         self._allowed_destinations: dict[str, set[str]] = {}
+        self._allowed_routes: dict[str, set[str]] = {}
         for src_name, cfg in sources.items():
             if isinstance(cfg, Mapping):
                 dests = cfg.get("allowed_destinations") or []
                 self._allowed_destinations[str(src_name)] = {str(d) for d in dests}
+                routes = cfg.get("allowed_routes") or []
+                if routes:
+                    self._allowed_routes[str(src_name)] = {str(r) for r in routes}
 
     def resolve_source_agent(
         self,
@@ -82,8 +86,14 @@ class EgressRuleEngine:
             "Unrecognized x-fs-egress-key header",
         )
 
-    def check_destination_allowed(self, source_agent: str, destination: str) -> None:
-        """Verify that `source_agent` is permitted to call `destination` in `config/egress.yaml`."""
+    def check_destination_allowed(
+        self,
+        source_agent: str,
+        destination: str,
+        *,
+        route: str | None = None,
+    ) -> None:
+        """Verify that `source_agent` may call `destination` (and specific `route` if given)."""
         allowed = self._allowed_destinations.get(source_agent, set())
         if destination not in allowed:
             raise EgressViolationError(
@@ -92,6 +102,15 @@ class EgressRuleEngine:
                 source_agent=source_agent,
                 destination=destination,
             )
+        if route is not None and source_agent in self._allowed_routes:
+            qualified = f"{destination}:{route}"
+            if qualified not in self._allowed_routes[source_agent]:
+                raise EgressViolationError(
+                    "route_not_allowed",
+                    f"Source agent {source_agent!r} is not allowed on route {qualified!r}",
+                    source_agent=source_agent,
+                    destination=destination,
+                )
 
     @staticmethod
     def check_skill_data_scope(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +93,6 @@ def create_open_account_app(
     sanctions_path: Path | None = None,
     disclosure_path: Path | None = None,
     checkpointer: InMemorySaver | None = None,
-    fail_in_open_hook: Callable[[], None] | None = None,
 ) -> Starlette:
     card = build_open_account_card(agent_url) if agent_url else AGENT_CARD
     core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
@@ -104,7 +102,6 @@ def create_open_account_app(
         sanctions_path=sanctions_path,
         disclosure_path=disclosure_path,
         checkpointer=checkpointer,
-        fail_in_open_hook=fail_in_open_hook,
     )
 
     async def _handler(payload: ServicingPayload, meta: dict[str, Any]) -> ServiceResult:

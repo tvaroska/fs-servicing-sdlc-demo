@@ -279,7 +279,7 @@ def create_egress_app(
             source_agent = engine.resolve_source_agent(
                 egress_key, revoked_key_hashes=revoked_hashes
             )
-            engine.check_destination_allowed(source_agent, destination)
+            engine.check_destination_allowed(source_agent, destination, route="a2a")
             catalog_entry = await _get_catalog_entry(agent)
             (
                 sanitized_body,
@@ -444,7 +444,9 @@ def create_egress_app(
             source_agent = engine.resolve_source_agent(
                 egress_key, revoked_key_hashes=revoked_hashes
             )
-            engine.check_destination_allowed(source_agent, "usps:address")
+            engine.check_destination_allowed(
+                source_agent, "usps:address", route="lookup"
+            )
             clean_query, field_names = validate_usps_query_params(
                 dict(request.query_params),
                 source_agent=source_agent,
@@ -504,7 +506,26 @@ def create_egress_app(
             source_agent = engine.resolve_source_agent(
                 egress_key, revoked_key_hashes=revoked_hashes
             )
-            engine.check_destination_allowed(source_agent, destination)
+            engine.check_destination_allowed(
+                source_agent, destination, route="reconciliation"
+            )
+            catalog_entry = await _get_catalog_entry(agent)
+            if catalog_entry is None or catalog_entry.get("status") != "approved":
+                raise EgressViolationError(
+                    "vendor_not_approved",
+                    f"Vendor {agent!r} is not approved in the catalog",
+                    source_agent=source_agent,
+                    destination=destination,
+                )
+        except ServiceClientError as cp_exc:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "code": "catalog_unavailable",
+                    "message": f"Catalog lookup failed closed: {cp_exc}",
+                    "detail": f"Catalog lookup failed closed: {cp_exc}",
+                },
+            )
         except EgressViolationError as exc:
             try:
                 await _record_blocked_attempt(
@@ -537,6 +558,7 @@ def create_egress_app(
                 content={"code": "unconfigured_vendor_url", "message": "Vendor URL not configured"},
             )
 
+        vcall_id = new_vendor_call_id()
         cred = load_egress_keys(secrets_dir).get("card_vendor_credential", "")
         hdrs = {"Authorization": f"Bearer {cred}"}
         named_client = vendor_clients.get(agent) if vendor_clients else None
@@ -555,6 +577,15 @@ def create_egress_app(
                 status_code=502,
                 content={"code": "vendor_reconciliation_failed", "message": str(exc)},
             )
+        await _record_outside_call(
+            request_id=effective_req_id,
+            conversation_id=effective_conv_id,
+            source_agent=source_agent,
+            destination=destination,
+            vendor_call_id=vcall_id,
+            field_names=[],
+            status_code=resp_code,
+        )
         return JSONResponse(status_code=resp_code, content=resp_json)
 
     @app.post("/sms/send")
@@ -572,7 +603,7 @@ def create_egress_app(
             source_agent = engine.resolve_source_agent(
                 egress_key, revoked_key_hashes=revoked_hashes
             )
-            engine.check_destination_allowed(source_agent, destination)
+            engine.check_destination_allowed(source_agent, destination, route="send")
             payload = await request.json()
             phone = str(payload.get("phone") or "").strip()
             body = str(payload.get("body") or "").strip()
@@ -643,7 +674,11 @@ def create_egress_app(
     return app
 
 
-app = create_egress_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_egress_app()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 if __name__ == "__main__":

@@ -1585,7 +1585,9 @@ async def test_e1_2i_cli_tools_succeed_without_web_identity_private_key(
             assert len(rows) == 4
             assert all(r["status"] == "approved" for r in rows)
 
-            await rec_client.post("/anchor", headers=_svc_headers("control_plane"))
+            from scripts.anchor_writer import write_anchor_once
+
+            await write_anchor_once(records_client=rec_client, anchor_path=tmp_path / "anchors.log")
             audit_kwargs: dict[str, Any] = {}
             sig_params = inspect.signature(_run_against_http).parameters
             if "records_client" in sig_params:
@@ -1616,6 +1618,8 @@ async def test_e1_3abc_auditor_catches_unapproved_actions_and_missing_sources(
     tmp_path: Path,
 ) -> None:
     """Step 3.a-c: Auditor matches every receipt `approval_jti` to `token_issued` and sources."""
+    from scripts.anchor_writer import write_anchor_once
+
     rec_store = RecordsStore(
         backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
     )
@@ -1628,7 +1632,7 @@ async def test_e1_3abc_auditor_catches_unapproved_actions_and_missing_sources(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:
-        await rec_client.post("/anchor", headers=_svc_headers("control_plane"))
+        await write_anchor_once(records_client=rec_client, anchor_path=tmp_path / "anchors.log")
         # 1. Missing core / vendor source must fail the auditor check
         r_missing_src = await rec_client.get(
             "/auditor-check", headers=_staff_headers("auditor", "auditor")
@@ -1744,7 +1748,9 @@ async def test_e1_3abc_auditor_catches_unapproved_actions_and_missing_sources(
                     },
                 },
             )
-            await rec_client2.post("/anchor", headers=_svc_headers("control_plane"))
+            await write_anchor_once(
+                records_client=rec_client2, anchor_path=tmp_path / "anchors2.log"
+            )
             audit_resp = await rec_client2.get(
                 "/auditor-check", headers=_staff_headers("auditor", "auditor")
             )

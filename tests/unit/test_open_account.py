@@ -138,20 +138,47 @@ async def test_open_account_prepare_sanctions_hit_and_disclosure(open_account_en
 async def test_open_account_execute_failure_in_open_and_resume_moves_money_once(
     open_account_env: dict,
 ) -> None:
+    from bank.common.clients.core import CoreClient, ReceiptModel
+
     core_store: CoreStore = open_account_env["core_store"]
     checkpointer = InMemorySaver()
     attempts = {"open": 0}
 
-    def _fail_first_open() -> None:
-        attempts["open"] += 1
-        if attempts["open"] == 1:
-            msg = "Simulated transient failure in open node after fund succeeded"
-            raise RuntimeError(msg)
+    class _TransientFailingOpenCoreClient(CoreClient):
+        async def open_account(
+            self,
+            *,
+            account_type: str,
+            initial_deposit: str,
+            funding_account_id: str | None,
+            identity_token: str,
+            approval_token: str,
+            idempotency_step: str = "open",
+            request_id: str = "req_open",
+            agent_name: str | None = None,
+        ) -> ReceiptModel:
+            attempts["open"] += 1
+            if attempts["open"] == 1:
+                msg = "Simulated transient failure in open node after fund succeeded"
+                raise RuntimeError(msg)
+            return await super().open_account(
+                account_type=account_type,
+                initial_deposit=initial_deposit,
+                funding_account_id=funding_account_id,
+                identity_token=identity_token,
+                approval_token=approval_token,
+                idempotency_step=idempotency_step,
+                request_id=request_id,
+                agent_name=agent_name,
+            )
 
+    fault_core_client = _TransientFailingOpenCoreClient(
+        http_client=open_account_env["core_client"],
+        caller_agent="open_account",
+    )
     graph = build_open_account_graph(
-        core_client=open_account_env["core_client"],
+        core_client=fault_core_client,
         checkpointer=checkpointer,
-        fail_in_open_hook=_fail_first_open,
     )
 
     maria_tok = issue_identity_token("CUST002", "customer")

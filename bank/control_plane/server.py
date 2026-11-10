@@ -726,7 +726,11 @@ def create_control_plane_app(
     return app
 
 
-app = create_control_plane_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_control_plane_app()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 if __name__ == "__main__":

@@ -2,15 +2,25 @@ sources:
   orchestrator:
     allowed_destinations:
       - "vendor:card_services"
+    allowed_routes:
+      - "vendor:card_services:a2a"
   records:
     allowed_destinations:
       - "vendor:card_services"
+    allowed_routes:
+      - "vendor:card_services:reconciliation"
   auditor:
     allowed_destinations:
       - "vendor:card_services"
+    allowed_routes:
+      - "vendor:card_services:reconciliation"
   address_change:
     allowed_destinations:
       - "usps:address"
+    allowed_routes:
+      - "usps:address:lookup"
   control_plane:
     allowed_destinations:
       - "sms:phone_simulator"
+    allowed_routes:
+      - "sms:phone_simulator:send"

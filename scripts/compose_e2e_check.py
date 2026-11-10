@@ -31,9 +31,8 @@ from bank.common.ids import (
     HEADER_AGENT_KEY,
     HEADER_IDENTITY,
     HEADER_REQUEST_ID,
-    HEADER_SERVICE_KEY,
 )
-from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
+from bank.common.keys import REPO_ROOT, load_agent_keys, load_egress_keys
 from scripts.auditor_check import main_async as auditor_check_async
 from scripts.register_agents import register_all_via_http
 
@@ -373,14 +372,27 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             raise AssertionError(f"Expected blocked_attempt event, got {tl_bypass}")
         print("  [OK] Unapproved direct call to core refused and recorded as blocked_attempt.")
 
-        # 6. Write daily anchor & run auditor_check
-        print("6. Writing daily anchor and running auditor_check...")
-        cp_svc_key = load_service_keys()["control_plane"]
-        anc_resp = await client.post(
-            f"{urls['records']}/anchor",
-            headers={HEADER_SERVICE_KEY: cp_svc_key},
-        )
-        anc_resp.raise_for_status()
+        # 6. Verify daily anchor from anchor-writer & run auditor_check
+        print("6. Verifying daily anchor and running auditor_check...")
+        if not skip_docker_exec:
+            subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "exec",
+                    "-T",
+                    "anchor-writer",
+                    "uv",
+                    "run",
+                    "--no-sync",
+                    "python",
+                    "-m",
+                    "scripts.anchor_writer",
+                    "--once",
+                ],
+                cwd=str(REPO_ROOT),
+                check=True,
+            )
 
     rc = await auditor_check_async(
         [

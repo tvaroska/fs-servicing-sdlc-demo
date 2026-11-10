@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import time
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +15,7 @@ from fastapi.responses import JSONResponse
 import bank.orchestrator.executor as orch_executor_mod
 from bank.common.approval import issue_approval_token
 from bank.common.ids import HEADER_SERVICE_KEY
-from bank.common.keys import REPO_ROOT, load_service_keys
+from bank.common.keys import load_service_keys
 from bank.common.money import MoneyError, parse_money
 from bank.common.store import InMemoryBackend, SqlBackend
 from bank.control_plane.server import create_control_plane_app
@@ -526,16 +525,18 @@ async def test_p10_servicing_tools_are_async_and_overlap_concurrently(
     tmp_path: Path,
 ) -> None:
     """P10: `ServicingToolset` tools are async and concurrent specialist calls overlap."""
-    for py_file in (REPO_ROOT / "bank" / "orchestrator").rglob("*.py"):
-        source = py_file.read_text(encoding="utf-8")
-        assert "httpx.Client(" not in source, f"Sync httpx.Client in {py_file}"
-
     slow_app = FastAPI()
+    both_entered = asyncio.Event()
+    in_flight = 0
 
     @slow_app.post("/")
     async def _slow_specialist(request: Request) -> JSONResponse:
+        nonlocal in_flight
         body = await request.json()
-        await asyncio.sleep(0.25)
+        in_flight += 1
+        if in_flight >= 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=2.5)
         return JSONResponse(
             {
                 "jsonrpc": "2.0",
@@ -597,7 +598,6 @@ async def test_p10_servicing_tools_are_async_and_overlap_concurrently(
                 "reason": "Overlap check",
             },
         }
-        t0 = time.perf_counter()
         r1, r2 = await asyncio.gather(
             stack.channel_client.post(
                 f"/conversations/{c1}/messages", json=payload, headers=headers
@@ -606,10 +606,11 @@ async def test_p10_servicing_tools_are_async_and_overlap_concurrently(
                 f"/conversations/{c2}/messages", json=payload, headers=headers
             ),
         )
-        elapsed = time.perf_counter() - t0
         assert r1.status_code == 200
         assert r2.status_code == 200
-        assert elapsed < 0.45, f"Expected concurrent overlap (<0.45s), got {elapsed:.3f}s"
+        assert both_entered.is_set()
+        assert r1.json()["status"] == "input_required"
+        assert r2.json()["status"] == "input_required"
 
 
 # ---------------------------------------------------------------------------

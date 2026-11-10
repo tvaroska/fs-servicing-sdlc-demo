@@ -19,9 +19,8 @@ from bank.common.ids import (
     HEADER_AGENT_KEY,
     HEADER_IDENTITY,
     HEADER_REQUEST_ID,
-    HEADER_SERVICE_KEY,
 )
-from bank.common.keys import load_agent_keys, load_egress_keys, load_service_keys
+from bank.common.keys import load_agent_keys, load_egress_keys
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
@@ -398,11 +397,13 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                             assert bypass_resp.status_code == 403
 
                             # 5. Write daily anchor + verify Auditor Check via Channel Proxy
-                            anchor_resp = await rec_client.post(
-                                "/anchor",
-                                headers={HEADER_SERVICE_KEY: load_service_keys()["control_plane"]},
+                            from scripts.anchor_writer import write_anchor_once
+
+                            anchor_entry = await write_anchor_once(
+                                records_client=rec_client,
+                                anchor_path=anchor_file,
                             )
-                            assert anchor_resp.status_code == 200
+                            assert anchor_entry["seq"] >= 1
 
                             cust_forbid = await chan_client.get(
                                 "/proxy/records/auditor-check",

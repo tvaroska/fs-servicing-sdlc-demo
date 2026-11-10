@@ -235,6 +235,13 @@ class ControlPlaneStore:
             "image_digests": image_digests,
         }
 
+    def _require_records_client(self) -> RecordsClient:
+        client = self._records_client
+        if client is None:
+            msg = "ControlPlaneStore requires a records_client (fail-closed audit requirement)"
+            raise RuntimeError(msg)
+        return client
+
     async def initialize(self) -> None:
         require_service_keys_present(
             private_keys=("control_plane_approval",),
@@ -242,14 +249,13 @@ class ControlPlaneStore:
             need_service_keys=True,
             need_otp_hmac_key=True,
         )
-        if self._records_client is None:
-            msg = "ControlPlaneStore requires a records_client (fail-closed audit requirement)"
-            raise RuntimeError(msg)
+        self._require_records_client()
         await self.backend.initialize()
 
     async def close(self) -> None:
-        if self._records_client is not None:
-            await self._records_client.aclose()
+        rec_client = self._records_client
+        if rec_client is not None:
+            await rec_client.aclose()
         if self._core_client is not None:
             await self._core_client.aclose()
         if self._egress_client is not None:
@@ -375,8 +381,6 @@ class ControlPlaneStore:
     ) -> None:
         """Emit an audit event to `RecordsClient`."""
         del actor_kind, actor_id
-        if self._records_client is None:
-            return
         merged_versions: dict[str, Any] = await self.get_catalog_version_stamps()
         if versions:
             merged_versions.update(versions)
@@ -387,7 +391,7 @@ class ControlPlaneStore:
             data=dict(data),
             versions=merged_versions,
         )
-        await self._records_client.append_event(
+        await self._require_records_client().append_event(
             payload,
             caller_service="control_plane",
             identity_token=identity_token,
@@ -404,9 +408,7 @@ class ControlPlaneStore:
         body: str,
     ) -> None:
         """Emit a customer notice to `RecordsClient`."""
-        if self._records_client is None:
-            return
-        await self._records_client.add_notice(
+        await self._require_records_client().add_notice(
             NoticeWrite(
                 request_id=request_id,
                 customer_id=customer_id,

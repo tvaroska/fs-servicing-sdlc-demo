@@ -298,71 +298,93 @@ async def test_usps_verifier_refuses_street_only_and_stamps_vendor_call_id() -> 
 
 @pytest.mark.asyncio
 async def test_close_account_workflow_compensation_on_close_failure(spec_env: dict) -> None:
+    from typing import Any
+
+    from starlette.responses import JSONResponse
+
+    core_store: CoreStore = spec_env["core_store"]
     core_client: httpx.AsyncClient = spec_env["core_client"]
     rec_client: httpx.AsyncClient = spec_env["rec_client"]
     john_tok = issue_identity_token("CUST001", "customer")
+    real_core_app = create_core_app(store=core_store)
 
-    def _fail_close_step() -> None:
-        msg = "Injected test fixture failure in close_account step"
-        raise RuntimeError(msg)
+    async def _close_failing_core_asgi(scope: Any, receive: Any, send: Any) -> None:
+        if (
+            scope.get("type") == "http"
+            and scope.get("method") == "POST"
+            and str(scope.get("path") or "").endswith("/close")
+        ):
+            resp = JSONResponse(
+                status_code=500,
+                content={
+                    "code": "close_db_error",
+                    "message": "Injected test fixture failure in close_account step",
+                },
+            )
+            await resp(scope, receive, send)
+            return
+        await real_core_app(scope, receive, send)
 
-    ca_fault_app = create_close_account_app(
-        core_client=core_client,
-        records_client=rec_client,
-        fail_in_close_hook=_fail_close_step,
-    )
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=ca_fault_app), base_url="http://close-account-fault"
-    ) as ca_fault_client:
-        r_prep = await ca_fault_client.post(
-            "/",
-            headers={"A2A-Version": "1.0"},
-            json=_rpc(
-                ServicingPayload(
-                    mode="prepare",
-                    skill="close_account",
-                    values={
-                        "account": "checking ending 1001",
-                        "payout_account": "savings ending 1002",
-                        "reason": "voluntary",
-                    },
-                ),
-                identity_token=john_tok,
-            ),
+        transport=httpx.ASGITransport(app=_close_failing_core_asgi),
+        base_url="http://core-fault",
+    ) as fault_core_client:
+        ca_fault_app = create_close_account_app(
+            core_client=fault_core_client,
+            records_client=rec_client,
         )
-        art_prep = r_prep.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
-        assert art_prep["status"] == "ready"
-        vals = art_prep["values"]
-        assert vals["account_id"] == "ACC-1001"
-        assert vals["payout_account_id"] == "ACC-1002"
-        assert vals["amount"] == "5200.00"
-
-        appr_tok = issue_approval_token(
-            aud="close_account",
-            sub="CUST001",
-            act="close_account",
-            values=vals,
-            steps=[ApprovalStepRecord(type="consent", at="2026-03-15T00:00:00Z")],
-            policy_hash="pol_1",
-            request_id="req_comp",
-        )
-
-        # Fixture hook fails close step -> transfer runs, close fails, transfer is reversed!
-        r_fail = await ca_fault_client.post(
-            "/",
-            headers={"A2A-Version": "1.0"},
-            json=_rpc(
-                ServicingPayload(
-                    mode="execute",
-                    skill="close_account",
-                    values=vals,
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ca_fault_app), base_url="http://close-account-fault"
+        ) as ca_fault_client:
+            r_prep = await ca_fault_client.post(
+                "/",
+                headers={"A2A-Version": "1.0"},
+                json=_rpc(
+                    ServicingPayload(
+                        mode="prepare",
+                        skill="close_account",
+                        values={
+                            "account": "checking ending 1001",
+                            "payout_account": "savings ending 1002",
+                            "reason": "voluntary",
+                        },
+                    ),
+                    identity_token=john_tok,
                 ),
-                identity_token=john_tok,
-                approval_token=appr_tok,
+            )
+            art_prep = r_prep.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+            assert art_prep["status"] == "ready"
+            vals = art_prep["values"]
+            assert vals["account_id"] == "ACC-1001"
+            assert vals["payout_account_id"] == "ACC-1002"
+            assert vals["amount"] == "5200.00"
+
+            appr_tok = issue_approval_token(
+                aud="close_account",
+                sub="CUST001",
+                act="close_account",
+                values=vals,
+                steps=[ApprovalStepRecord(type="consent", at="2026-03-15T00:00:00Z")],
+                policy_hash="pol_1",
                 request_id="req_comp",
-            ),
-        )
-        art_fail = r_fail.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+            )
+
+            # Faulty /close returns HTTP 500 -> transfer runs, close fails, transfer reverses!
+            r_fail = await ca_fault_client.post(
+                "/",
+                headers={"A2A-Version": "1.0"},
+                json=_rpc(
+                    ServicingPayload(
+                        mode="execute",
+                        skill="close_account",
+                        values=vals,
+                    ),
+                    identity_token=john_tok,
+                    approval_token=appr_tok,
+                    request_id="req_comp",
+                ),
+            )
+            art_fail = r_fail.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
         assert art_fail["status"] == "refused"
         assert art_fail["code"] == "close_failed_compensated"
         assert art_fail["facts"]["compensated"] is True

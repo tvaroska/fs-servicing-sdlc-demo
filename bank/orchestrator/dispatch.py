@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from bank.common.approval import ApprovalTokenError, verify_approval_token
+from bank.common.approval import verify_approval_token
 from bank.common.clients import (
     A2AClient,
     ControlPlaneClient,
@@ -76,6 +76,10 @@ class SpecialistDispatcher:
         )
         self.a2a_client = A2AClient(named_clients=specialist_clients)
         self.specialist_clients: dict[str, httpx.AsyncClient] = dict(specialist_clients or {})
+
+    async def aclose(self) -> None:
+        """Close the underlying `A2AClient` connection pool."""
+        await self.a2a_client.aclose()
 
     async def _fetch_catalog_versions(self) -> dict[str, Any]:
         rows = await self.cp_client.list_approved_catalog()
@@ -434,24 +438,21 @@ class SpecialistDispatcher:
         clean["card_token"] = matched_token
 
         if skill == "replace_card" and not str(clean.get("mailing_address") or "").strip():
-            try:
-                facts = await self.core_client.get_customer_facts(
-                    customer_id,
-                    identity_token=identity_token,
-                    request_id=request_id,
-                )
-                addrs = list(facts.addresses)
-                chosen = next(
-                    (a for a in addrs if a.get("type") == "mailing"),
-                    next((a for a in addrs if a.get("type") == "primary"), None),
-                )
-                if chosen:
-                    clean["mailing_address"] = (
-                        f"{chosen.get('street', '')}, {chosen.get('city', '')}, "
-                        f"{chosen.get('state', '')} {chosen.get('zip_code', '')}"
-                    ).strip(", ")
-            except ServiceClientError:
-                pass
+            facts = await self.core_client.get_customer_facts(
+                customer_id,
+                identity_token=identity_token,
+                request_id=request_id,
+            )
+            addrs = list(facts.addresses)
+            chosen = next(
+                (a for a in addrs if a.get("type") == "mailing"),
+                next((a for a in addrs if a.get("type") == "primary"), None),
+            )
+            if chosen:
+                clean["mailing_address"] = (
+                    f"{chosen.get('street', '')}, {chosen.get('city', '')}, "
+                    f"{chosen.get('state', '')} {chosen.get('zip_code', '')}"
+                ).strip(", ")
 
         return clean, None
 
@@ -615,17 +616,14 @@ class SpecialistDispatcher:
             )
             decision = decision_model.model_dump(mode="json")
         except ServiceClientError as exc:
-            try:
-                await self._open_policy_stop_handoff(
-                    request_id=request_id,
-                    conversation_id=conversation_id,
-                    customer_id=customer_id,
-                    tag="handoff",
-                    summary=f"Policy decision service error on {skill}",
-                    details={"action": skill, "error": exc.message},
-                )
-            except ServiceClientError:
-                pass
+            await self._open_policy_stop_handoff(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                customer_id=customer_id,
+                tag="handoff",
+                summary=f"Policy decision service error on {skill}",
+                details={"action": skill, "error": exc.message},
+            )
             return {
                 "phase": "refused",
                 "skill": skill,
@@ -803,16 +801,13 @@ class SpecialistDispatcher:
             if cat_entry.kind == "vendor":
                 receipt_data = dict(exec_res.receipt)
                 if approval_token and not receipt_data.get("approval_jti"):
-                    try:
-                        appr_claims = verify_approval_token(
-                            approval_token,
-                            expected_aud=agent_name,
-                            expected_act=skill,
-                            expected_values=values,
-                        )
-                        receipt_data["approval_jti"] = appr_claims.jti
-                    except ApprovalTokenError:
-                        pass
+                    appr_claims = verify_approval_token(
+                        approval_token,
+                        expected_aud=agent_name,
+                        expected_act=skill,
+                        expected_values=values,
+                    )
+                    receipt_data["approval_jti"] = appr_claims.jti
                 await self.record_event(
                     request_id=request_id,
                     conversation_id=conversation_id,
@@ -847,7 +842,7 @@ class SpecialistDispatcher:
                     request_id=request_id,
                     conversation_id=conversation_id,
                     customer_id=customer_id,
-                    tag="partial_execution_failure",
+                    tag="handoff",
                     summary=err_msg,
                     details={
                         "action": skill,

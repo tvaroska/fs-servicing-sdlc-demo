@@ -12,8 +12,9 @@ services:
       - ./secrets/service_keys.yaml:/app/secrets/service_keys.yaml:ro
       - ./secrets/agent_keys.yaml:/app/secrets/agent_keys.yaml:ro
       - ./secrets/services/records.yaml:/app/secrets/services/records.yaml:ro
+      - ./secrets/anchor_writer.ed25519.pub:/app/secrets/anchor_writer.ed25519.pub:ro
       - ./secrets/customer_hmac.key:/app/secrets/customer_hmac.key:ro
-      - ./data/anchors:/app/data/anchors
+      - ./data/anchors:/app/data/anchors:ro
     networks:
       - core
       - sp_address
@@ -24,6 +25,26 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/health')"]
       interval: 5s
       retries: 10
+
+  anchor-writer:
+    image: fs-servicing-backend:ci
+    build: .
+    command: uv run --no-sync python -m scripts.anchor_writer
+    env_file:
+      - docker/common.env
+    volumes:
+      - ./secrets/anchor_writer.ed25519:/app/secrets/anchor_writer.ed25519:ro
+      - ./secrets/anchor_writer.ed25519.pub:/app/secrets/anchor_writer.ed25519.pub:ro
+      - ./secrets/records_signing.ed25519.pub:/app/secrets/records_signing.ed25519.pub:ro
+      - ./secrets/services/anchor_writer.yaml:/app/secrets/services/anchor_writer.yaml:ro
+      - ./data/anchors:/app/data/anchors
+    networks:
+      - core
+    depends_on:
+      records:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
 
   control-plane:
     image: fs-servicing-backend:ci
@@ -323,6 +344,7 @@ services:
       - docker/common.env
     volumes:
       - ./secrets/records_signing.ed25519.pub:/app/secrets/records_signing.ed25519.pub:ro
+      - ./secrets/anchor_writer.ed25519.pub:/app/secrets/anchor_writer.ed25519.pub:ro
       - ./secrets/card_vendor.ed25519.pub:/app/secrets/card_vendor.ed25519.pub:ro
       - ./secrets/deployer.ed25519:/app/secrets/deployer.ed25519:ro
       - ./secrets/deployer.ed25519.pub:/app/secrets/deployer.ed25519.pub:ro

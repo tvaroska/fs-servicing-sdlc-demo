@@ -125,6 +125,13 @@ def evaluate_audit_bundle(
     ):
         for row in rows:
             rid = str(row.get("request_id") or "")
+            if (
+                table_name == "outside_calls"
+                and rid == "req_reconciliation"
+                and str(row.get("source_agent") or "") in {"records", "auditor"}
+                and not row.get("field_names")
+            ):
+                continue
             if not rid or rid == "req_unknown":
                 discrepancies.append(
                     f"{table_name} row id={row.get('id')} has missing request_id"
@@ -134,6 +141,12 @@ def evaluate_audit_bundle(
                     f"{table_name} row id={row.get('id')} request_id={rid!r} has no audit events"
                 )
 
+    vendor_agents: set[str] = (
+        {str(e.get("name") or "") for e in catalog_entries if e.get("kind") == "vendor"}
+        if catalog_entries is not None
+        else {"card_services"}
+    )
+
     outbound_internal: Counter[tuple[str, str, str, str]] = Counter()
     outbound_vendor_reqs: list[tuple[str, str]] = []
     for row in agent_outbound:
@@ -142,7 +155,7 @@ def evaluate_audit_bundle(
         rid = str(row.get("request_id") or "")
         mode = str(row.get("mode") or "")
         skill = str(row.get("skill") or "")
-        if ag == "card_services":
+        if ag in vendor_agents:
             if st not in {"refused", "unreachable"}:
                 outbound_vendor_reqs.append((rid, ag))
         elif st != "unreachable":
@@ -154,7 +167,7 @@ def evaluate_audit_bundle(
         rid = str(row.get("request_id") or "")
         mode = str(row.get("mode") or "")
         skill = str(row.get("skill") or "")
-        if ag != "card_services":
+        if ag not in vendor_agents:
             inbound_internal[(rid, ag, mode, skill)] += 1
 
     if outbound_internal != inbound_internal:

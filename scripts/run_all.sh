@@ -62,6 +62,9 @@ echo "Starting Control Plane (port 8000)..."
 uv run python -m bank.control_plane.server &
 wait_for_health "http://localhost:8000/health" "Control Plane"
 
+echo "Starting Daily Anchor Writer..."
+uv run python -m scripts.anchor_writer &
+
 echo "Starting Core Banking Service (port 8020)..."
 uv run python -m bank.core.server &
 wait_for_health "http://localhost:8020/health" "Core Banking Service"

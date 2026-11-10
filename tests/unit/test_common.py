@@ -474,7 +474,15 @@ async def test_storage_backend_parity(backend_kind: str, tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_servicing_agent_executor_plain_and_adk_workflow() -> None:
+async def test_servicing_agent_executor_plain_and_adk_workflow(tmp_path: Path) -> None:
+    from bank.records.server import create_records_app
+    from bank.records.store import RECORDS_METADATA, RecordsStore
+
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
+    )
+    await rec_store.initialize()
+    rec_app = create_records_app(store=rec_store)
     card = build_servicing_agent_card(
         name="close_account",
         description="Close account workflow specialist",
@@ -515,44 +523,48 @@ async def test_servicing_agent_executor_plain_and_adk_workflow() -> None:
     n2 = FunctionNode(func=step_close, name="step_close")
     wf = Workflow(name="close_wf", edges=[(START, n1), (n1, n2)])
 
-    executor = ServicingAgentExecutor("close_account", adk_node=wf)
-    app = create_servicing_app(agent_card=card, executor=executor)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        executor = ServicingAgentExecutor("close_account", adk_node=wf, records_client=rec_client)
+        app = create_servicing_app(agent_card=card, executor=executor)
 
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://specialist") as client:
-        rpc_req = {
-            "jsonrpc": "2.0",
-            "id": "1",
-            "method": "SendMessage",
-            "params": {
-                "message": {
-                    "messageId": "m1",
-                    "role": "ROLE_USER",
-                    "parts": [
-                        {
-                            "data": ServicingPayload(
-                                mode="execute",
-                                skill="close_account",
-                                values={"account_id": "ACC-1001"},
-                            ).model_dump(mode="json")
-                        }
-                    ],
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://specialist") as client:
+            rpc_req = {
+                "jsonrpc": "2.0",
+                "id": "1",
+                "method": "SendMessage",
+                "params": {
+                    "message": {
+                        "messageId": "m1",
+                        "role": "ROLE_USER",
+                        "parts": [
+                            {
+                                "data": ServicingPayload(
+                                    mode="execute",
+                                    skill="close_account",
+                                    values={"account_id": "ACC-1001"},
+                                ).model_dump(mode="json")
+                            }
+                        ],
+                    },
+                    "metadata": {
+                        META_REQUEST_ID: "req_wf_1",
+                        META_CONVERSATION_ID: "conv_wf_1",
+                        META_IDENTITY: "tok_id",
+                    },
                 },
-                "metadata": {
-                    META_REQUEST_ID: "req_wf_1",
-                    META_CONVERSATION_ID: "conv_wf_1",
-                    META_IDENTITY: "tok_id",
-                },
-            },
-        }
-        resp = await client.post("/", json=rpc_req, headers={"A2A-Version": "1.0"})
-        assert resp.status_code == 200
-        body = resp.json()
-        task = body["result"]["task"]
-        assert task["status"]["state"] == "TASK_STATE_COMPLETED"
-        artifact_data = task["artifacts"][0]["parts"][0]["data"]
-        assert artifact_data["status"] == "completed"
-        assert artifact_data["receipt"]["closed"] == "ACC-1001"
+            }
+            resp = await client.post("/", json=rpc_req, headers={"A2A-Version": "1.0"})
+            assert resp.status_code == 200
+            body = resp.json()
+            task = body["result"]["task"]
+            assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+            artifact_data = task["artifacts"][0]["parts"][0]["data"]
+            assert artifact_data["status"] == "completed"
+            assert artifact_data["receipt"]["closed"] == "ACC-1001"
+    await rec_store.close()
 
 
 class _QuestionLlm(BaseLlm):
@@ -571,7 +583,15 @@ class _QuestionLlm(BaseLlm):
 
 
 @pytest.mark.asyncio
-async def test_servicing_agent_executor_llm_question_emits_input_required() -> None:
+async def test_servicing_agent_executor_llm_question_emits_input_required(tmp_path: Path) -> None:
+    from bank.records.server import create_records_app
+    from bank.records.store import RECORDS_METADATA, RecordsStore
+
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
+    )
+    await rec_store.initialize()
+    rec_app = create_records_app(store=rec_store)
     card = build_servicing_agent_card(
         name="address_change",
         description="Address specialist",
@@ -596,36 +616,42 @@ async def test_servicing_agent_executor_llm_question_emits_input_required() -> N
         },
     )
     llm_agent = LlmAgent(name="address_change", model=_QuestionLlm(), instruction="Ask follow-ups.")
-    executor = ServicingAgentExecutor("address_change", adk_node=llm_agent)
-    app = create_servicing_app(agent_card=card, executor=executor)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+    ) as rec_client:
+        executor = ServicingAgentExecutor(
+            "address_change", adk_node=llm_agent, records_client=rec_client
+        )
+        app = create_servicing_app(agent_card=card, executor=executor)
 
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://specialist") as client:
-        rpc_req = {
-            "jsonrpc": "2.0",
-            "id": "1",
-            "method": "SendMessage",
-            "params": {
-                "message": {
-                    "messageId": "m1",
-                    "role": "ROLE_USER",
-                    "parts": [
-                        {
-                            "data": ServicingPayload(
-                                mode="prepare",
-                                skill="address_change",
-                                values={"street": "742 Evergreen Ter"},
-                            ).model_dump(mode="json")
-                        }
-                    ],
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://specialist") as client:
+            rpc_req = {
+                "jsonrpc": "2.0",
+                "id": "1",
+                "method": "SendMessage",
+                "params": {
+                    "message": {
+                        "messageId": "m1",
+                        "role": "ROLE_USER",
+                        "parts": [
+                            {
+                                "data": ServicingPayload(
+                                    mode="prepare",
+                                    skill="address_change",
+                                    values={"street": "742 Evergreen Ter"},
+                                ).model_dump(mode="json")
+                            }
+                        ],
+                    },
+                    "metadata": {META_REQUEST_ID: "req_addr_1"},
                 },
-                "metadata": {META_REQUEST_ID: "req_addr_1"},
-            },
-        }
-        resp = await client.post("/", json=rpc_req, headers={"A2A-Version": "1.0"})
-        assert resp.status_code == 200
-        task = resp.json()["result"]["task"]
-        assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
-        artifact_data = task["artifacts"][0]["parts"][0]["data"]
-        assert artifact_data["status"] == "input_required"
-        assert "apartment number" in artifact_data["question"]
+            }
+            resp = await client.post("/", json=rpc_req, headers={"A2A-Version": "1.0"})
+            assert resp.status_code == 200
+            task = resp.json()["result"]["task"]
+            assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
+            artifact_data = task["artifacts"][0]["parts"][0]["data"]
+            assert artifact_data["status"] == "input_required"
+            assert "apartment number" in artifact_data["question"]
+    await rec_store.close()

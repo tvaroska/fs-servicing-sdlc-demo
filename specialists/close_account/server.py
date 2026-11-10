@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -84,14 +83,12 @@ def create_close_account_app(
     records_client: RecordsClient | httpx.AsyncClient | None = None,
     records_url: str | None = None,
     agent_url: str | None = None,
-    fail_in_close_hook: Callable[[], None] | None = None,
 ) -> Starlette:
     card = build_close_account_card(agent_url) if agent_url else AGENT_CARD
     core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent=AGENT_NAME)
     workflow = build_close_account_workflow(
         core_client=core_typed,
         core_url=core_url,
-        fail_in_close_hook=fail_in_close_hook,
     )
     executor = ServicingAgentExecutor(
         AGENT_NAME,

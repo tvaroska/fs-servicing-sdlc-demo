@@ -155,16 +155,10 @@ asyncio.run(run())
 
 def _write_daily_anchor_and_verify(repo_py: str, env: dict[str, str]) -> None:
     inline = """
-import httpx
-from bank.common.ids import HEADER_SERVICE_KEY
-from bank.common.keys import load_service_keys
+from scripts.anchor_writer import main as anchor_main
 from scripts.auditor_check import main as auditor_main
 
-svc_key = load_service_keys()["control_plane"]
-with httpx.Client(base_url="http://localhost:8010", timeout=10.0) as client:
-    r = client.post("/anchor", headers={HEADER_SERVICE_KEY: svc_key})
-    assert r.status_code == 200, r.text
-
+assert anchor_main(["--records-url", "http://localhost:8010", "--once"]) == 0
 rc = auditor_main(["--records-url", "http://localhost:8010"])
 assert rc == 0, f"auditor_check returned {rc}"
 """

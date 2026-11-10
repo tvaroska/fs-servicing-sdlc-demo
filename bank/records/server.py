@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import logging
 import os
 import secrets
@@ -44,7 +42,15 @@ from bank.records.store import RECORDS_METADATA, RecordsStore
 logger = logging.getLogger(__name__)
 
 EVENT_WRITER_SERVICES: frozenset[str] = frozenset(
-    {"control_plane", "core", "orchestrator", "egress", "channel", "registrar"}
+    {
+        "control_plane",
+        "core",
+        "orchestrator",
+        "egress",
+        "channel",
+        "registrar",
+        "anchor_writer",
+    }
 )
 SERVICE_ALLOWED_EVENT_TYPES: dict[str, frozenset[str]] = {
     "orchestrator": frozenset(
@@ -83,15 +89,13 @@ SERVICE_ALLOWED_EVENT_TYPES: dict[str, frozenset[str]] = {
     "egress": frozenset({"blocked_attempt"}),
     "channel": frozenset({"blocked_attempt"}),
     "registrar": frozenset({"catalog_registered"}),
-    "records": frozenset({"anchor_written", "notice_sent"}),
+    "anchor_writer": frozenset({"anchor_written"}),
 }
 SPECIALIST_CALLER_SERVICES: frozenset[str] = frozenset(
     {"address_change", "mail_hold", "open_account", "close_account"}
 )
 NOTICE_WRITER_SERVICES: frozenset[str] = frozenset({"control_plane", "core"})
-ANCHOR_CALLER_SERVICES: frozenset[str] = frozenset(
-    {"control_plane", "orchestrator", "auditor", "records"}
-)
+CHAIN_HEAD_READER_SERVICES: frozenset[str] = frozenset({"anchor_writer", "auditor"})
 PURGE_CALLER_SERVICES: frozenset[str] = frozenset({"control_plane", "records", "auditor"})
 
 
@@ -110,8 +114,11 @@ async def _check_service_key_not_revoked(
         return
     try:
         revoked = await cp_typed.get_revoked_key_hashes(caller_service="records")
-    except ServiceClientError:
-        return
+    except ServiceClientError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Revoked-key lookup failed closed: {exc.message}",
+        ) from exc
     if hash_key_material(service_key) in revoked:
         raise HTTPException(status_code=403, detail="Service key has been revoked")
 
@@ -251,16 +258,13 @@ def create_records_app(
                 return dict(version_cache["stamps"])
             agent_cards: dict[str, str] = {}
             image_digests: dict[str, str] = {}
-            try:
-                rows = await cp_typed.list_catalog(caller_service="records")
-                for row in rows:
-                    if row.status == "approved":
-                        if row.name and row.card_sha:
-                            agent_cards[row.name] = row.card_sha
-                        if row.name and row.image_digest:
-                            image_digests[row.name] = row.image_digest
-            except ServiceClientError:
-                pass
+            rows = await cp_typed.list_catalog(caller_service="records")
+            for row in rows:
+                if row.status == "approved":
+                    if row.name and row.card_sha:
+                        agent_cards[row.name] = row.card_sha
+                    if row.name and row.image_digest:
+                        image_digests[row.name] = row.image_digest
             stamps = {
                 "agent_cards": agent_cards,
                 "image_digests": image_digests,
@@ -274,22 +278,9 @@ def create_records_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await records_store.initialize()
-        await records_store.write_anchor()
-        interval_sec = max(1, int(os.getenv("FS_ANCHOR_INTERVAL_SECONDS", "3600")))
-
-        async def _anchor_schedule_loop() -> None:
-            while True:
-                await asyncio.sleep(interval_sec)
-                with contextlib.suppress(Exception):
-                    await records_store.write_anchor()
-
-        anchor_task = asyncio.create_task(_anchor_schedule_loop())
         try:
             yield
         finally:
-            anchor_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await anchor_task
             if cp_typed is not None:
                 await cp_typed.aclose()
             if core_typed is not None:
@@ -350,6 +341,11 @@ def create_records_app(
             return await records_store.append_event(payload, bound_actor=bound_actor)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ServiceClientError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Catalog version stamp lookup failed closed: {exc.message}",
+            ) from exc
 
     @app.post("/model-calls")
     async def post_model_call(
@@ -495,16 +491,16 @@ def create_records_app(
             now=records_store.now_utc(),
         )
 
-    @app.post("/anchor")
-    async def post_anchor(
+    @app.get("/chain-head")
+    async def get_chain_head(
         caller: ServiceCaller,
     ) -> dict[str, Any]:
-        if caller not in ANCHOR_CALLER_SERVICES:
+        if caller not in CHAIN_HEAD_READER_SERVICES:
             raise HTTPException(
                 status_code=403,
-                detail=f"Service {caller!r} is not permitted to write anchors",
+                detail=f"Service {caller!r} is not permitted to read chain head",
             )
-        return await records_store.write_anchor()
+        return await records_store.get_chain_head()
 
     @app.get("/notices")
     async def get_notices(
@@ -540,7 +536,11 @@ def create_records_app(
     return app
 
 
-app = create_records_app()
+def __getattr__(name: str) -> Any:
+    if name == "app":
+        return create_records_app()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 if __name__ == "__main__":

@@ -198,15 +198,20 @@ class CoreStore:
             else None
         )
 
+    def _require_records_client(self) -> RecordsClient:
+        client = self._records_client
+        if client is None:
+            msg = "CoreStore requires a records_client (fail-closed audit requirement)"
+            raise RuntimeError(msg)
+        return client
+
     async def initialize(self, *, seed: bool = True) -> None:
         require_service_keys_present(
             public_keys=("web_identity", "control_plane_approval"),
             need_service_keys=True,
             need_agent_keys=True,
         )
-        if self._records_client is None:
-            msg = "CoreStore requires a records_client (fail-closed audit requirement)"
-            raise RuntimeError(msg)
+        self._require_records_client()
         await self.backend.initialize()
         if seed and not self._seeded:
             from bank.core.seed import seed_core_from_yaml
@@ -215,8 +220,9 @@ class CoreStore:
             self._seeded = True
 
     async def close(self) -> None:
-        if self._records_client is not None:
-            await self._records_client.aclose()
+        rec_client = self._records_client
+        if rec_client is not None:
+            await rec_client.aclose()
         if self._control_plane_client is not None:
             await self._control_plane_client.aclose()
         await self.backend.close()
@@ -252,15 +258,13 @@ class CoreStore:
     ) -> None:
         """Write a `receipt` or `blocked_attempt` event via `RecordsClient`."""
         del actor_kind, actor_id
-        if self._records_client is None:
-            return
         payload = AuditEventCreate(
             request_id=request_id,
             conversation_id=conversation_id,
             type=event_type,
             data=dict(data),
         )
-        await self._records_client.append_event(
+        await self._require_records_client().append_event(
             payload,
             caller_service="core",
             identity_token=identity_token,
@@ -268,9 +272,7 @@ class CoreStore:
 
     async def send_notice(self, notice_payload: Mapping[str, Any]) -> None:
         """Emit a customer notice via `RecordsClient`."""
-        if self._records_client is None:
-            return
-        await self._records_client.add_notice(
+        await self._require_records_client().add_notice(
             NoticeWrite.model_validate(dict(notice_payload)),
             caller_service="core",
         )

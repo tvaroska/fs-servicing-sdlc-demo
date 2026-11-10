@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -104,15 +105,17 @@ class ServicingAgentExecutor(AgentExecutor):
         self.agent_name = agent_name
         self._handler = handler
         self._adk_node = adk_node
-        has_records = bool(records_client is not None or records_url)
-        self._records_client: RecordsClient | None = (
-            RecordsClient.coerce(
-                records_client,
-                base_url=records_url,
-                caller_service=agent_name,
+        eff_records_url = records_url or os.getenv("FS_RECORDS_URL")
+        if records_client is None and not eff_records_url:
+            msg = (
+                f"ServicingAgentExecutor({agent_name!r}) requires "
+                "records_client or FS_RECORDS_URL"
             )
-            if has_records
-            else None
+            raise ValueError(msg)
+        self._records_client: RecordsClient = RecordsClient.coerce(
+            records_client,
+            base_url=eff_records_url,
+            caller_service=agent_name,
         )
         self._session_service = InMemorySessionService()
         self._runner: Runner | None = None
@@ -133,8 +136,6 @@ class ServicingAgentExecutor(AgentExecutor):
         payload: ServicingPayload,
         status: str,
     ) -> None:
-        if self._records_client is None:
-            return
         svc_keys = load_service_keys()
         if self.agent_name not in svc_keys:
             msg = (
@@ -142,21 +143,18 @@ class ServicingAgentExecutor(AgentExecutor):
                 "Run `python scripts/gen_keys.py`."
             )
             raise MissingKeyMaterialError(msg)
-        try:
-            await self._records_client.log_agent_inbound(
-                AgentInboundWrite(
-                    request_id=request_id,
-                    conversation_id=conversation_id,
-                    agent=self.agent_name,
-                    task_id=task_id,
-                    mode=payload.mode,
-                    skill=payload.skill,
-                    status=status,
-                ),
-                caller_service=self.agent_name,
-            )
-        except ServiceClientError as exc:
-            logger.warning("Failed to log inbound call for %s: %s", self.agent_name, exc)
+        await self._records_client.log_agent_inbound(
+            AgentInboundWrite(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                agent=self.agent_name,
+                task_id=task_id,
+                mode=payload.mode,
+                skill=payload.skill,
+                status=status,
+            ),
+            caller_service=self.agent_name,
+        )
 
     async def _run_adk_node(
         self,
@@ -306,13 +304,22 @@ class ServicingAgentExecutor(AgentExecutor):
                 errors=[str(exc)],
             )
 
-        await self._log_inbound_call(
-            request_id=request_id,
-            conversation_id=conversation_id,
-            task_id=task_id,
-            payload=payload,
-            status=result.status,
-        )
+        try:
+            await self._log_inbound_call(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                task_id=task_id,
+                payload=payload,
+                status=result.status,
+            )
+        except ServiceClientError as exc:
+            logger.error("Failed to log inbound call for %s: %s", self.agent_name, exc)
+            await updater.failed(
+                message=updater.new_agent_message(
+                    [ph.new_text_part(f"Audit log failure: {exc.message}")]
+                )
+            )
+            return
         await self._emit_result(updater, result)
 
     @staticmethod

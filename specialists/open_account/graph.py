@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypedDict
@@ -85,7 +84,6 @@ def build_open_account_graph(
     sanctions_path: Path | None = None,
     disclosure_path: Path | None = None,
     checkpointer: InMemorySaver | None = None,
-    fail_in_open_hook: Callable[[], None] | None = None,
 ) -> Any:
     """Build and compile the Open Account `StateGraph` with an `InMemorySaver` checkpointer."""
     core_typed = CoreClient.coerce(core_client, base_url=core_url, caller_agent="open_account")
@@ -456,9 +454,6 @@ def build_open_account_graph(
         return "open"
 
     async def open_node(state: OpenAccountState) -> dict[str, Any]:
-        if fail_in_open_hook is not None:
-            fail_in_open_hook()
-
         if state.get("opened") and state.get("open_receipt"):
             return {}
 

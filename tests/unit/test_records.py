@@ -92,10 +92,13 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
     assert verify_ok["valid"] is True
     assert verify_ok["event_count"] == 2
 
-    # Write anchor
-    anchor_resp = await client.post("/anchor", headers=_svc_headers("control_plane"))
-    assert anchor_resp.status_code == 200
-    assert anchor_resp.json()["seq"] == 2
+    # Write anchor via dedicated anchor writer
+    from scripts.anchor_writer import write_anchor_once
+
+    anchor_entry = await write_anchor_once(
+        records_client=client, anchor_path=records_env["anchor_file"]
+    )
+    assert anchor_entry["seq"] == 2
 
     verify_with_anchor = (await client.get("/verify")).json()
     assert verify_with_anchor["valid"] is True
@@ -114,6 +117,8 @@ async def test_records_chain_verify_and_tamper_detection(records_env: dict) -> N
 
 @pytest.mark.asyncio
 async def test_records_rewritten_chain_fails_against_anchor(records_env: dict) -> None:
+    from scripts.anchor_writer import write_anchor_once
+
     client: httpx.AsyncClient = records_env["client"]
     store: RecordsStore = records_env["store"]
 
@@ -126,7 +131,7 @@ async def test_records_rewritten_chain_fails_against_anchor(records_env: dict) -
             "data": {"step": 1},
         },
     )
-    await client.post("/anchor", headers=_svc_headers("control_plane"))
+    await write_anchor_once(records_client=client, anchor_path=records_env["anchor_file"])
 
     # Simulate an attacker deleting all rows in DB to rewrite the chain from scratch
     await store.backend.delete_rows("events", where={"seq": 1})

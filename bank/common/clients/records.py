@@ -28,12 +28,10 @@ from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
 from bank.common.keys import load_service_keys
 
 
-class AnchorRecordResponse(BaseModel):
-    date: str
+class ChainHeadResponse(BaseModel):
     seq: int
     hash: str
     sig: str
-    at: str
 
 
 class VerifyLedgerResponse(BaseModel):
@@ -265,16 +263,16 @@ class RecordsClient(BaseServiceClient):
             params=params,
         )
 
-    async def write_anchor(
+    async def get_chain_head(
         self,
         *,
         caller_service: str | None = None,
-    ) -> AnchorRecordResponse:
+    ) -> ChainHeadResponse:
         return await self.request_model(
-            "POST",
-            "/anchor",
-            AnchorRecordResponse,
-            headers=self._service_headers(caller_service),
+            "GET",
+            "/chain-head",
+            ChainHeadResponse,
+            headers=self._service_headers(caller_service or "anchor_writer"),
         )
 
     async def verify_ledger(self) -> VerifyLedgerResponse:
