@@ -1,12 +1,6 @@
-# Governed Banking Agents: Enforcing Identity, Step-Up Approvals, and Egress Outside the Model
+# Governed Banking Agents: One Platform for Multi-Turn Internal and Vendor Customer Service
 
-**Prompt guardrails and in-memory framework checkpoints (`interrupt_before`) cannot secure a bank when an LLM can pick the customer ID, hold approval state in orchestrator memory, or pass raw account data to vendor tools.** In a naive agent stack, a single prompt injection can close another customer's account (`ending 2001`), a retry can bypass a mandatory banker phone call-back (`409 Conflict`) before moving `$5,200.00`, or a third-party card vendor upgrade can silently widen personal-data access across every skill.
-
-This 15-container reference architecture enforces a deterministic zero-trust boundary around five polyglot A2A v1.0 agents (Google ADK, LangGraph, plain Python, and external TypeScript) across 7 `internal: true` Docker network zones:
-1. **Cryptographic Identity (`:3000` to `:8020`):** The web boundary signs Ed25519 session identity (`x-fs-identity`) while stripping `customer_id` and raw account numbers from every tool schema.
-2. **Two-Phase Execution (`:8000` to `:8020`):** Routine service forms (`0` model calls) and multi-turn chat (`prepare`, `approve`, `execute`) require single-use Ed25519 approval tokens (`x-fs-approval`) bound to the SHA-256 hash of canonical parameter values with `(jti, step)` idempotency.
-3. **Dual Egress & Four-Eyes Catalog (`:4000` & `:8030`):** Outbound calls exit only through the PII-masking model gateway (`:4000`) or per-skill vendor egress guard (`:8030`), backed by four-eyes catalog sign-off (`risk` + `coo`) and a 1-click key-revocation kill switch.
-4. **Tamper-Evident Audit (`:8010`):** An isolated, zero-delete Records service signs a 7-table SHA-256 hash chain, preserves `prompt_hash` across 90-day privacy purges, and verifies `100.0%` compliance (`0` unapproved mutations, `0` over-shared vendor fields) across `127` automated tests and live `gemini-3.8-flash` runs.
+**One bank platform for multi-turn customer service across internal and vendor agents, where code, not the agents, controls customer identity, sign-offs, outbound data, and the audit log.** Simple requests like freezing a card stay zero-model web forms, while multi-turn chats across four different agent stacks run under session-locked account handles, single-use step-up tokens, separate model and vendor allowlists, and signed audit logs that survive 90-day privacy purges.
 
 > **Synthetic Banking Fixture:** All scenarios run against *Springfield Savings*, a self-contained synthetic retail bank (`~4,000` customers, `12` staff; `0` cloud credentials required for offline execution).
 

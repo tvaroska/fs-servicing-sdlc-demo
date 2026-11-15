@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "fs-servicing"
 version = "0.2.0"
-description = "Zero-trust A2A v1.0 banking reference architecture: Ed25519 capability tokens, two-door PII egress, and 7-table signed audit chains across Google ADK, LangGraph, Python, and TypeScript."
+description = "One bank platform for multi-turn customer service across internal and vendor agents, where code, not the agents, controls customer identity, sign-offs, outbound data, and the audit log."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
