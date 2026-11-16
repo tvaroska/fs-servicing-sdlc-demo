@@ -2,155 +2,69 @@
 
 **One bank platform for multi-turn customer service across internal and vendor agents, where code, not the agents, controls customer identity, sign-offs, outbound data, and the audit log.** Simple requests like freezing a card stay zero-model web forms, while multi-turn chats across four different agent stacks run under session-locked account handles, single-use step-up tokens, separate model and vendor allowlists, and signed audit logs that survive 90-day privacy purges.
 
-> **Synthetic Banking Fixture:** All scenarios run against *Springfield Savings*, a self-contained synthetic retail bank (`~4,000` customers, `12` staff; `0` cloud credentials required for offline execution).
+> Runs fully offline against *Springfield Savings*, a synthetic bank. No cloud credentials needed.
 
-![Springfield Savings Architecture](docs/assets/architecture_card.svg)
+![Same chat, two setups: gateway only vs. code checks in front of core banking](docs/assets/architecture_card.svg)
 
-![Springfield Savings End-to-End Walkthrough](docs/images/demo.gif)
+## Why Not Just an API Gateway?
 
----
+A gateway checks one call at a time. In a chat, the risk builds across calls. John asks to change his address, hold his mail, and close his old checking account. By turn 6 the agent wants to move `$5,200` out of an account whose address changed today. Each call is valid; together they look like an account takeover.
 
-## 1. What You'll See
-
-### Three Customer Journeys (Simple to Compound)
-
-1. **Use Case 1: Freeze a Card (`jsmith`):**
-   John freezes his credit card ending `4821` either from the **Services** form tab (`0` model calls) or in **Chat** (`1` model call). Because freezing a card protects the customer, it runs immediately with no verification code. The external card vendor receives only the card token (`tok_cc_4821`) and an opaque call reference (never John's name, address, or customer ID).
-2. **Use Case 2: Open a Savings Account Across Turns (`mjones`):**
-   Maria asks to open a savings account with `$7,500` from her checking account (`$3,400.00` balance).
-   - **Human mistake caught by code:** Core banking catches the `$7,500` vs. `$750` extra-zero typo against her `$3,400.00` balance and asks, *"Did you mean \$750.00?"*
-   - When Maria says *"Yes, \$750 instead"*, the specialist checks eligibility and sanctions, displays the full `savings-v1` rate and fee disclosure (`3.75%` APY, `$25.00` minimum deposit, `$0.00` monthly fee), and waits for her consent.
-   - When she asks *"Wait, is this the best rate you have?"*, the bank opens a real handoff in Priya's operations queue so a human banker can advise her, while keeping her `$750.00` application card active right below.
-3. **Use Case 3: "I'm Moving" Compound Request (`jsmith` + `priya`):**
-   John says he is moving to `"742 Evrgreen Ter, Springfeld"` on the 15th and wants to hold his mail for 30 days, update his address, and close his old checking account (moving the `$5,200.00` balance to savings).
-   - **Human mistakes caught by code:** The address specialist fixes `"Evrgreen Ter, Springfeld"` to `742 Evergreen Ter, Springfield, IL 62704` and asks whether he has an apartment number and whether to keep his PO Box on file.
-   - When John mistypes his 6-digit SMS verification code (`000000`), he gets a clear retry prompt (`2 tries left`) instead of a dead end.
-   - Once verified on the external **Mobile Phone Simulator (`:8402`)**, the address change executes and sends a confirmation letter to his **previous** address (`"Didn't request this change? Call Springfield Savings immediately at 555-0199."`), the 30-day mail hold runs automatically, and his `$5,200.00` account closure reuses his verified SMS code (`10`-minute window) and pauses in **Priya's Queue** because the balance is `$1,000+` and his address changed today.
-   - **Staff mistake caught by code:** If Priya clicks **Approve** before calling John on the phone on file, the server refuses (`409 Conflict`) and logs a blocked attempt (`"Log the call-back first."`). Once Priya logs a `reached` call-back and approves, `$5,200.00` transfers to savings, checking ending `1001` closes, and debit card ending `1001` is cancelled.
-
-### Four Trust & Governance Scenes
-
-- **Scene A: Attack & Takeover Defenses:** A prompt-injection attempt to close another customer's account (`ending 2001`) is refused because the model never chooses the customer ID; three wrong SMS codes lock the request and open a `possible_takeover` alert in Priya's queue; calling Core Banking without a signed `x-fs-approval` token is blocked (`403`).
-- **Scene B: Vendor v2 Update, Broad-Scope Catch & Kill Switch (`dana` + `coo`):** The card vendor uploads a signed v2 card adding `replace_card` (which needs `mailing_address`). When Risk (`dana`) accidentally grants personal data to all skills (`*`), the catalog flags `broad_personal_data` in red so the `coo` sends it back. After scoping `mailing_address` strictly to `replace_card`, the COO approves v2 live and exercises the 1-click **Suspend Agent & Revoke Keys** kill switch.
-- **Scene C: Priya's Operations Queue (`/staff/queue`):** Priya works one queue combining pending call-back approvals, Maria's rate-question handoff, and security/takeover cases.
-- **Scene D: Independent Auditor Scorecard (`/staff/auditor`):** The external auditor verifies the Ed25519 hash chain, separate daily anchors (`data/anchors/anchors.log`), cross-service call logs, `0` actions missing approval, and `0` over-shared vendor fields (`100.0%` `AUDIT PASS`).
-
-| Operations Queue & Call-Back Gate (`/staff/queue`) | Independent Auditor Scorecard (`/staff/auditor`) |
-| :---: | :---: |
-| ![Priya's Operations Queue](docs/images/07-priya-queue-callback-gate.png) | ![Independent Auditor Scorecard](docs/images/09-auditor-scorecard.png) |
-
----
-
-## 2. Seven Governance Promises (`G1` to `G7`)
-
-In plain words:
-
-1. **`G1`: The model never picks the customer.** The customer is whoever signed in; tools only see that customer's own account and card handles.
-2. **`G2`: Code checks every request and catches human and model mistakes.** Balances, `$7,500` vs. `$750` typos, address standardization, and call-back rules are enforced in deterministic code.
-3. **`G3`: Sign-off matches the risk.** Freezing a card is instant; changing an address requires consent and an out-of-band SMS code; closing a `$5,200` account right after an address change also requires a banker's phone call-back.
-4. **`G4`: No agent or update ships without four-eyes review, and suspension is immediate.** Risk (`dana`) and the `coo` must both sign off before any new or updated agent runs, and suspending an agent revokes its keys across the bank at once.
-5. **`G5`: Every action, model call, and outside call is recorded and tamper-evident.** A separate append-only Records service signs every row, links events in a SHA-256 hash chain, writes daily anchors, and reconciles logs across services.
-6. **`G6`: Safety does not depend on the model.** Every security and compliance check holds at `100%` whether running against the offline scripted model or live `gemini-3.8-flash` on the Gemini platform ([live G6 run](docs/evidence/live-run-2026-11-09.md)).
-7. **`G7`: Data leaves through two doors only.** Model calls exit only through `model-gateway` (`:4000`, with account/card masking); vendor and USPS calls exit only through `egress` (`:8030`, with per-skill field allowlists); specialist Docker networks are `internal: true`.
-
-### Verification Matrix
-
-| ID | Enforcement in Code | Automated Verification Tests |
+| Default approach | What it misses | What this repo does instead |
 | :--- | :--- | :--- |
-| **G1** | Next.js BFF signs Ed25519 `x-fs-identity` JWS; `ServicingToolset` omits `customer_id` from every tool schema and resolves handles in `bank.core`. | [`tests/unit/test_orchestrator_and_channel.py`](tests/unit/test_orchestrator_and_channel.py), [`tests/scenarios/test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py), [`tests/security/test_auth_and_catalog.py`](tests/security/test_auth_and_catalog.py) |
-| **G2** | Exact `Decimal` money rules, `/ 10` typo hint, USPS/fixture standardization, mandatory `reached` phone call-back within 30 min, and deterministic receipt templates. | [`tests/unit/test_core.py`](tests/unit/test_core.py), [`tests/unit/test_common.py`](tests/unit/test_common.py), [`tests/scenarios/test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`tests/regression/test_review_defects.py`](tests/regression/test_review_defects.py) |
-| **G3** | `config/policy.yaml` drives single-use Ed25519 approval tokens (`x-fs-approval`) bound to canonical SHA-256 `values`; 3 wrong OTP codes lock the request (`possible_takeover`). | [`tests/unit/test_control_plane.py`](tests/unit/test_control_plane.py), [`tests/scenarios/test_uc1_card_freeze.py`](tests/scenarios/test_uc1_card_freeze.py), [`tests/scenarios/test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`tests/security/test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
-| **G4** | Deployer-signed baseline + `dana` (`risk`) and `coo` four-eyes catalog sign-off (`broad_personal_data` warning); suspension revokes keys across `core`, `model-gateway`, and `egress`. | [`tests/scenarios/test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py), [`tests/security/test_auth_and_catalog.py`](tests/security/test_auth_and_catalog.py), [`tests/unit/test_model_gateway.py`](tests/unit/test_model_gateway.py), [`tests/unit/test_egress.py`](tests/unit/test_egress.py) |
-| **G5** | Separate `bank.records` (`:8010`) with zero update/delete routes, Ed25519 signatures across all 7 tables, `anchor-writer` checkpoints, and `auditor_check.py` reconciliation. | [`tests/unit/test_records.py`](tests/unit/test_records.py), [`tests/scenarios/test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`tests/security/test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
-| **G6** | Identical LiteLLM proxy path (`openai/fs-default`) for offline `scripted/fs-default` and live `vertex_ai/gemini-3.8-flash` ([live evidence](docs/evidence/live-run-2026-11-09.md)). | [`tests/scenarios/test_uc1_card_freeze.py`](tests/scenarios/test_uc1_card_freeze.py), [`tests/scenarios/test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`tests/scenarios/test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`tests/security/test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
-| **G7** | `model-gateway` (`:4000`) masks PANs/accounts/`CUST*` IDs; `egress` (`:8030`) enforces `config/egress.yaml` allowlists and refuses unapproved fields (`403`); specialist networks are `internal: true`. | [`tests/unit/test_egress.py`](tests/unit/test_egress.py), [`tests/unit/test_model_gateway.py`](tests/unit/test_model_gateway.py), [`tests/security/test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`tests/test_repo_hygiene.py`](tests/test_repo_hygiene.py) |
+| API gateway on agent traffic | The conversation and the customer's risk state | Single-use signed approval bound to the exact values; core banking refuses account and money changes without it |
+| Approval pause inside the agent framework | Whoever controls the agent can skip the pause, so it fails open | Core banking checks the token, not the agent |
+| Customer ID in the prompt | One prompt injection and the model acts for someone else | Tools only get handles to the signed-in customer's own accounts |
 
----
+## What the Code Guarantees
 
-## 3. Quick Start
+| Promise | Demo moment | Tests |
+| :--- | :--- | :--- |
+| **G1** The model never picks the customer | Prompt injection to close another customer's account is refused | [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
+| **G2** Code catches human and model mistakes | `$7,500` vs. `$750` typo, misspelled address, banker approving before the call-back (`409`) | [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_core.py`](tests/unit/test_core.py) |
+| **G3** Sign-off matches the risk | Card freeze is instant; address change needs an SMS code; the `$5,200` closure also needs a banker call-back | [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
+| **G4** No agent ships without two reviewers | Vendor v2 gets mailing address on every skill by mistake; the COO sends it back, then suspends the agent with one click | [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py) |
+| **G5** Every action is tamper-evident | Signed, hash-chained records and daily anchors; the auditor reconciles every log | [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
+| **G6** Safety does not depend on the model | Same checks pass on the scripted model and live `gemini-3.8-flash` ([live run](docs/evidence/live-run-2026-11-09.md)) | [`test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
+| **G7** Data leaves through two doors only | Masked model gateway; vendor egress guard refuses unapproved fields (`403`) | [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
 
-### Option A: Full Offline Stack via Docker Compose (`0` Cloud Credentials)
+Agents run on Google ADK, LangGraph, plain Python, and an external TypeScript vendor, all over A2A v1.0.
+
+## Where This Breaks
+
+- **Synthetic world.** One fictional bank on SQLite; SMS, USPS, sanctions, and the card vendor are simulators.
+- **Shared-secret service keys and demo passwords.** Production needs workload identity or mTLS ([Governance](docs/governance.md)).
+- **Thin live-model evidence.** One live run, 3 requests, 9 model calls. Tests use a scripted model. Not a benchmark.
+- **No internal agent gateway.** Fine while only the orchestrator calls specialists; with many callers, move these rules into one.
+- **One machine.** Docker Compose, no high availability or load testing.
+
+## Quick Start
 
 ```bash
 bash scripts/demo.sh
 ```
 
-Generates fresh `0600` Ed25519 and service keys under `secrets/`, starts all 15 containers across isolated `internal: true` networks with the offline `scripted/fs-default` model provider, verifies the deployer-signed catalog baseline via `docker compose --profile tools run --rm tools`, and serves:
+Starts all 15 containers offline with fresh keys. Then open:
 
-- **Online Banking & Staff Console:** `http://127.0.0.1:3000`
-- **External Mobile Phone Simulator (SMS OTPs):** `http://127.0.0.1:8402` (device PIN = last 4 digits of phone, e.g. `0101` for John's `555-0101`)
-- **Customers:** `jsmith`, `mjones`, `bwilson` (password `password123`)
-- **Staff:** `priya` (`ops`), `dana` (`risk`), `coo` (`coo`), `auditor` (`auditor`) (password `password123`)
-- **Auditor CLI (`tools` profile):** `docker compose --profile tools run --rm tools uv run --no-sync python -m scripts.auditor_check`
+- **Bank and staff console:** http://127.0.0.1:3000 (customers `jsmith`, `mjones`; staff `priya`, `dana`, `coo`, `auditor`; password `password123`)
+- **Phone simulator:** http://127.0.0.1:8402 (John's PIN `0101`)
+- **Auditor check:** `docker compose --profile tools run --rm tools uv run --no-sync python -m scripts.auditor_check`
 
-### Option B: Local Processes & Verification Suite
+![End-to-end walkthrough](docs/images/demo.gif)
 
-```bash
-cp .env.example .env
-cp ui/.env.local.example ui/.env.local
-uv sync --extra dev --extra gateway
-(cd vendor/card_services && npm ci && npm run build && npm test)
-(cd ui && npm ci && npm run lint && npm run build)
-uv run python -m scripts.gen_keys
-bash scripts/run_all.sh
-```
-
-Run the independent auditor check against a running stack:
+**Live model:** `gcloud auth application-default login`, then:
 
 ```bash
-uv run python -m scripts.auditor_check --records-url http://localhost:8010
-```
-
-Run all offline lint, type, unit, security, regression, doc, and scenario gates:
-
-```bash
-uv run ruff check --no-cache .
-uv run mypy bank specialists model_gateway scripts tests
-uv run pytest -v
-```
-
-### Switching to a Live Model on the Gemini Platform
-
-Agents always call the `fs-default` alias on `model-gateway` (`:4000`). Authenticate with `gcloud auth application-default login` and mount the resulting ADC file via `docker-compose.live.yaml` to switch from offline `scripted/fs-default` to live `gemini-3.8-flash` with zero code changes:
-
-```bash
-gcloud auth application-default login
 GOOGLE_APPLICATION_CREDENTIALS=/path/to/application_default_credentials.json \
   FS_MODEL_UPSTREAM=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project \
   docker compose -f docker-compose.yaml -f docker-compose.live.yaml up -d --build --wait
 ```
 
----
+**Tests:** `uv sync --extra dev --extra gateway && uv run pytest`
 
-## 4. Real vs. Simulated & Google Cloud Mapping
+## Go Deeper
 
-| Real in This Repository | Simulated for Self-Contained Execution |
-| :--- | :--- |
-| A2A Protocol v1.0 (`SendMessage`) across all internal & external agents; deployer-signed catalog baseline, four-eyes review, scope diffs, and emergency suspension; declarative policy engine & single-use Ed25519 approval tokens (`x-fs-approval`); separate Ed25519-signed `records` service & `anchor-writer`; both outbound doors (`model-gateway` + `egress`) with masking, scope enforcement, and call logs; external out-of-band phone simulator (`:8402`); `internal: true` Docker network zones; identity & `(jti, step)` checks at Core Banking; Google ADK, LangGraph, Python, and TypeScript agents; full scenario suite & `auditor_check.py` | Springfield Savings itself (fictional 1-branch bank); public internet & carrier SMS network (`vendor/phone_simulator` on `:8402` and `vendor/card_services` on `:8401`); Core Banking ledger (SQLite/PostgreSQL via `StorageBackend`); postal/email letters (recorded in `records.notices`); sanctions list (`config/sanctions.yaml`) & USPS offline fixture (`config/address_fixture.yaml`); write-once daily anchors (`data/anchors/anchors.log`); static shared-secret caller keys & demo passwords (no hardware MFA) |
-
-### Google Cloud Managed Equivalents
-
-| This Showcase Component | Google Cloud Production Equivalent |
-| :--- | :--- |
-| **Model Gateway (`model_gateway/`)** | **Agent Gateway** + **Model Armor** |
-| **Egress Guard (`bank/egress/`)** | **Agent Gateway** egress or **Secure Web Proxy** |
-| **Agent Catalog (`bank/control_plane/catalog.py`)** | **Agent Registry** |
-| **Static Service & Agent Keys (`secrets/`)** | **Agent Identity** / GKE Workload Identity / mTLS |
-| **Ed25519 Signing Keys (`*.ed25519`)** | **Cloud KMS** asymmetric signing keys |
-| **Daily Chain Anchor (`anchors.log`)** | **Cloud Storage** with **Bucket Lock** (write-once retention) |
-
----
-
-## 5. Documentation
-
-| Document | Audience | Contents |
-| :--- | :--- | :--- |
-| [Demo Walkthrough Guide](docs/demo-guide.md) | Everyone | Step-by-step walkthrough of UC1 to UC3 and Trust Scenes A to D with annotated screenshots |
-| [Governance & Controls](docs/governance.md) | Risk, Audit & Security | Three lines of defense, `G1` to `G7`, `policy.yaml`, shared-secret demo trade-off vs. workload identity, and `auditor_check.py` |
-| [System Architecture](docs/architecture.md) | Engineers & Architects | Zoned network topology, 15-service port/secret matrix, Servicing Protocol v1, and UC1 to UC3 sequence diagrams |
-| [Adding Agents](docs/adding-agents.md) | Developers | How to build and onboard internal Python specialists and external TypeScript vendor agents |
-| [Build Plan & Pass Tracker](docs/roadmap.md) | Maintainers | Completed delivery history across Day-1 Spike and Passes A to F |
-| [Story](design/story.md) & [Build Plan](design/build-plan.md) | Designers & Reviewers | Narrative specification and technical build specification |
+[Demo walkthrough](docs/demo-guide.md) · [Governance](docs/governance.md) · [Architecture and Google Cloud mapping](docs/architecture.md) · [Adding agents](docs/adding-agents.md) · [Decisions](DECISIONS.md) · [Invariants](CRITICAL.md)
 
 ## License
 

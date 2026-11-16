@@ -248,7 +248,22 @@ sequenceDiagram
 
 ---
 
-## 4. Storage, Persistence & Observability
+## 4. Real vs. Simulated & Google Cloud Mapping
+
+| Real in This Repository | Simulated for Self-Contained Execution |
+| :--- | :--- |
+| A2A Protocol v1.0 (`SendMessage`) across all internal and external agents; deployer-signed catalog baseline, four-eyes review, scope diffs, and emergency suspension; declarative policy engine and single-use Ed25519 approval tokens (`x-fs-approval`); separate Ed25519-signed `records` service and `anchor-writer`; both outbound doors (`model-gateway` + `egress`) with masking, scope enforcement, and call logs; `internal: true` Docker network zones; identity and `(jti, step)` checks at Core Banking; Google ADK, LangGraph, Python, and TypeScript agents; full scenario suite and `auditor_check.py` | Springfield Savings itself (fictional 1-branch bank); public internet and carrier SMS network (`vendor/phone_simulator` on `:8402` and `vendor/card_services` on `:8401`); Core Banking ledger (SQLite/PostgreSQL via `StorageBackend`); postal/email letters (recorded in `records.notices`); sanctions list (`config/sanctions.yaml`) and USPS offline fixture (`config/address_fixture.yaml`); write-once daily anchors (`data/anchors/anchors.log`); static shared-secret caller keys and demo passwords (no hardware MFA) |
+
+| This Showcase Component | Google Cloud Production Equivalent |
+| :--- | :--- |
+| **Model Gateway (`model_gateway/`)** | **Agent Gateway** + **Model Armor** |
+| **Egress Guard (`bank/egress/`)** | **Agent Gateway** egress or **Secure Web Proxy** |
+| **Agent Catalog (`bank/control_plane/catalog.py`)** | **Agent Registry** |
+| **Static Service & Agent Keys (`secrets/`)** | **Agent Identity** / GKE Workload Identity / mTLS |
+| **Ed25519 Signing Keys (`*.ed25519`)** | **Cloud KMS** asymmetric signing keys |
+| **Daily Chain Anchor (`anchors.log`)** | **Cloud Storage** with **Bucket Lock** (write-once retention) |
+
+## 5. Storage, Persistence & Observability
 
 - **Dialect-Agnostic Storage (`bank/common/store.py`):** Every stateful service (`records`, `control_plane`, `core`, `channel`) uses a `StorageBackend` `Protocol` implemented by `InMemoryBackend` and `SqlBackend` on **SQLAlchemy 2.0 Core** (`Table`, `select`, `insert`, `update`, `delete` over async connection pools, zero ORM `relationship()` magic). Every unit and scenario test runs parameterized across both `memory` and file-backed `sqlite`.
 - **Correlation & Telemetry:** One `request_id` (`req_<ulid>`) and `conversation_id` (`conv_<ulid>`) tie together channel turns, ADK/LangGraph executions, model calls (`x-litellm-spend-logs-metadata`), core banking receipts (`x-fs-request-id`), and audit events. External calls substitute `vcall_<ulid>` at `bank.egress` so internal IDs never cross the boundary. OpenTelemetry (`OTEL_EXPORTER=none|console|otlp`) defaults to `none` for zero-credential offline execution.

@@ -51,7 +51,7 @@ uv run python -m scripts.auditor_check --records-url http://localhost:8010
 
 ## 3. Documentation Map
 
-- [`README.md`](README.md) — Story-first overview, Swiss architecture card, 3 use cases + 4 trust scenes, 7 promises linked to tests (`G1`–`G7`), quick start, real vs. simulated table, and Google Cloud mapping
+- [`README.md`](README.md) — ~700-word front page: locked 1-sentence identity, 16:9 gateway-vs-platform contrast card, "Why not just an API gateway?" table, 7 promises linked to tests (`G1`–`G7`), "Where this breaks" limits, and quick start (real vs. simulated + Google Cloud mapping live in `docs/architecture.md` §4)
 - [`CRITICAL.md`](CRITICAL.md) — Six non-negotiable security, governance, and hygiene invariants (`<= 5 KB`)
 - [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-012`, `<= 25 KB`)
 - [`docs/governance.md`](docs/governance.md) — Governance promises, declarative policy, catalog dual-approval, two outbound doors, shared-secret demo trade-off, and auditor check
