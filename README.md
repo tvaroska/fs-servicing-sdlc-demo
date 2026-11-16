@@ -1,6 +1,6 @@
-# Governed Banking Agents: One Platform for Multi-Turn Internal and Vendor Customer Service
+# Governed Banking Agents: The Takeover No Single Call Shows
 
-**One bank platform for multi-turn customer service across internal and vendor agents, where code, not the agents, controls customer identity, sign-offs, outbound data, and the audit log.** Simple requests like freezing a card stay zero-model web forms, while multi-turn chats across four different agent stacks run under session-locked account handles, single-use step-up tokens, separate model and vendor allowlists, and signed audit logs that survive 90-day privacy purges.
+John changes his address, holds his mail, then asks to close his old checking account. A gateway sees each call as valid, but by turn 6 the agent is moving $5,200 out of an account whose address changed today. Core banking won't release it until a banker calls back and signs off on those exact values.
 
 > Runs fully offline against *Springfield Savings*, a synthetic bank. No cloud credentials needed.
 
@@ -8,7 +8,7 @@
 
 ## Why Not Just an API Gateway?
 
-A gateway checks one call at a time. In a chat, the risk builds across calls. John asks to change his address, hold his mail, and close his old checking account. By turn 6 the agent wants to move `$5,200` out of an account whose address changed today. Each call is valid; together they look like an account takeover.
+A gateway checks one call at a time, and in a chat the risk builds across calls. Where one call is the whole job, keep it simple: a card freeze here is a plain web form with no model.
 
 | Default approach | What it misses | What this repo does instead |
 | :--- | :--- | :--- |
