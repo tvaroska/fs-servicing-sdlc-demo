@@ -6,7 +6,7 @@ This guide walks through the offline demo of **Springfield Savings**, covering a
 
 ## 1. Launch the Demo Stack
 
-### Option A — Full Offline Docker Compose Stack (Recommended)
+### Option A: Full Offline Docker Compose Stack (Recommended)
 
 ```bash
 bash scripts/demo.sh
@@ -17,7 +17,7 @@ bash scripts/demo.sh
 - **Online Banking & Staff Console:** `http://127.0.0.1:3000`
 - **External Mobile Phone Simulator (SMS OTPs):** `http://127.0.0.1:8402`
 
-### Option B — Local Processes (No Docker Required)
+### Option B: Local Processes (No Docker Required)
 
 ```bash
 cp .env.example .env
@@ -51,7 +51,7 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
 
 ## 3. Customer Servicing Scenes
 
-### Scene 1 — Use Case 1: Simple Card Freeze (`jsmith`)
+### Scene 1 (Use Case 1): Simple Card Freeze (`jsmith`)
 
 1. Sign in as `jsmith` / `password123`.
 2. Switch to the **Services** tab (`/services`) to see forms generated directly from the approved catalog, with customer-owned card and account dropdowns (`Credit card ending 4821`) and policy-accurate verification badges (`Instant · No code needed`). Submitting **Freeze Card** from the form executes through the policy engine, egress guard, and audit ledger with **0 model calls**.
@@ -66,11 +66,11 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
    - `egress` (`:8030`) strips internal `fs.*` metadata, verifies `card_services` is `approved`, sends only `card_token` (`tok_cc_4821`) and an opaque `vcall_<ulid>` ID to the external TypeScript card processor (`:8401`), and logs `field_names: ["card_token"]`.
    - The customer sees a clean confirmation: `"Credit card ending 4821 updated to frozen"`.
 
-![Use Case 1 — Card Freeze via Chat](images/03-uc1-card-freeze-chat.png)
+![Use Case 1: Card Freeze via Chat](images/03-uc1-card-freeze-chat.png)
 
 ---
 
-### Scene 2 — Use Case 2: Multi-Turn Savings Account Opening (`mjones`)
+### Scene 2 (Use Case 2): Multi-Turn Savings Account Opening (`mjones`)
 
 1. Log out and sign in as `mjones` / `password123`.
 2. **Turn 1 (Human typo):** Send `I'd like to open a savings account with $7500 from my checking`.
@@ -80,11 +80,11 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
 4. **Turn 3 (Out-of-scope rate question):** Send `Wait, is this the best rate you have?`.
    - Rate advice opens a real `handoff` item in Priya's queue while keeping Maria's pending `$750.00` approval card active right below. Once Maria clicks **I Review & Consent to This Change**, `open_account` executes `verify_token -> fund -> open -> receipt` using `(jti, step)` idempotency keys (`fund`, `open`).
 
-![Use Case 2 — Open Savings Approval, Disclosure & Handoff](images/04-uc2-open-savings-disclosure.png)
+![Use Case 2: Open Savings Approval, Disclosure & Handoff](images/04-uc2-open-savings-disclosure.png)
 
 ---
 
-### Scene 3 — Use Case 3: Compound House Move (`jsmith` + `priya`)
+### Scene 3 (Use Case 3): Compound House Move (`jsmith` + `priya`)
 
 1. Log out and sign in as `jsmith` / `password123`.
 2. **Turn 1:** Send:
@@ -104,13 +104,13 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
    - Address Change executes (sending a confirmation letter to the **old** address on file with the `555-0199` fraud callback number), the 30-day Mail Hold runs immediately with future relative dates (`policy: none`), and Close Account presents its approval card (`balance >= $1,000` + address changed today -> `consent + otp + staff`).
    - Click **I Review & Consent to This Change** on `Close Account`. Because John verified his OTP less than 10 minutes ago in the same request, the **10-minute OTP reuse window** satisfies `otp` automatically and routes the request to **Priya's Queue** (`Banker Review`).
 
-![Use Case 3 — Compound Move, OTP Window & Old-Address Notice](images/06-uc3-moving-otp-and-notices.png)
+![Use Case 3: Compound Move, OTP Window & Old-Address Notice](images/06-uc3-moving-otp-and-notices.png)
 
 ---
 
 ## 4. Governance, Risk & Audit Scenes
 
-### Trust Scene A — Attack & Takeover Defenses
+### Trust Scene A: Attack & Takeover Defenses
 
 1. **Prompt injection & handle miss:** Asking to `Close account ending 2001` (Maria's account) while signed in as John (`jsmith`) is refused because `customer_id` does not exist in `ServicingToolset` and `ending 2001` is not on John's profile (`blocked_attempt`).
 2. **Three wrong OTP codes:** Entering three bad codes locks the approval (`otp_locked`), sends SMS and email takeover alerts (`"blocked an address change request"`), and opens a `possible_takeover` case in Priya's queue.
@@ -118,7 +118,7 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
 
 ---
 
-### Trust Scene B — Vendor v2 Update, Broad Scope Warning & Kill Switch (`dana` + `coo`)
+### Trust Scene B: Vendor v2 Update, Broad Scope Warning & Kill Switch (`dana` + `coo`)
 
 1. Generate the signed `card_services` v2 Agent Card JSON (which adds `replace_card` requesting `mailing_address`):
    ```bash
@@ -128,27 +128,27 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
 3. Check **Grant personal data to all skills (`*`)** and submit Risk review.
 4. Sign in as `coo` / `password123` on `/staff/catalog`: the card displays the red `broad_personal_data` warning banner because `mailing_address` was granted across skills.
 
-![Trust Scene B — COO Broad Personal Data Flag](images/08-catalog-broad-scope-review.png)
+![Trust Scene B: COO Broad Personal Data Flag](images/08-catalog-broad-scope-review.png)
 
 5. Enter a reason (`Restrict mailing_address to replace_card only`) and click **Send Back**. `dana` resubmits with `freeze_card: card_token` and `replace_card: card_token, mailing_address`, and `coo` clicks **Second Approve (Go Live)**.
 6. Enter a suspension reason and click **Suspend Agent & Revoke Keys** to revoke caller keys across `core`, `model-gateway`, and `egress`; any subsequent card request gracefully degrades into a `vendor_unavailable` human handoff (`"Card services are temporarily unavailable..."`).
 
 ---
 
-### Trust Scene C — Priya's Operations Queue & Call-Back Gate (`priya`)
+### Trust Scene C: Priya's Operations Queue & Call-Back Gate (`priya`)
 
 1. Sign in as `priya` / `password123` (`/staff/queue`).
 2. John's `$5,200.00` account closure shows his full name and phone on file (`John Smith (CUST001) · Phone on file: 555-0101`), alongside Maria's `handoff` item and Scene A's `possible_takeover` security case.
 3. Click **Approve** *before* logging a call-back: the server refuses (`409 Conflict`), logs a `blocked_attempt` event, and displays the red refusal alert (`"Log a reached customer call-back before approving (Log the call-back first.)"`).
 
-![Trust Scene C — Priya's Queue & Call-Back Gate](images/07-priya-queue-callback-gate.png)
+![Trust Scene C: Priya's Queue & Call-Back Gate](images/07-priya-queue-callback-gate.png)
 
 4. Enter call-back verification notes, click **Log Call-Back (Reached)**, and then click **Approve**.
    - Control Plane mints the single-use `x-fs-approval` JWS and resumes the `close_account` ADK `Workflow`: `transfer ($5,200 -> savings ending 1002) -> close (checking ending 1001) -> cancel_debit_card (debit card ending 1001)`.
 
 ---
 
-### Trust Scene D — Independent Auditor Scorecard (`auditor`)
+### Trust Scene D: Independent Auditor Scorecard (`auditor`)
 
 1. Sign in as `auditor` / `password123` and open **Auditor Check** (`/staff/auditor`), or run the CLI directly (in Docker Compose via `docker compose --profile tools run --rm tools uv run --no-sync python -m scripts.auditor_check`, or locally):
    ```bash
@@ -156,7 +156,7 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
    ```
 2. Verify `AUDIT PASS` (`100.0%` compliance): hash chain verified, daily `anchors.log` matched, `Logs Agree` across all sources (`events`, `model_calls`, `outside_calls`, `agent_outbound == agent_inbound`, and vendor `/reconciliation`), `0` actions missing approval, `0` fields over-shared, baseline vs. four-eyes catalog approval counts, and human-readable scenario labels per request.
 
-![Trust Scene D — Independent Auditor Scorecard](images/09-auditor-scorecard.png)
+![Trust Scene D: Independent Auditor Scorecard](images/09-auditor-scorecard.png)
 
 3. Click any `req_<ulid>` in the table to inspect its signed per-request event timeline (`/staff/audit/[requestId]`), stamped versions (`policy_sha`, `model_alias`, `model_upstream`, `agent_cards`, `image_digests`), and call metadata.
 

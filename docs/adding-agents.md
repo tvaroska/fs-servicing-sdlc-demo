@@ -72,7 +72,7 @@ Your specialist returns a `DataPart` matching `ServiceResult` (`bank/common/serv
    - Compute canonical JCS/sorted-key JSON of the `AgentCard` (excluding `signatures`) and attach an A2A v1.0 `AgentCardSignature` (`protected`, `signature`) under `card.signatures` (see [`vendor/card_services/src/card.ts`](../vendor/card_services/src/card.ts)).
 2. **Authenticate Bank Egress Calls & Expose `/reconciliation`:**
    - Require the shared vendor credential on inbound A2A calls (`Authorization: Bearer <credential>` attached by `bank/egress`).
-   - Store state against opaque tokens (`card_token`, `vcall_<ulid>`) — never accept raw PANs or bank `customer_id`s.
+   - Store state against opaque tokens (`card_token`, `vcall_<ulid>`); never accept raw PANs or bank `customer_id`s.
    - Expose a read-only reconciliation summary (`GET /reconciliation`) so `scripts/auditor_check.py` (routing via `bank/egress`) can cross-check bank records against vendor state.
 3. **Allowlist the Route in `config/egress.yaml`:**
    - Add the vendor destination and permitted callers (`orchestrator`, `auditor`) in [`config/egress.yaml`](../config/egress.yaml). Any unlisted destination or unapproved field is refused with `403` and recorded as `blocked_attempt`.

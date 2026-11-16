@@ -91,7 +91,7 @@ flowchart TB
 | `orchestrator` | `8100` | Google ADK (`LlmAgent`) | `core`, `sp_address`, `sp_mailhold`, `sp_open`, `sp_close` | `services/orchestrator.yaml`, `web_identity.ed25519.pub`, `control_plane_approval.ed25519.pub`, `card_vendor.ed25519.pub` |
 | `control-plane` | `8000` | FastAPI + SQLAlchemy Core | `core` | `control_plane_approval.ed25519` (`.pub`), `web_identity.ed25519.pub`, `card_vendor.ed25519.pub`, `deployer.ed25519.pub`, `otp_hmac.key`, key manifests |
 | `records` | `8010` | FastAPI + SQLAlchemy Core | `core`, `sp_address`, `sp_mailhold`, `sp_open`, `sp_close` | `records_signing.ed25519` (`.pub`), `anchor_writer.ed25519.pub`, `web_identity.ed25519.pub`, `customer_hmac.key`, `service_keys.yaml`, `agent_keys.yaml`, `data/anchors:ro` |
-| `anchor-writer` | — | Python daemon (`scripts.anchor_writer`) | `core` | `anchor_writer.ed25519` (`.pub`), `records_signing.ed25519.pub`, `services/anchor_writer.yaml`, `data/anchors` |
+| `anchor-writer` | none | Python daemon (`scripts.anchor_writer`) | `core` | `anchor_writer.ed25519` (`.pub`), `records_signing.ed25519.pub`, `services/anchor_writer.yaml`, `data/anchors` |
 | `core` | `8020` | FastAPI + SQLAlchemy Core | `core`, `sp_address`, `sp_mailhold`, `sp_open`, `sp_close` | `services/core.yaml`, `agent_keys.yaml`, `web_identity.ed25519.pub`, `control_plane_approval.ed25519.pub` |
 | `model-gateway` | `4000` | LiteLLM Proxy (`CustomLLM`) | `internet`, `core`, `sp_address` | `model_keys.yaml`, `services/model_gateway.yaml` |
 | `egress` | `8030` | FastAPI + `httpx` | `internet`, `core`, `sp_address` | `egress_keys.yaml`, `services/egress.yaml`, `.ed25519.pub` keys |
@@ -119,7 +119,7 @@ Every specialist invocation sends a `ServicingPayload` (`mode`, `skill`, `values
 
 ## 3. Use Case Sequence Diagrams
 
-### 3.1 Use Case 1 — Simple Card Freeze (Form `0` Model Calls vs. Chat `1` Model Call)
+### 3.1 Use Case 1: Simple Card Freeze (Form `0` Model Calls vs. Chat `1` Model Call)
 
 ```mermaid
 sequenceDiagram
@@ -154,7 +154,7 @@ sequenceDiagram
     CH-->>UI: Status completed + receipt
 ```
 
-### 3.2 Use Case 2 — Multi-Turn Open Savings Account (`$7500` Typo, Disclosure & Handoff)
+### 3.2 Use Case 2: Multi-Turn Open Savings Account (`$7500` Typo, Disclosure & Handoff)
 
 ```mermaid
 sequenceDiagram
@@ -200,7 +200,7 @@ sequenceDiagram
     OR-->>M: Deterministic new-account receipt (savings ending 2002, $750.00)
 ```
 
-### 3.3 Use Case 3 — Compound House Move (`plan_order`, OTP Retry & Call-Back Gate)
+### 3.3 Use Case 3: Compound House Move (`plan_order`, OTP Retry & Call-Back Gate)
 
 ```mermaid
 sequenceDiagram

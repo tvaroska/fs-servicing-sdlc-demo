@@ -75,12 +75,12 @@ Every policy decision stamps `policy_sha` into the audit ledger (`versions.polic
 `scripts/gen_keys.py` generates fresh random Ed25519 keypairs (`0600` permissions) and per-service key manifests under `secrets/` (gitignored; loaders fail closed with `MissingKeyMaterialError` if absent):
 
 - **Asymmetric Ed25519 signing keys (verifier holds public `.ed25519.pub` only):**
-  - `web_identity.ed25519` — signed by `ui` BFF; verified via `.pub` by `channel`, `control_plane`, `records`, `core`, and specialists.
-  - `control_plane_approval.ed25519` — signed by `control_plane`; verified via `.pub` by `core` and specialists.
-  - `records_signing.ed25519` — signed by `records`; verified via `.pub` by `records` `/verify`, `anchor-writer`, and `auditor_check.py`.
-  - `anchor_writer.ed25519` — signed by `anchor-writer`; verified via `.pub` by `records` `/verify` and `auditor_check.py`.
-  - `deployer.ed25519` — signs the initial baseline catalog manifest (`catalog_baseline_approved`); verified via `deployer.ed25519.pub` by `control_plane` and `auditor_check.py`.
-  - `card_vendor.ed25519` — signed by `vendor/card_services`; verified via `card_vendor.ed25519.pub` (`config/vendors.yaml`).
+  - `web_identity.ed25519`: signed by `ui` BFF; verified via `.pub` by `channel`, `control_plane`, `records`, `core`, and specialists.
+  - `control_plane_approval.ed25519`: signed by `control_plane`; verified via `.pub` by `core` and specialists.
+  - `records_signing.ed25519`: signed by `records`; verified via `.pub` by `records` `/verify`, `anchor-writer`, and `auditor_check.py`.
+  - `anchor_writer.ed25519`: signed by `anchor-writer`; verified via `.pub` by `records` `/verify` and `auditor_check.py`.
+  - `deployer.ed25519`: signs the initial baseline catalog manifest (`catalog_baseline_approved`); verified via `deployer.ed25519.pub` by `control_plane` and `auditor_check.py`.
+  - `card_vendor.ed25519`: signed by `vendor/card_services`; verified via `card_vendor.ed25519.pub` (`config/vendors.yaml`).
 - **Static caller credentials (shared secrets in this demo):**
   - Service keys (`secrets/service_keys.yaml` and scoped `secrets/services/<svc>.yaml`), internal agent keys (`secrets/agent_keys.yaml`), model gateway keys (`secrets/model_keys.yaml`), and egress keys (`secrets/egress_keys.yaml`) are **shared secrets** in this local and Docker Compose showcase. Because they are symmetric shared secrets, verifying services (`records`, `core`, `control-plane`, `model-gateway`, and `egress`) hold the callers' shared keys to authenticate inbound requests, while each specialist container mounts only its own scoped `secrets/services/<name>.yaml` bundle.
   - **Production equivalent:** Replace static shared-secret YAML manifests with cryptographic **workload identity** (GKE Workload Identity Federation / Cloud Run OIDC service identity / Google Cloud Agent Identity) or **mutual TLS (mTLS)** backed by SPIFFE/Cloud KMS so verifiers validate short-lived asymmetric workload certificates without holding caller secret material.
