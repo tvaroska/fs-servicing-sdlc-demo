@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="100%" role="img" aria-labelledby="hero-title hero-desc">
-  <title id="hero-title">Gateway only versus this platform</title>
-  <desc id="hero-desc">With only a gateway, turn 6 of a chat closes a 5,200 dollar account with no call-back. In this platform, agents cannot reach core banking except through code checks for identity, sign-off, and outbound data, every step lands in a signed audit log, and turn 6 is held for a banker call-back.</desc>
+  <title id="hero-title">Rules in the agent versus rules in code</title>
+  <desc id="hero-desc">With the rules in the agent, turn 6 of a chat closes a 5,200 dollar account with no call-back. With the rules in code, agents cannot reach core banking except through code checks for identity, sign-off, and outbound data, every step lands in a signed audit log, and turn 6 is held for a banker call-back.</desc>
 
   <rect x="0" y="0" width="1600" height="900" fill="#F8FAFC"/>
   <rect x="16" y="16" width="1568" height="868" rx="16" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.5"/>
 
-  <!-- Left: gateway only -->
+  <!-- Left: rules in the agent -->
   <rect x="48" y="48" width="480" height="804" rx="14" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="2"/>
-  <text x="288" y="112" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="32" font-weight="800" letter-spacing="2" fill="#475569">GATEWAY ONLY</text>
+  <text x="288" y="112" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="28" font-weight="800" letter-spacing="2" fill="#475569">RULES IN THE AGENT</text>
 
   <g fill="#CBD5E1">
     <circle cx="118" cy="176" r="11"/><circle cx="182" cy="176" r="11"/><circle cx="246" cy="176" r="11"/>
@@ -23,8 +23,7 @@
   <polygon points="276,382 300,382 288,400" fill="#64748B"/>
 
   <rect x="128" y="402" width="320" height="140" rx="12" fill="#E2E8F0" stroke="#94A3B8" stroke-width="2.5"/>
-  <text x="288" y="462" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="40" font-weight="800" fill="#334155">Gateway</text>
-  <text x="288" y="508" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="28" font-weight="600" fill="#475569">checks each call</text>
+  <text x="288" y="485" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="36" font-weight="800" fill="#334155">Prompt rules</text>
 
   <line x1="288" y1="542" x2="288" y2="580" stroke="#64748B" stroke-width="4"/>
   <polygon points="276,578 300,578 288,596" fill="#64748B"/>
@@ -35,9 +34,9 @@
   <text x="288" y="772" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="32" font-weight="800" fill="#B91C1C">Turn 6: $5,200 closure,</text>
   <text x="288" y="814" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="32" font-weight="800" fill="#B91C1C">no call-back</text>
 
-  <!-- Right: this platform -->
+  <!-- Right: rules in code -->
   <rect x="560" y="48" width="992" height="804" rx="14" fill="#FFFFFF" stroke="#2563EB" stroke-width="3"/>
-  <text x="1056" y="112" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="32" font-weight="800" letter-spacing="2" fill="#1D4ED8">THIS PLATFORM</text>
+  <text x="1056" y="112" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, sans-serif" font-size="32" font-weight="800" letter-spacing="2" fill="#1D4ED8">RULES IN CODE</text>
 
   <g fill="#BFDBFE">
     <circle cx="720" cy="176" r="11"/><circle cx="820" cy="176" r="11"/><circle cx="920" cy="176" r="11"/>

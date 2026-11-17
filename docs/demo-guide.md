@@ -29,6 +29,16 @@ uv run python -m scripts.gen_keys
 bash scripts/run_all.sh
 ```
 
+### Option C: Live Model on the Gemini Platform
+
+Agents always call the `fs-default` alias on `model-gateway`. Authenticate with `gcloud auth application-default login`, then mount the ADC file to switch from the offline scripted model to live `gemini-3.8-flash` with no code changes:
+
+```bash
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/application_default_credentials.json \
+  FS_MODEL_UPSTREAM=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project \
+  docker compose -f docker-compose.yaml -f docker-compose.live.yaml up -d --build --wait
+```
+
 ---
 
 ## 2. Demo Accounts
