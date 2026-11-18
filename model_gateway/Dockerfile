@@ -15,4 +15,4 @@ ENV PYTHONPATH=/app \
     NO_OPENAPI=True
 EXPOSE 4000
 
-CMD ["uv", "run", "--no-sync", "litellm", "--config", "/app/model_gateway/config.yaml", "--host", "0.0.0.0", "--port", "4000"]
+CMD ["sh", "-c", "export LITELLM_MASTER_KEY=\"${LITELLM_MASTER_KEY:-sk-$(uv run --no-sync python -c 'import secrets; print(secrets.token_hex(32))')}\" && exec uv run --no-sync litellm --config /app/model_gateway/config.yaml --host 0.0.0.0 --port 4000"]

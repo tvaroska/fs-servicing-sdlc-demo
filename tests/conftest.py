@@ -7,6 +7,7 @@ import atexit
 import contextlib
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -321,6 +322,7 @@ async def running_litellm_proxy_subprocess(
         "FS_MODEL_LOCATION": "us-central1",
         "FS_RECORDS_URL": rec_url,
         "FS_CONTROL_PLANE_URL": cp_url,
+        "LITELLM_MASTER_KEY": os.environ.get("LITELLM_MASTER_KEY") or f"sk-{secrets.token_hex(32)}",
     }
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as log_fh:
         proc = subprocess.Popen(

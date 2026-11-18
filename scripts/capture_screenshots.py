@@ -15,6 +15,7 @@ import importlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -722,6 +723,9 @@ def run_capture() -> None:
                     "FS_MODEL_LOCATION": "us-central1",
                     "NO_DOCS": "True",
                     "NO_OPENAPI": "True",
+                    "LITELLM_MASTER_KEY": (
+                        os.environ.get("LITELLM_MASTER_KEY") or f"sk-{secrets.token_hex(32)}"
+                    ),
                 },
             )
             _wait_http_ok("http://localhost:4000/health/liveliness", log_file=l_mg)

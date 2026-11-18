@@ -33,7 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gateway = [
-    "litellm[proxy]==1.97.0",
+    "litellm[proxy]>=1.110.0,<2",
 ]
 dev = [
     "pytest>=8.0",
