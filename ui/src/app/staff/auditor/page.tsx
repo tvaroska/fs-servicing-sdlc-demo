@@ -50,8 +50,28 @@ export default function StaffAuditorPage() {
       router.push("/");
       return;
     }
-    void loadReport();
-  }, [session, router, loadReport]);
+    let cancelled = false;
+    fetchAuditorCheck()
+      .then((data) => {
+        if (cancelled) return;
+        setReport(data);
+        setError("");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Failed to run auditor compliance check"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, router]);
 
   if (!session || session.kind !== "staff") return null;
 

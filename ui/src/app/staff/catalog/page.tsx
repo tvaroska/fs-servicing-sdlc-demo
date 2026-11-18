@@ -79,9 +79,27 @@ export default function StaffCatalogPage() {
       router.push("/");
       return;
     }
-    void loadCatalog();
+    let cancelled = false;
+    fetchCatalogEntries()
+      .then((data) => {
+        if (cancelled) return;
+        setEntries(data);
+        setError("");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error ? err.message : "Failed to load catalog entries"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     const timer = setInterval(loadCatalog, 4000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [session, router, loadCatalog]);
 
   if (!session || session.kind !== "staff") return null;

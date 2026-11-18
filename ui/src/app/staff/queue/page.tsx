@@ -60,9 +60,27 @@ export default function StaffQueuePage() {
       router.push("/");
       return;
     }
-    void loadQueue();
+    let cancelled = false;
+    fetchStaffQueue()
+      .then((data) => {
+        if (cancelled) return;
+        setQueue(data);
+        setError("");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error ? err.message : "Failed to load staff queue"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     const timer = setInterval(() => void loadQueue(), 3000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [session, router, loadQueue]);
 
   if (!session || session.kind !== "staff") return null;
