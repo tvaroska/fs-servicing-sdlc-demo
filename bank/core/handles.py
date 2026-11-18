@@ -38,11 +38,14 @@ async def get_customer_handles(
     for acc in accounts:
         if acc.get("status") != "open":
             continue
+        last4 = str(acc["account_id"]).split("-")[-1]
         handle = format_account_handle(str(acc["type"]), str(acc["account_id"]))
         account_handles[handle] = {
             "handle": handle,
             "account_id": acc["account_id"],
             "type": acc["type"],
+            "last4": last4,
+            "status": str(acc["status"]),
             "balance": acc["balance"],
             "debit_card_token": acc.get("debit_card_token"),
         }
@@ -85,8 +88,15 @@ async def resolve_customer_account(
     for acc in accounts:
         handle = format_account_handle(str(acc["type"]), str(acc["account_id"])).lower()
         digits = str(acc["account_id"]).split("-")[-1].lower()
-        if normalized in {handle, digits, str(acc["type"]).lower()}:
+        if normalized in {handle, digits}:
             return acc
+    type_matches = [
+        acc
+        for acc in accounts
+        if acc.get("status") == "open" and str(acc["type"]).lower() == normalized
+    ]
+    if len(type_matches) == 1:
+        return type_matches[0]
     return None
 
 

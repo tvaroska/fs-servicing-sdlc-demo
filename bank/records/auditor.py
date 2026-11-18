@@ -364,7 +364,7 @@ def _check_catalog_governance(
     missing: list[str] = []
     baseline_approvals: list[dict[str, Any]] = []
     four_eyes_approvals: list[dict[str, Any]] = []
-    latest_baseline: dict[str, tuple[str, str, int]] = {}
+    first_baseline: dict[str, tuple[str, str, int]] = {}
     latest_review: dict[str, tuple[str, str, str, int]] = {}
     fe_pairs: dict[str, set[tuple[str, str]]] = {}
     fe_seq: dict[tuple[str, str, str], int] = {}
@@ -380,7 +380,14 @@ def _check_catalog_governance(
                 missing.append(f"catalog_baseline_approved at seq={seq} non-deployer {actor_id!r}")
             baseline_approvals.append({**base_row, "actor": actor_id})
             if ag:
-                latest_baseline[ag] = (c_sha, i_dig, seq)
+                prior_base = first_baseline.get(ag)
+                if prior_base is None:
+                    first_baseline[ag] = (c_sha, i_dig, seq)
+                elif (c_sha, i_dig) != (prior_base[0], prior_base[1]):
+                    missing.append(
+                        f"catalog_baseline_approved for {ag!r} at seq={seq} overwrote "
+                        f"initial baseline from seq={prior_base[2]} without four-eyes approval"
+                    )
         elif etype == "catalog_reviewed" and edata.get("decision") == "approve" and ag:
             latest_review[ag] = (actor_id, c_sha, i_dig, seq)
         elif etype == "catalog_second_approval" and edata.get("status") == "approved" and ag:
@@ -401,7 +408,7 @@ def _check_catalog_governance(
     for entry in catalog_entries or []:
         cname, cstatus = str(entry.get("name") or ""), str(entry.get("status") or "")
         csha, cdig = str(entry.get("card_sha") or ""), str(entry.get("image_digest") or "")
-        b_info = latest_baseline.get(cname)
+        b_info = first_baseline.get(cname)
         if b_info is not None:
             if (csha, cdig) != (b_info[0], b_info[1]) and cstatus == "approved":
                 if fe_seq.get((cname, csha, cdig), -1) <= b_info[2]:

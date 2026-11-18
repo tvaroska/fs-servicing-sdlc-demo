@@ -77,8 +77,11 @@ async def post_conversation_message(
 
     data_payload: dict[str, Any] | None = None
     if req.mode == "form" or req.workflow_type or req.skill:
-        raw_form = dict(req.form_data or req.values or {})
-        raw_form.pop("customer_id", None)
+        raw_form = {
+            k: str(v) if type(v) is int else v
+            for k, v in (req.form_data or req.values or {}).items()
+            if k != "customer_id"
+        }
         data_payload = {
             "mode": "form",
             "skill": req.skill or req.workflow_type,

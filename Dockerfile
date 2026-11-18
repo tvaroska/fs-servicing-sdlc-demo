@@ -11,6 +11,6 @@ COPY vendor/phone_simulator ./vendor/phone_simulator
 COPY scripts ./scripts
 COPY config ./config
 
-RUN uv sync --locked --no-dev && mkdir -p /app/secrets/services /app/data/anchors /app/logs
+RUN uv sync --locked --no-dev && mkdir -p /app/secrets/services /app/data/anchors /app/data/db /app/logs
 
 CMD ["uv", "run", "--no-sync", "python", "-m", "bank.control_plane.server"]

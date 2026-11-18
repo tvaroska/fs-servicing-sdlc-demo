@@ -466,7 +466,7 @@ async def test_no_swallowed_errors_no_dead_guards_and_specialists_require_inboun
                 json=a2a_send_rpc(
                     mh_data,
                     {
-                        "fs.identity_token": issue_identity_token("CUST001", "customer"),
+                        "fs.identity": issue_identity_token("CUST001", "customer"),
                         "fs.request_id": "req_mh_err",
                         "fs.conversation_id": "conv_mh_err",
                     },

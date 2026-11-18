@@ -18,14 +18,14 @@ turns:
       - name: open_account
         args:
           account_type: "savings"
-          initial_deposit: 7500
+          initial_deposit: "7500.00"
           funding_account: "checking ending 2001"
   - match_substring: "make it $750"
     tool_calls:
       - name: open_account
         args:
           account_type: "savings"
-          initial_deposit: 750
+          initial_deposit: "750.00"
           funding_account: "checking ending 2001"
   - match_substring: "is this the best rate"
     tool_calls:

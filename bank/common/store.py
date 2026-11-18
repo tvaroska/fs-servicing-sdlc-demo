@@ -7,6 +7,7 @@ import contextvars
 import copy
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from sqlalchemy import (
@@ -24,6 +25,7 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 
@@ -248,6 +250,14 @@ class InMemoryBackend:
         return self._metadata.tables[table_name]
 
     @staticmethod
+    def _validate_where(table: Table, where: Mapping[str, Any] | None) -> None:
+        if not where:
+            return
+        for k in where:
+            if k not in table.c:
+                raise KeyError(k)
+
+    @staticmethod
     def _matches(row: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:
         if not where:
             return True
@@ -306,15 +316,31 @@ class InMemoryBackend:
         rows = self._tables.setdefault(table_name, [])
         row: dict[str, Any] = {}
         for col in table.columns:
-            if col.name in values and values[col.name] is not None:
-                row[col.name] = copy.deepcopy(values[col.name])
-            elif col.primary_key and col.autoincrement is not False and col.type.python_type is int:
+            is_auto_pk = (
+                col.primary_key
+                and col.autoincrement is not False
+                and col.type.python_type is int
+            )
+            if col.name in values:
+                val = values[col.name]
+                if val is None and is_auto_pk:
+                    self._counters[table_name] = self._counters.get(table_name, 0) + 1
+                    row[col.name] = self._counters[table_name]
+                elif val is None and not col.nullable:
+                    msg = f"Column {table_name}.{col.name} cannot be NULL"
+                    raise ValueError(msg)
+                else:
+                    row[col.name] = copy.deepcopy(val)
+            elif is_auto_pk:
                 self._counters[table_name] = self._counters.get(table_name, 0) + 1
                 row[col.name] = self._counters[table_name]
             elif col.default is not None and col.default.is_scalar:
                 row[col.name] = copy.deepcopy(getattr(col.default, "arg", None))
+            elif not col.nullable:
+                msg = f"Missing required non-nullable column {table_name}.{col.name}"
+                raise ValueError(msg)
             else:
-                row[col.name] = copy.deepcopy(values.get(col.name))
+                row[col.name] = None
 
         self._check_unique_constraints(table, rows, row)
         rows.append(copy.deepcopy(row))
@@ -329,15 +355,18 @@ class InMemoryBackend:
         descending: bool = False,
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        self._get_table(table_name)
+        table = self._get_table(table_name)
+        self._validate_where(table, where)
         rows = [
             copy.deepcopy(r) for r in self._tables.get(table_name, []) if self._matches(r, where)
         ]
         if order_by is not None:
-            rows.sort(
-                key=lambda r: (r.get(order_by) is None, r.get(order_by)),
-                reverse=descending,
-            )
+            if order_by not in table.c:
+                raise KeyError(order_by)
+            null_rows = [r for r in rows if r.get(order_by) is None]
+            non_null_rows = [r for r in rows if r.get(order_by) is not None]
+            non_null_rows.sort(key=lambda r: r[order_by], reverse=descending)
+            rows = (non_null_rows + null_rows) if descending else (null_rows + non_null_rows)
         if limit is not None:
             rows = rows[:limit]
         return rows
@@ -350,6 +379,13 @@ class InMemoryBackend:
         values: Mapping[str, Any],
     ) -> int:
         table = self._get_table(table_name)
+        self._validate_where(table, where)
+        for k, v in values.items():
+            if k not in table.c:
+                raise KeyError(k)
+            if v is None and not table.c[k].nullable:
+                msg = f"Column {table_name}.{k} cannot be NULL"
+                raise ValueError(msg)
         rows = self._tables.get(table_name, [])
         updated = 0
         for row in rows:
@@ -366,7 +402,8 @@ class InMemoryBackend:
         *,
         where: Mapping[str, Any],
     ) -> int:
-        self._get_table(table_name)
+        table = self._get_table(table_name)
+        self._validate_where(table, where)
         existing = self._tables.get(table_name, [])
         kept = [r for r in existing if not self._matches(r, where)]
         deleted = len(existing) - len(kept)
@@ -580,6 +617,10 @@ class SqlBackend:
         return clauses
 
     async def initialize(self) -> None:
+        if self._database_url.startswith("sqlite"):
+            url_obj = make_url(self._database_url)
+            if url_obj.database and url_obj.database != ":memory:":
+                Path(url_obj.database).parent.mkdir(parents=True, exist_ok=True)
         async with self._tx_lock, self._engine.begin() as conn:
             await conn.run_sync(self._metadata.create_all)
 

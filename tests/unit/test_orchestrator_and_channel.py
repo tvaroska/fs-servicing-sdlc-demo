@@ -149,10 +149,49 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
 
                 res_other = await find_fn("Maria's account ACC-2001", tool_context=ro_ctx)
                 assert res_other["found"] is False
+                res_wrong_last4 = await find_fn("checking ending 9999", tool_context=ro_ctx)
+                assert res_wrong_last4["found"] is False
                 tl = await rec_store.get_request_timeline("req_ts_1", viewer_role="auditor")
                 blocked = [e for e in tl["events"] if e["type"] == "blocked_attempt"]
-                assert len(blocked) == 1
+                assert len(blocked) == 2
                 assert blocked[0]["data"]["reason"] == "account_lookup_not_owned_by_customer"
+
+                # Maria (`CUST002`, `ACC-2001`) can look up her own `checking 2001`
+                maria_ctx = MagicMock()
+                maria_ctx.state = {
+                    "customer_id": "CUST002",
+                    "identity_token": issue_identity_token("CUST002", "customer"),
+                    "request_id": "req_ts_maria",
+                    "conversation_id": "conv_ts_maria",
+                }
+                maria_tools = {t.name: t for t in await toolset.get_tools(maria_ctx)}
+                res_maria = await maria_tools["find_account"].func(
+                    "checking 2001", tool_context=maria_ctx
+                )
+                assert res_maria == {
+                    "found": True,
+                    "handle": "checking ending 2001",
+                    "type": "checking",
+                }
+
+                # Bob (`CUST003`, `ACC-3002` & `ACC-3003`) requires last4 to disambiguate savings
+                bob_ctx = MagicMock()
+                bob_ctx.state = {
+                    "customer_id": "CUST003",
+                    "identity_token": issue_identity_token("CUST003", "customer"),
+                    "request_id": "req_ts_bob",
+                    "conversation_id": "conv_ts_bob",
+                }
+                bob_tools = {t.name: t for t in await toolset.get_tools(bob_ctx)}
+                res_bob_ambig = await bob_tools["find_account"].func(
+                    "savings", tool_context=bob_ctx
+                )
+                assert res_bob_ambig["found"] is False
+                res_bob_exact = await bob_tools["find_account"].func(
+                    "savings ending 3003", tool_context=bob_ctx
+                )
+                assert res_bob_exact["found"] is True
+                assert res_bob_exact["handle"] == "savings ending 3003"
 
                 await suspend_catalog_agent(cp_store, name="close_account", staff_id="dana")
                 tools_after = await toolset.get_tools(ro_ctx)

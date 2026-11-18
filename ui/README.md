@@ -14,5 +14,5 @@ Open `http://localhost:3000` and sign in with a sample customer account (`jsmith
 
 ## Channels
 
-- **Chat (`/`)** — Conversational servicing routed through the Channel Service (`:8300`) and the Orchestrator (`:8100`), with inline editable approval cards for high-risk workflows (`open_new_account`, `close_account`).
-- **Services (`/services`)** — Dynamic service directory generated directly from live A2A Agent Cards in the Agent Registry (`:8000`), submitting structured payloads to execution agents without an LLM turn.
+- **Chat (`/`)**: Conversational servicing routed through the Channel Service (`:8300`) and the Orchestrator (`:8100`), with inline editable approval cards for high-risk workflows (`open_account`, `close_account`).
+- **Services (`/services`)**: Dynamic service directory generated directly from live A2A Agent Cards in the Agent Registry (`:8000`), submitting structured payloads to execution agents without an LLM turn.

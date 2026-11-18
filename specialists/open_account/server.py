@@ -34,9 +34,8 @@ INPUT_SCHEMA: dict[str, Any] = {
             "description": "Type of bank account to open ('checking' or 'savings')",
         },
         "initial_deposit": {
-            "type": "number",
-            "minimum": 25,
-            "description": "Initial opening deposit in USD (minimum $25.00)",
+            "type": "string",
+            "description": "Initial opening deposit in USD (minimum $25.00, e.g. '750.00')",
         },
         "funding_account": {
             "type": "string",

@@ -620,10 +620,18 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
     )
     assert r_drift.status_code == 409
 
-    # 4. Upload v2 vendor card and approve via four-eyes -> replaying v1 baseline is refused (409)
+    # 4. Upload v2 vendor card (resets pending/reviewed_by=None); baseline manifest for v2 MUST
+    # still be refused (409) before four-eyes review — post-baseline updates require risk + coo
     v2_card = build_python_signed_vendor_card("2")
     up_v2 = await client.post("/catalog/vendor-cards", headers=dana_hdr, json={"card": v2_card})
     assert up_v2.status_code == 200
+    assert up_v2.json()["status"] == "pending"
+    bundle_v2 = build_signed_baseline_manifest(vendor_card=v2_card)
+    r_bypass_before_review = await client.post(
+        "/catalog/baseline", headers=registrar_hdr, json=bundle_v2
+    )
+    assert r_bypass_before_review.status_code == 409
+
     rev_v2 = await client.post(
         "/catalog/card_services/review",
         headers=dana_hdr,
@@ -649,11 +657,47 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
     assert r_replay_four_eyes.status_code == 409
 
     # Even a fresh baseline manifest signed for v2 cannot overwrite a four-eyes approved row
-    bundle_v2 = build_signed_baseline_manifest(vendor_card=v2_card)
     r_replay_v2_on_four_eyes = await client.post(
         "/catalog/baseline", headers=registrar_hdr, json=bundle_v2
     )
     assert r_replay_v2_on_four_eyes.status_code == 409
+
+    # Independent auditor also flags any forged second catalog_baseline_approved event on new SHA
+    from bank.records.auditor import _check_catalog_governance
+
+    gov_check = _check_catalog_governance(
+        events=[
+            {
+                "seq": 1,
+                "type": "catalog_baseline_approved",
+                "actor": {"kind": "service", "id": "deployer"},
+                "data": {
+                    "agent": "card_services",
+                    "card_sha": "sha_v1",
+                    "image_digest": "vendor:1.0.0",
+                },
+            },
+            {
+                "seq": 2,
+                "type": "catalog_baseline_approved",
+                "actor": {"kind": "service", "id": "deployer"},
+                "data": {
+                    "agent": "card_services",
+                    "card_sha": "sha_v2",
+                    "image_digest": "vendor:2.0.0",
+                },
+            },
+        ],
+        catalog_entries=[
+            {
+                "name": "card_services",
+                "status": "approved",
+                "card_sha": "sha_v2",
+                "image_digest": "vendor:2.0.0",
+            }
+        ],
+    )
+    assert any("overwrote initial baseline" in err for err in gov_check.missing_approvals)
 
     # 5. Suspending an untouched baseline agent (`mail_hold`) also blocks baseline replay (409)
     susp = await client.post(

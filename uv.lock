@@ -1143,6 +1143,7 @@ version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server"] },
+    { name = "aiosqlite" },
     { name = "fastapi" },
     { name = "google-adk", extra = ["a2a", "extensions"] },
     { name = "httpx" },
@@ -1190,6 +1191,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.1,<2" },
+    { name = "aiosqlite", specifier = ">=0.20" },
     { name = "fastapi", specifier = "==0.136.3" },
     { name = "google-adk", extras = ["a2a", "extensions"], specifier = ">=2.11,<3" },
     { name = "httpx", specifier = ">=0.27" },

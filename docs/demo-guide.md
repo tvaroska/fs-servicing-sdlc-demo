@@ -31,12 +31,17 @@ bash scripts/run_all.sh
 
 ### Option C: Live Model on the Gemini Platform
 
-Agents always call the `fs-default` alias on `model-gateway`. Authenticate with `gcloud auth application-default login`, then mount the ADC file to switch from the offline scripted model to live `gemini-3.8-flash` with no code changes:
+Agents always call the `fs-default` alias on `model-gateway`. Authenticate with `gcloud auth application-default login`, generate keys if needed, start the stack with the live override, and seed the baseline catalog:
 
 ```bash
+[ -f secrets/service_keys.yaml ] || uv run python -m scripts.gen_keys
+mkdir -p data/anchors data/db/records data/db/control_plane data/db/core data/db/channel
 GOOGLE_APPLICATION_CREDENTIALS=/path/to/application_default_credentials.json \
   FS_MODEL_UPSTREAM=vertex_ai/gemini-3.8-flash GOOGLE_CLOUD_PROJECT=your-gcp-project \
   docker compose -f docker-compose.yaml -f docker-compose.live.yaml up -d --build --wait
+docker compose --profile tools run --rm tools \
+  uv run --no-sync python -m scripts.register_agents \
+  --docker --apply-baseline --vendor-url http://card-vendor:8401
 ```
 
 ---
@@ -130,9 +135,9 @@ All demo accounts in Online Banking (`:3000`) share the password `password123`. 
 
 ### Trust Scene B: Vendor v2 Update, Broad Scope Warning & Kill Switch (`dana` + `coo`)
 
-1. Generate the signed `card_services` v2 Agent Card JSON (which adds `replace_card` requesting `mailing_address`):
+1. Generate the signed `card_services` v2 Agent Card JSON (which adds `replace_card` requesting `mailing_address`) from the running `card-vendor` container (or locally via `(cd vendor/card_services && node dist/card.js 2)`):
    ```bash
-   (cd vendor/card_services && node -e 'import("./dist/card.js").then(async m => console.log(JSON.stringify(await m.buildSignedCard("v2"))))')
+   docker compose exec -T card-vendor node dist/card.js 2 http://card-vendor:8401
    ```
 2. Sign in as `dana` / `password123`, open **Agent Catalog** (`/staff/catalog`), and paste the signed v2 JSON into **Upload Signed Vendor AgentCard**. It lands in `pending` status after Ed25519 signature verification against `config/vendors.yaml`.
 3. Check **Grant personal data to all skills (`*`)** and submit Risk review.

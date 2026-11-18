@@ -20,11 +20,11 @@ customers:
     accounts:
       - account_id: "ACC-1001"
         type: "checking"
-        balance: 5200.00
+        balance: "5200.00"
         debit_card_token: "tok_deb_1001"
       - account_id: "ACC-1002"
         type: "savings"
-        balance: 15000.00
+        balance: "15000.00"
     cards:
       - card_id: "tok_deb_1001"
         type: "debit"
@@ -53,7 +53,7 @@ customers:
     accounts:
       - account_id: "ACC-2001"
         type: "checking"
-        balance: 3400.00
+        balance: "3400.00"
     cards: []
 
   - customer_id: "CUST003"
@@ -77,11 +77,11 @@ customers:
     accounts:
       - account_id: "ACC-3001"
         type: "checking"
-        balance: 8750.00
+        balance: "8750.00"
       - account_id: "ACC-3002"
         type: "savings"
-        balance: 42000.00
+        balance: "42000.00"
       - account_id: "ACC-3003"
         type: "savings"
-        balance: 10000.00
+        balance: "10000.00"
     cards: []

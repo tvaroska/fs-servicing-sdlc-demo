@@ -18,13 +18,13 @@ An agent sees the whole conversation, but it can be talked out of a rule or skip
 
 ## What the Code Guarantees
 
-173 tests across 25 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
+178 tests across 25 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |
 | **G1** The model never picks the customer | Prompt injection to close another customer's account is refused | 2/2 in [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
 | **G2** Code catches human and model mistakes | `$7,500` vs. `$750` typo, misspelled address, banker approving before the call-back (`409`) | 6/6 in [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_core.py`](tests/unit/test_core.py) |
-| **G3** Sign-off matches the risk | Card freeze is instant; address change needs an SMS code; the `$5,200` closure also needs a banker call-back | 7/7 in [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
+| **G3** Sign-off matches the risk | Card freeze is instant; address change needs an SMS code; closing `$1,000+` or `< 30` days after an address change (`$5,200` today) adds a call-back | 7/7 in [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
 | **G4** No agent ships without two reviewers | Vendor v2 gets mailing address on every skill by mistake; a second reviewer rejects it, and one click suspends the agent | 2/2 in [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py) |
 | **G5** Every action is tamper-evident | Signed, hash-chained records and daily anchors; the auditor reconciles agent, model, and vendor call logs | 12/12 in [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
 | **G6** Safety does not depend on the model | Checks run in code; one live `gemini-3.8-flash` run (3 journeys, 9 model calls) passed the auditor check with 0 missing approvals ([live run](docs/evidence/live-run-2026-11-09.md)) | 7/7 in [`test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
@@ -46,7 +46,7 @@ Four agent frameworks talk only over A2A v1.0, and only a signed token moves cor
 bash scripts/demo.sh
 ```
 
-Needs Docker. Starts all 15 containers offline with fresh keys and serves the bank at http://127.0.0.1:3000. Logins, the phone simulator, a [walkthrough GIF](docs/images/demo.gif), and the auditor check (`docker compose --profile tools run --rm tools`) are in the [demo walkthrough](docs/demo-guide.md). For a live model, run `gcloud auth application-default login` and follow [Option C](docs/demo-guide.md#option-c-live-model-on-the-gemini-platform).
+Needs Docker. Starts 15 containers offline with fresh keys at http://127.0.0.1:3000. Logins, the phone simulator, a [walkthrough GIF](docs/images/demo.gif), and the auditor check (`docker compose --profile tools run --rm tools`) live in [demo walkthrough](docs/demo-guide.md). For a live model, run `gcloud auth application-default login` and follow [Option C](docs/demo-guide.md#option-c-live-model-on-the-gemini-platform).
 
 **Tests:** `uv sync --extra dev --extra gateway && uv run pytest`
 

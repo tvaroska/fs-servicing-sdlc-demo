@@ -408,7 +408,24 @@ def test_tools_service_secrets_and_compose_e2e_no_localhost() -> None:
     assert "tools" in services
     tools = services["tools"]
     assert tools.get("profiles") == ["tools"]
+    assert "scripts.auditor_check" in str(tools.get("command") or "")
     assert set(tools.get("networks") or []) == {"core", "internet"}
+
+    expected_sqlite = {
+        "records": "FS_RECORDS_DB_URL",
+        "control-plane": "FS_CONTROL_PLANE_DB_URL",
+        "core": "FS_CORE_DB_URL",
+        "channel": "FS_CHANNEL_DB_URL",
+    }
+    db_host_mounts: set[str] = set()
+    for svc_key, env_var in expected_sqlite.items():
+        env_str = " ".join(str(x) for x in (services[svc_key].get("environment") or []))
+        assert f"{env_var}=sqlite+aiosqlite://" in env_str
+        svc_vols = [str(v) for v in (services[svc_key].get("volumes") or [])]
+        db_mounts = [v.split(":", 1)[0] for v in svc_vols if v.endswith(":/app/data/db")]
+        assert len(db_mounts) == 1
+        db_host_mounts.add(db_mounts[0])
+    assert len(db_host_mounts) == 4, "Each stateful service must isolate its own SQLite directory"
 
     volumes = [str(v) for v in (tools.get("volumes") or [])]
     ro_secret_mounts = [v for v in volumes if "/secrets/" in v]

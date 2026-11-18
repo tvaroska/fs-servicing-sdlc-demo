@@ -33,6 +33,7 @@ wait_for_health() {
 }
 
 rm -f "$PROJECT_DIR/logs/app.jsonl"
+mkdir -p "$PROJECT_DIR/data/anchors" "$PROJECT_DIR/data/db"
 
 if [ ! -f "$PROJECT_DIR/secrets/service_keys.yaml" ]; then
     echo "Generating cryptographic keys in secrets/..."
@@ -54,6 +55,10 @@ export FS_ORCHESTRATOR_URL="${FS_ORCHESTRATOR_URL:-http://localhost:8100}"
 export FS_CHANNEL_URL="${FS_CHANNEL_URL:-http://localhost:8300}"
 export FS_CARD_VENDOR_URL="${FS_CARD_VENDOR_URL:-http://localhost:8401}"
 export FS_PHONE_SIMULATOR_URL="${FS_PHONE_SIMULATOR_URL:-http://localhost:8402}"
+export FS_RECORDS_DB_URL="${FS_RECORDS_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/records.db}"
+export FS_CONTROL_PLANE_DB_URL="${FS_CONTROL_PLANE_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/control_plane.db}"
+export FS_CORE_DB_URL="${FS_CORE_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/core.db}"
+export FS_CHANNEL_DB_URL="${FS_CHANNEL_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/channel.db}"
 
 echo "Starting Records Service (port 8010)..."
 uv run python -m bank.records.server &

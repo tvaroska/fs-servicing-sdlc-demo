@@ -324,13 +324,6 @@ class RecordsStore:
                 descending=True,
                 limit=1,
             )
-            if not req_mc:
-                req_mc = await tx.select_rows(
-                    "model_calls",
-                    order_by="id",
-                    descending=True,
-                    limit=1,
-                )
             if req_mc:
                 merged_versions["model_alias"] = str(req_mc[0].get("model_alias") or "fs-default")
                 merged_versions["model_upstream"] = str(req_mc[0].get("model_upstream") or "none")

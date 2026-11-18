@@ -1,0 +1,14 @@
+{
+  "config": [
+    "mypy:not-strict",
+    "ruff:C90",
+    "ruff:PLR0911",
+    "ruff:PLR0912",
+    "ruff:PLR0913",
+    "ruff:PLR0915"
+  ],
+  "oversized_files": {
+    "bank/orchestrator/dispatch.py": 937
+  },
+  "narration_comments": 7
+}

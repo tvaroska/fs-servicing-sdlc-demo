@@ -9,9 +9,9 @@ from typing import Any
 # 13-19 digit PAN / card numbers (with optional spaces or hyphens)
 _CARD_PAN_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
 # Internal account identifiers (`ACC-1001`) or full 8-17 digit account numbers
-_ACCOUNT_ID_RE = re.compile(r"\b(?:ACC-\d{4,}|\d{8,17})\b")
+_ACCOUNT_ID_RE = re.compile(r"\b(?:ACC-\d{4,}|\d{8,17})\b", re.IGNORECASE)
 # Internal customer identifiers (`CUST001`)
-_CUSTOMER_ID_RE = re.compile(r"\bCUST\d{3,}\b")
+_CUSTOMER_ID_RE = re.compile(r"\bCUST\d{3,}\b", re.IGNORECASE)
 
 
 def mask_text(text: str) -> str:

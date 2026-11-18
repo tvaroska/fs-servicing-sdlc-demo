@@ -147,6 +147,7 @@ async def register_internal_agent(
             existing.get("card_sha") == card_sha and existing.get("image_digest") == image_digest
         )
         new_status = str(existing["status"]) if unchanged else "pending"
+        baseline_locked = bool(existing.get("baseline_locked", False)) or not unchanged
         await store.backend.update_rows(
             "catalog",
             where={"name": card_model.name},
@@ -159,6 +160,7 @@ async def register_internal_agent(
                 "broad_personal_data": (
                     bool(existing.get("broad_personal_data", False)) if unchanged else False
                 ),
+                "baseline_locked": baseline_locked,
                 "reviewed_by": existing.get("reviewed_by") if unchanged else None,
                 "second_approved_by": existing.get("second_approved_by") if unchanged else None,
                 "send_back_reason": existing.get("send_back_reason") if unchanged else None,
@@ -178,6 +180,7 @@ async def register_internal_agent(
                 "image_digest": image_digest,
                 "approved_scopes": default_scopes,
                 "broad_personal_data": False,
+                "baseline_locked": False,
                 "reviewed_by": None,
                 "second_approved_by": None,
                 "send_back_reason": None,
@@ -281,17 +284,28 @@ def _check_baseline_overwrite_allowed(
     if existing.get("reviewed_by") not in {None, "deployer"}:
         msg = f"Cannot overwrite reviewed catalog entry {name!r} with baseline manifest"
         raise BaselineConflictError(msg)
+    if (
+        existing.get("reviewed_by") == "deployer"
+        and existing.get("status") == "approved"
+        and existing.get("card_sha") == card_sha
+        and existing.get("image_digest") == image_digest
+    ):
+        if dict(existing.get("approved_scopes") or {}) != dict(approved_scopes):
+            msg = f"Baseline approved_scopes differs from existing baseline row {name!r}"
+            raise BaselineConflictError(msg)
+        return True
+    if bool(existing.get("baseline_locked", False)):
+        msg = (
+            f"Cannot apply baseline manifest to post-baseline catalog entry {name!r}; "
+            "four-eyes review is required for post-baseline changes"
+        )
+        raise BaselineConflictError(msg)
     if existing.get("card_sha") != card_sha or existing.get("image_digest") != image_digest:
         msg = (
             f"Baseline card_sha or image_digest differs from existing catalog row {name!r}; "
             "four-eyes review is required for post-baseline changes"
         )
         raise BaselineConflictError(msg)
-    if existing.get("reviewed_by") == "deployer" and existing.get("status") == "approved":
-        if dict(existing.get("approved_scopes") or {}) != dict(approved_scopes):
-            msg = f"Baseline approved_scopes differs from existing baseline row {name!r}"
-            raise BaselineConflictError(msg)
-        return True
     return False
 
 
@@ -347,6 +361,7 @@ async def verify_and_apply_baseline(
             "image_digest": image_digest,
             "approved_scopes": normalized_scopes,
             "broad_personal_data": False,
+            "baseline_locked": True,
             "reviewed_by": "deployer",
             "second_approved_by": None,
             "send_back_reason": None,
@@ -392,6 +407,7 @@ async def verify_and_apply_baseline(
             "image_digest": image_digest,
             "approved_scopes": normalized_scopes,
             "broad_personal_data": False,
+            "baseline_locked": True,
             "reviewed_by": "deployer",
             "second_approved_by": None,
             "send_back_reason": None,
@@ -456,15 +472,28 @@ async def upload_vendor_card(
     default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
 
     existing = await store.backend.select_one("catalog", where={"name": card_model.name})
+    image_digest = f"vendor:{card_model.version}"
+    if existing is not None:
+        unchanged = (
+            existing.get("card_sha") == card_sha
+            and existing.get("image_digest") == image_digest
+            and existing.get("status") == "pending"
+            and existing.get("reviewed_by") is None
+            and existing.get("second_approved_by") is None
+        )
+        baseline_locked = bool(existing.get("baseline_locked", False)) or not unchanged
+    else:
+        baseline_locked = False
     values = {
         "name": card_model.name,
         "kind": "vendor",
         "status": "pending",
         "card": card_dict,
         "card_sha": card_sha,
-        "image_digest": f"vendor:{card_model.version}",
+        "image_digest": image_digest,
         "approved_scopes": default_scopes,
         "broad_personal_data": False,
+        "baseline_locked": baseline_locked,
         "reviewed_by": None,
         "second_approved_by": None,
         "send_back_reason": None,
@@ -533,6 +562,7 @@ async def review_catalog_agent(
             "status": new_status,
             "approved_scopes": normalized_scopes,
             "broad_personal_data": broad_flag,
+            "baseline_locked": True,
             "reviewed_by": reviewer_id,
             "send_back_reason": None,
             "updated_at": utc_now_iso(),
@@ -599,6 +629,7 @@ async def second_approve_catalog_agent(
             where={"name": name},
             values={
                 "status": "pending",
+                "baseline_locked": True,
                 "second_approved_by": None,
                 "send_back_reason": reason.strip(),
                 "updated_at": utc_now_iso(),
@@ -625,6 +656,7 @@ async def second_approve_catalog_agent(
             where={"name": name},
             values={
                 "status": "approved",
+                "baseline_locked": True,
                 "second_approved_by": approver_id,
                 "send_back_reason": None,
                 "updated_at": utc_now_iso(),
@@ -676,7 +708,7 @@ async def suspend_catalog_agent(
     await store.backend.update_rows(
         "catalog",
         where={"name": name},
-        values={"status": "suspended", "updated_at": now_iso},
+        values={"status": "suspended", "baseline_locked": True, "updated_at": now_iso},
     )
 
     keys_to_revoke = get_all_keys_for_agent(name)

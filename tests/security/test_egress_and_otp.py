@@ -533,7 +533,7 @@ async def test_egress_route_scoping_and_reconciliation_catalog_and_outside_calls
         a2a_body = a2a_send_rpc(
             {"mode": "prepare", "skill": "freeze_card", "values": {"card_token": "tok_cc_4821"}},
             {
-                "fs.identity_token": john_tok,
+                "fs.identity": john_tok,
                 "fs.request_id": "req_p31_a2a",
                 "fs.conversation_id": "conv_p31_a2a",
             },

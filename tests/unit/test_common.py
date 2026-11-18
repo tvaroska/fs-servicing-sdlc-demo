@@ -130,7 +130,24 @@ def test_canonical_json_and_hashes() -> None:
     assert "CUST001" not in h1
 
 
-@pytest.mark.parametrize("bad_val", ["nan", "inf", "-inf", -1, 0, True, False, None, "abc"])
+@pytest.mark.parametrize(
+    "bad_val",
+    [
+        "nan",
+        "inf",
+        "-inf",
+        -1,
+        0,
+        750.0,
+        0.01,
+        "10.999",
+        Decimal("0.005"),
+        True,
+        False,
+        None,
+        "abc",
+    ],
+)
 def test_money_refuses_invalid_inputs(bad_val: Any) -> None:
     with pytest.raises(MoneyError):
         parse_money(bad_val)
@@ -471,6 +488,52 @@ async def test_storage_backend_parity(backend_kind: str, tmp_path: Path) -> None
             await comp_backend.insert_row("idemp", {"jti": "j1", "step": "fund"})
     finally:
         await comp_backend.close()
+
+    # Verify explicit None vs scalar default, NULL ordering (ASC/DESC), and unknown column KeyError
+    edge_meta = MetaData()
+    Table(
+        "edge_rows",
+        edge_meta,
+        Column("id", Integer, primary_key=True, autoincrement=True),
+        Column("tag", String(32), nullable=True, default="fallback_tag"),
+        Column("rank", Integer, nullable=True),
+        Column("req_col", String(32), nullable=False),
+    )
+    edge_backend: StorageBackend = (
+        InMemoryBackend(edge_meta)
+        if backend_kind == "memory"
+        else SqlBackend(edge_meta, f"sqlite+aiosqlite:///{tmp_path / 'edge.db'}")
+    )
+    await edge_backend.initialize()
+    try:
+        e1 = await edge_backend.insert_row("edge_rows", {"req_col": "omit_tag", "rank": 20})
+        e2 = await edge_backend.insert_row(
+            "edge_rows", {"req_col": "explicit_none_a", "tag": None, "rank": None}
+        )
+        e3 = await edge_backend.insert_row(
+            "edge_rows", {"req_col": "explicit_none_b", "tag": "custom", "rank": None}
+        )
+        e4 = await edge_backend.insert_row("edge_rows", {"req_col": "low_rank", "rank": 5})
+        assert e1["tag"] == "fallback_tag"
+        assert e2["tag"] is None
+        assert e3["tag"] == "custom"
+        assert e4["rank"] == 5
+
+        with pytest.raises(ValueError):
+            await edge_backend.insert_row("edge_rows", {"req_col": None})
+
+        asc_rows = await edge_backend.select_rows("edge_rows", order_by="rank", descending=False)
+        assert [r["rank"] for r in asc_rows] == [None, None, 5, 20]
+
+        desc_rows = await edge_backend.select_rows("edge_rows", order_by="rank", descending=True)
+        assert [r["rank"] for r in desc_rows] == [20, 5, None, None]
+
+        with pytest.raises(KeyError):
+            await edge_backend.select_rows("edge_rows", where={"no_such_col": "x"})
+        with pytest.raises(KeyError):
+            await edge_backend.select_rows("edge_rows", order_by="no_such_col")
+    finally:
+        await edge_backend.close()
 
 
 @pytest.mark.asyncio

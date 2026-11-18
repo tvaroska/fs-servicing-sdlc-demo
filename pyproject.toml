@@ -14,6 +14,7 @@ dependencies = [
     "a2a-sdk[http-server]>=1.1,<2",
     "langgraph>=1.2,<2",
     "sqlalchemy>=2.0",
+    "aiosqlite>=0.20",
     "pyjwt[crypto]>=2.8",
     "python-ulid>=3",
     "fastapi==0.136.3",

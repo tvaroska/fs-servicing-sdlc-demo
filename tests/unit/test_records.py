@@ -273,6 +273,20 @@ async def test_records_retention_purge_redacts_old_prompts(records_env: dict) ->
     assert new_tl["model_calls"][0]["prompt_messages"] is not None
     assert new_tl["model_calls"][0]["purged"] is False
 
+    # A subsequent 0-LLM request must keep model_upstream='none' (no cross-request leak)
+    zero_llm_resp = await client.post(
+        "/events",
+        headers=_svc_headers("orchestrator"),
+        json={
+            "request_id": "req_zero_llm_form",
+            "conversation_id": "conv_zero_llm_form",
+            "type": "request_started",
+            "data": {"mode": "form"},
+        },
+    )
+    assert zero_llm_resp.status_code == 200
+    assert zero_llm_resp.json()["versions"]["model_upstream"] == "none"
+
 
 def test_records_refuses_startup_without_control_plane_client_or_url(
     monkeypatch: pytest.MonkeyPatch,

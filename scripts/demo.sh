@@ -16,10 +16,16 @@ cd "$PROJECT_DIR"
 VERIFY_ONLY=0
 if [ "${1:-}" = "--verify" ]; then
     VERIFY_ONLY=1
+    rm -rf "$PROJECT_DIR/data/db" "$PROJECT_DIR/data/anchors"
     trap 'docker compose down -v' EXIT
 fi
 
-mkdir -p "$PROJECT_DIR/data/anchors"
+mkdir -p \
+    "$PROJECT_DIR/data/anchors" \
+    "$PROJECT_DIR/data/db/records" \
+    "$PROJECT_DIR/data/db/control_plane" \
+    "$PROJECT_DIR/data/db/core" \
+    "$PROJECT_DIR/data/db/channel"
 
 if [ ! -f "$PROJECT_DIR/secrets/service_keys.yaml" ]; then
     echo "Generating fresh random Ed25519 keypairs and scoped service bundles..."

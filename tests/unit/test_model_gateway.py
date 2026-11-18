@@ -39,6 +39,14 @@ def test_masking_redacts_pan_account_and_customer_ids_but_keeps_handles() -> Non
     assert "checking ending 1001" in masked
     assert "debit ending 4421" in masked
 
+    lower_masked = mask_text("lowercase cust001 and acc-1001 plus mixed Cust002 / Acc-2001")
+    assert "cust001" not in lower_masked.lower()
+    assert "acc-1001" not in lower_masked.lower()
+    assert "cust002" not in lower_masked.lower()
+    assert "acc-2001" not in lower_masked.lower()
+    assert lower_masked.count("[MASKED_CUSTOMER]") == 2
+    assert lower_masked.count("[MASKED_ACCOUNT]") == 2
+
 
 @pytest.mark.asyncio
 async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path) -> None:

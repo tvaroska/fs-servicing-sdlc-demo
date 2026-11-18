@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 from bank.common.events import AuditEventCreate
@@ -54,6 +55,7 @@ REQUIRED_DOCS_WITH_CAPS: dict[str, int] = {
     "CRITICAL.md": 5_000,
     "DECISIONS.md": 25_000,
     "AGENTS.md": 24_000,
+    "ui/README.md": 10_000,
 }
 
 DELETED_DOCS: tuple[str, ...] = (
@@ -71,6 +73,8 @@ FORBIDDEN_STALE_DOC_TOKENS: tuple[str, ...] = (
     "rate_question",
     "FS_UPSTREAM_MODEL",
     "FS_MODEL_PROVIDER",
+    "open_new_account",
+    "buildSignedCard",
 )
 
 BOX_DRAWING_RE = re.compile(r"[┌┐└┘├┤┬┴┼╔╗╚╝║═]|(?:\+-[-+]{3,}-\+)")
@@ -220,3 +224,44 @@ def test_docs_match_live_code_headers_metadata_tags_and_configs() -> None:
                 f"for {cust['username']}"
             )
     assert HEADER_EGRESS_KEY in (REPO_ROOT / "DECISIONS.md").read_text(encoding="utf-8")
+
+
+def test_readme_test_and_file_counts_match_suite(request: pytest.FixtureRequest) -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    summary_match = re.search(r"\b(\d+)\s+tests\s+across\s+(\d+)\s+files\b", readme)
+    assert summary_match is not None, "README.md must state '<N> tests across <M> files'"
+    expected_tests = int(summary_match.group(1))
+    expected_files = int(summary_match.group(2))
+
+    disk_test_files = sorted(p.resolve() for p in (REPO_ROOT / "tests").rglob("test_*.py"))
+    assert len(disk_test_files) == expected_files, (
+        f"README.md claims {expected_files} test files, found {len(disk_test_files)}"
+    )
+
+    items = list(request.session.items)
+    collected_by_file: dict[Path, int] = {}
+    for item in items:
+        item_path = Path(str(item.path)).resolve()
+        collected_by_file[item_path] = collected_by_file.get(item_path, 0) + 1
+
+    if set(disk_test_files).issubset(collected_by_file.keys()):
+        assert len(items) == expected_tests, (
+            f"README.md claims {expected_tests} tests, pytest collected {len(items)}"
+        )
+        for line in readme.splitlines():
+            if not any(re.search(rf"\b{pid}\b", line) for pid in PROMISE_IDS):
+                continue
+            ratio_match = re.search(r"\|\s*(\d+)/(\d+)\s+in\b", line)
+            assert ratio_match is not None, f"Promise row missing X/Y test count: {line}"
+            passed_cnt, total_cnt = int(ratio_match.group(1)), int(ratio_match.group(2))
+            assert passed_cnt == total_cnt
+            linked = [
+                (REPO_ROOT / t.split("#", 1)[0].strip()).resolve()
+                for t in MARKDOWN_LINK_RE.findall(line)
+                if t.split("#", 1)[0].strip().startswith("tests/")
+            ]
+            actual_linked = sum(collected_by_file.get(p, 0) for p in linked)
+            assert actual_linked == total_cnt, (
+                f"Promise row claims {total_cnt} tests in {[p.name for p in linked]}, "
+                f"collected {actual_linked}"
+            )

@@ -279,6 +279,7 @@ async def wired_model_gateway(
         control_plane_client=cp_client,
     )
     try:
+        await gw_app.ensure_initialized()
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=gw_app),
             base_url="http://model-gateway/v1",

@@ -39,6 +39,7 @@ CATALOG_TABLE = Table(
     Column("image_digest", String(128), nullable=False),
     Column("approved_scopes", JSON, nullable=False),
     Column("broad_personal_data", Boolean, nullable=False, default=False),
+    Column("baseline_locked", Boolean, nullable=False, default=False),
     Column("reviewed_by", String(64), nullable=True),
     Column("second_approved_by", String(64), nullable=True),
     Column("send_back_reason", Text, nullable=True),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import time
 from typing import Any, Literal
 
@@ -260,19 +261,48 @@ class ServicingToolset(BaseToolset):
             needle = description.strip().lower()
             for entry in account_entries:
                 handle = str(entry.get("handle") or "")
-                acc_type = str(entry.get("type") or "")
-                last4 = str(entry.get("last4") or "")
-                if (
-                    needle == handle.lower()
-                    or (last4 and last4 in needle)
-                    or (
-                        acc_type
-                        and acc_type.lower() in needle
-                        and "200" not in needle
-                        and "300" not in needle
-                    )
-                ):
-                    return {"found": True, "handle": handle, "type": acc_type}
+                if needle == handle.lower():
+                    return {
+                        "found": True,
+                        "handle": handle,
+                        "type": str(entry.get("type") or ""),
+                    }
+
+            explicit_digits = set(re.findall(r"\d{3,}", needle))
+            if explicit_digits:
+                digit_matches = [
+                    entry
+                    for entry in account_entries
+                    if str(entry.get("last4") or "").lower() in explicit_digits
+                ]
+                if len(digit_matches) == 1:
+                    matched = digit_matches[0]
+                    return {
+                        "found": True,
+                        "handle": str(matched.get("handle") or ""),
+                        "type": str(matched.get("type") or ""),
+                    }
+            else:
+                type_matches = [
+                    entry
+                    for entry in account_entries
+                    if entry.get("type") and str(entry["type"]).lower() in needle
+                ]
+                if len(type_matches) == 1:
+                    matched = type_matches[0]
+                    return {
+                        "found": True,
+                        "handle": str(matched.get("handle") or ""),
+                        "type": str(matched.get("type") or ""),
+                    }
+                if len(type_matches) > 1:
+                    return {
+                        "found": False,
+                        "error": (
+                            "Multiple matching accounts found on your profile; "
+                            "please include the last 4 digits."
+                        ),
+                    }
 
             st: Any = tool_context.state if tool_context is not None else {}
             req_id = str(st.get("request_id") or "req_orch")

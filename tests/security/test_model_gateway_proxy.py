@@ -118,7 +118,7 @@ async def test_address_change_calls_gateway_over_http_and_versions_come_from_mod
         rpc_body = a2a_send_rpc(
             payload.model_dump(mode="json"),
             {
-                "fs.identity_token": issue_identity_token("CUST001", "customer"),
+                "fs.identity": issue_identity_token("CUST001", "customer"),
                 "fs.request_id": "req_addr_e2",
                 "fs.conversation_id": "conv_addr_e2",
             },

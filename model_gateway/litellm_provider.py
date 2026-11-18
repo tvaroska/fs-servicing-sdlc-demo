@@ -376,6 +376,10 @@ class _LazyLiteLLMProxyASGI:
             await self._records_client.aclose()
         await self._revoked_cache.aclose()
 
+    async def ensure_initialized(self) -> Any:
+        """Eagerly initialize the LiteLLM router (`config.yaml`) before caller env changes."""
+        return await self._ensure_initialized()
+
     async def _ensure_initialized(self) -> Any:
         global _PROXY_INITIALIZED
         from litellm.proxy import proxy_server
