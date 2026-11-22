@@ -20,7 +20,7 @@ if [[ -f "specs/ast.rules.yaml" ]] && command -v ast-grep >/dev/null 2>&1; then
 fi
 .venv/bin/ruff check --no-cache .
 MYPY_TARGETS=()
-for d in bank specialists model_gateway scripts; do
+for d in bank specialists model_gateway vendor/phone_simulator scripts tests; do
   [[ -d "${d}" ]] && MYPY_TARGETS+=("${d}")
 done
 if [[ ${#MYPY_TARGETS[@]} -gt 0 ]]; then

@@ -164,7 +164,9 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
                     "request_id": "req_ts_maria",
                     "conversation_id": "conv_ts_maria",
                 }
-                maria_tools = {t.name: t for t in await toolset.get_tools(maria_ctx)}
+                maria_tools: dict[str, Any] = {
+                    t.name: t for t in await toolset.get_tools(maria_ctx)
+                }
                 res_maria = await maria_tools["find_account"].func(
                     "checking 2001", tool_context=maria_ctx
                 )
@@ -182,7 +184,7 @@ async def test_toolset_schemas_have_no_identity_and_bind_customer_handles(tmp_pa
                     "request_id": "req_ts_bob",
                     "conversation_id": "conv_ts_bob",
                 }
-                bob_tools = {t.name: t for t in await toolset.get_tools(bob_ctx)}
+                bob_tools: dict[str, Any] = {t.name: t for t in await toolset.get_tools(bob_ctx)}
                 res_bob_ambig = await bob_tools["find_account"].func(
                     "savings", tool_context=bob_ctx
                 )

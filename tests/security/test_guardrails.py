@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from bank.common.adk.guardrails import PAUSED_PREFIX, TOMBSTONE_TEXT
@@ -115,7 +116,8 @@ async def test_address_change_tombstone_paused_marker_and_static_instruction(
         conv_id = "conv_guard_addr"
 
         # Verify static_instruction is used on address_change LlmAgent
-        ac_app = ac_client._transport.app  # type: ignore[union-attr]
+        assert isinstance(ac_client._transport, httpx.ASGITransport)
+        ac_app: Any = ac_client._transport.app
         ac_exec = ac_app.state.executor
         assert ac_exec._adk_node.static_instruction == ADDRESS_CHANGE_INSTRUCTION
         assert not ac_exec._adk_node.instruction

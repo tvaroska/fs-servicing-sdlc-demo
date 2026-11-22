@@ -128,6 +128,7 @@ async def test_usps_verifier_and_fixture_verifier_port_parity_through_egress(
                     assert egress_ok.state == fix_ok.state == "IL"
                     assert egress_ok.zip_code == fix_ok.zip_code == "62704"
                     assert egress_ok.corrected is fix_ok.corrected is True
+                    assert egress_ok.vendor_call_id is not None
                     assert egress_ok.vendor_call_id.startswith("vcall_")
 
                     # Parity case 2: blank street refused locally by both; street-only refused by
