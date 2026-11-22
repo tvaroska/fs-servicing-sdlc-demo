@@ -16,6 +16,8 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types as genai_types
 
+from bank.common.adk.guardrails import PromptInjectionGuardPlugin
+from bank.common.adk.llm import litellm_call_context
 from bank.common.clients.control_plane import CatalogEntryModel
 from bank.common.events import (
     BlockedAttemptEventData,
@@ -29,8 +31,8 @@ from bank.common.ids import (
     META_REQUEST_ID,
     new_request_id,
 )
-from bank.common.llm import litellm_call_context
-from bank.control_plane.policy import PolicyEngine
+from bank.common.policy import PolicyConfig, load_policy_config
+from bank.common.templates import format_otp_lockout
 from bank.orchestrator.dispatch import SpecialistDispatcher
 from bank.orchestrator.models import (
     ActiveStep,
@@ -40,7 +42,7 @@ from bank.orchestrator.models import (
     PlannedCall,
     StepOutcome,
 )
-from bank.orchestrator.templates import format_otp_lockout, format_policy_stop
+from bank.orchestrator.templates import format_policy_stop
 from bank.orchestrator.toolset import FORBIDDEN_TOOL_PARAMS, ServicingToolset
 
 logger = logging.getLogger(__name__)
@@ -97,17 +99,18 @@ class OrchestratorExecutor(AgentExecutor):
         agent: LlmAgent,
         toolset: ServicingToolset,
         dispatcher: SpecialistDispatcher,
-        policy: PolicyEngine | None = None,
+        policy: PolicyConfig | Any | None = None,
     ) -> None:
         self.agent = agent
         self.toolset = toolset
         self.dispatcher = dispatcher
-        self.policy = policy or PolicyEngine()
+        self.policy: PolicyConfig | Any = policy if policy is not None else load_policy_config()
         self.session_service = InMemorySessionService()
         self.runner = Runner(
             app_name="orchestrator",
             agent=self.agent,
             session_service=self.session_service,
+            plugins=[PromptInjectionGuardPlugin(agent_name="orchestrator")],
             auto_create_session=True,
         )
         self._plans: dict[str, ExecutionPlan] = {}
@@ -522,6 +525,24 @@ class OrchestratorExecutor(AgentExecutor):
             app_name="orchestrator", user_id=customer_id, session_id=conversation_id
         )
         sess_state = dict(session.state) if session else {}
+        if sess_state.get("halt_turn"):
+            halt_reason = str(sess_state.get("halt_reason") or "prompt_injection_blocked")
+            await self.dispatcher.record_event(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                event_type="blocked_attempt",
+                data=BlockedAttemptEventData(reason=halt_reason, customer_id=customer_id),
+            )
+            reply_text = (
+                "\n".join(text_parts).strip()
+                or "I can only help with your own Springfield Savings accounts under bank policy."
+            )
+            return OrchestratorTurnResult(
+                status="failed",
+                code=halt_reason,
+                response=reply_text,
+            )
+
         raw_calls = list(sess_state.get("planned_calls") or [])
         if raw_calls:
             sorted_calls = self._sort_planned_calls(

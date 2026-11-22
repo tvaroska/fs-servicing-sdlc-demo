@@ -7,9 +7,9 @@ from typing import Any
 
 import httpx
 
+from bank.common.address import USPS_BASE_URL, FixtureVerifier
 from bank.common.ids import new_vendor_call_id
 from bank.egress.rules import EgressViolationError
-from specialists.address_change.address_check import USPS_BASE_URL, FixtureVerifier
 
 
 def validate_usps_query_params(

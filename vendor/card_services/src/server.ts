@@ -282,7 +282,7 @@ export async function createVendorServer(
 
       const rpcId = rpcReq.id ?? "1";
       const method = String(rpcReq.method ?? "");
-      if (method !== "SendMessage" && method !== "message/send") {
+      if (method !== "SendMessage") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({

@@ -1,0 +1,89 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "Springfield Savings governed servicing extension v1",
+        "params": {
+          "display_name": "Open Account Specialist",
+          "owner": "Springfield Core Account Operations",
+          "risk_tier": "high",
+          "skills": {
+            "open_account": {
+              "data_scope": [
+                "account_id",
+                "balance",
+                "full_name"
+              ],
+              "input_schema": {
+                "properties": {
+                  "account_type": {
+                    "description": "Type of bank account to open ('checking' or 'savings')",
+                    "enum": [
+                      "checking",
+                      "savings"
+                    ],
+                    "type": "string"
+                  },
+                  "funding_account": {
+                    "description": "On-file source account handle for the opening deposit (e.g. 'checking ending 2001')",
+                    "type": "string",
+                    "x-customer-handle": "account"
+                  },
+                  "initial_deposit": {
+                    "description": "Initial opening deposit in USD (minimum $25.00, e.g. '750.00')",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "account_type",
+                  "initial_deposit"
+                ],
+                "type": "object"
+              },
+              "modes": [
+                "prepare",
+                "execute"
+              ]
+            }
+          }
+        },
+        "required": true,
+        "uri": "https://github.com/tvaroska/fs-servicing/ext/servicing/v1"
+      }
+    ],
+    "push_notifications": false,
+    "streaming": false
+  },
+  "default_input_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "default_output_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "description": "Open a new checking or savings account with eligibility, sanctions screening, regulatory disclosure, and idempotent funding from an on-file account.",
+  "name": "open_account",
+  "skills": [
+    {
+      "description": "Open a new checking or savings account funded from an on-file account",
+      "id": "open_account",
+      "name": "Open Account",
+      "tags": [
+        "account",
+        "open",
+        "savings",
+        "checking",
+        "servicing"
+      ]
+    }
+  ],
+  "supported_interfaces": [
+    {
+      "protocol_binding": "JSONRPC",
+      "protocol_version": "1.0",
+      "url": "http://localhost:8203"
+    }
+  ],
+  "version": "2.0.0"
+}

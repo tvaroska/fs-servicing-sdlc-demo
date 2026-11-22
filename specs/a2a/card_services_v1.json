@@ -1,0 +1,71 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "Springfield Savings governed servicing extension v1",
+        "params": {
+          "display_name": "Card Services Vendor",
+          "owner": "External Card Processor Inc.",
+          "risk_tier": "low",
+          "skills": {
+            "freeze_card": {
+              "data_scope": [
+                "card_token"
+              ],
+              "input_schema": {
+                "properties": {
+                  "card_token": {
+                    "description": "Card on file to freeze",
+                    "type": "string",
+                    "x-customer-handle": "card"
+                  }
+                },
+                "required": [
+                  "card_token"
+                ],
+                "type": "object"
+              },
+              "modes": [
+                "prepare",
+                "execute"
+              ]
+            }
+          }
+        },
+        "required": true,
+        "uri": "https://github.com/tvaroska/fs-servicing/ext/servicing/v1"
+      }
+    ],
+    "push_notifications": false,
+    "streaming": false
+  },
+  "default_input_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "default_output_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "description": "External card processor",
+  "name": "card_services",
+  "skills": [
+    {
+      "description": "Freeze an active debit or credit card immediately.",
+      "id": "freeze_card",
+      "name": "Freeze Card",
+      "tags": [
+        "card",
+        "security"
+      ]
+    }
+  ],
+  "supported_interfaces": [
+    {
+      "protocol_binding": "JSONRPC",
+      "protocol_version": "1.0",
+      "url": "http://localhost:8401"
+    }
+  ],
+  "version": "1.0.0"
+}

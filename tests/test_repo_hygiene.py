@@ -668,3 +668,78 @@ def test_declarative_ast_rules_and_positive_controls(tmp_path: Path) -> None:
                         f"{rule_id} ({key}) failed on {snippet!r}:\n{res.stdout}"
                     )
 
+
+def _extract_fs_env_vars_from_source(source: str) -> set[str]:
+    """Return every `FS_*` env var read via `os.getenv`, `os.environ.get`, or `os.environ[...]`."""
+    found: set[str] = set()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            is_os_getenv = (
+                node.func.attr == "getenv"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os"
+            )
+            is_environ_get = (
+                node.func.attr == "get"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "environ"
+            )
+            if (is_os_getenv or is_environ_get) and node.args:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                    if arg0.value.startswith("FS_"):
+                        found.add(arg0.value)
+        elif (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "environ"
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+            and node.slice.value.startswith("FS_")
+        ):
+            found.add(node.slice.value)
+    return found
+
+
+def _parse_env_example_keys(path: Path) -> set[str]:
+    keys: set[str] = set()
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line.startswith("#"):
+            line = line.lstrip("#").strip()
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=", line)
+        if m:
+            keys.add(m.group(1))
+    return keys
+
+
+def test_fs_env_vars_match_env_example_via_ast() -> None:
+    """Every `FS_*` env var read in production/script code is documented in `.env.example`."""
+    documented = _parse_env_example_keys(REPO_ROOT / ".env.example")
+
+    # Positive control: an undocumented `FS_*` lookup must be detected by the AST scanner
+    probe_vars = _extract_fs_env_vars_from_source(
+        'import os\nx = os.getenv("FS_UNDOCUMENTED_PROBE_VAR")\n'
+        'y = os.environ["FS_UNDOCUMENTED_SUBSCRIPT_VAR"]\n'
+    )
+    assert probe_vars == {"FS_UNDOCUMENTED_PROBE_VAR", "FS_UNDOCUMENTED_SUBSCRIPT_VAR"}
+    assert probe_vars - documented == probe_vars
+
+    used: dict[str, list[str]] = {}
+    scan_roots = ("bank", "specialists", "model_gateway", "vendor/phone_simulator", "scripts")
+    for root in scan_roots:
+        root_dir = REPO_ROOT / root
+        if not root_dir.is_dir():
+            continue
+        for py_path in sorted(root_dir.rglob("*.py")):
+            rel = py_path.relative_to(REPO_ROOT).as_posix()
+            for var_name in _extract_fs_env_vars_from_source(py_path.read_text(encoding="utf-8")):
+                used.setdefault(var_name, []).append(rel)
+
+    missing = sorted(var for var in used if var not in documented)
+    assert not missing, (
+        "Undocumented `FS_*` environment variables found via AST scan (add to `.env.example`):\n"
+        + "\n".join(f"  {v}: {', '.join(used[v])}" for v in missing)
+    )
+

@@ -6,6 +6,14 @@ This guide walks through the offline demo of **Springfield Savings**, covering a
 
 ## 1. Launch the Demo Stack
 
+### Quick Replay: Zero-Docker `< 10 s` CLI (`scripts/demo_cli.py`)
+
+```bash
+uv run python -m scripts.demo_cli
+```
+
+Runs John's 6-turn compound house-move takeover side-by-side (`rules-in-agent` vs. `rules-in-code`) over the real in-process ASGI services and isolated SQLite databases with ephemeral Ed25519 keys, exercising direct Core `403` and premature staff approve `409` bypasses, writing a signed daily chain-head anchor, and exiting `0` with `AUDIT PASS` (add `--json` for machine-readable output).
+
 ### Option A: Full Offline Docker Compose Stack (Recommended)
 
 ```bash

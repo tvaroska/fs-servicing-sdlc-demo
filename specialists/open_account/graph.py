@@ -207,7 +207,8 @@ def build_open_account_graph(
                 ).model_dump(mode="json")
             }
 
-        # Step 2.h: Screen strictly the full_name on file in Core (never caller applicant_name)
+        # Screen strictly the full_name on file in Core (never caller applicant_name) so a
+        # hostile caller cannot evade sanctions checks by submitting a forged name.
         customer_name = str(facts_data.full_name).strip()
         if not customer_name:
             return {

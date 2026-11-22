@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from bank.common.money import format_money
+from bank.common.templates import format_otp_lockout as format_otp_lockout
+from bank.common.templates import format_otp_retry as format_otp_retry
 
 
 def format_customer_handle(raw: Any, *, acc_type: str | None = None) -> str:
@@ -100,20 +102,6 @@ def format_receipt_confirmation(receipt: Mapping[str, Any]) -> str:
         return f"{cap_label} updated to {status} (Receipt {receipt_id})."
 
     return f"Completed {action} (Receipt {receipt_id})."
-
-
-def format_otp_retry(remaining_attempts: int) -> str:
-    """Format the OTP mismatch message (`Build Plan §3.2`)."""
-    word = "try" if remaining_attempts == 1 else "tries"
-    return f"That code didn't match. {remaining_attempts} {word} left."
-
-
-def format_otp_lockout() -> str:
-    """Format the 3-strike OTP lockout message."""
-    return (
-        "Too many incorrect verification codes. This approval has been locked and "
-        "routed to an operations specialist."
-    )
 
 
 def format_insufficient_funds_prompt(

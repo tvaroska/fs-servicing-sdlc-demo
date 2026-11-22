@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import BaseModel
 
 from bank.common.clients.base import ServiceClientError
+from bank.common.ids import HEADER_AGENT_KEY, HEADER_SERVICE_KEY
+from bank.common.keys import load_agent_keys, load_service_keys
 
 
 class A2ARpcEnvelope(BaseModel):
@@ -26,19 +29,38 @@ class A2AClient:
         *,
         http_client: httpx.AsyncClient | None = None,
         named_clients: Mapping[str, httpx.AsyncClient] | None = None,
+        caller_agent: str | None = None,
+        caller_service: str | None = None,
+        secrets_dir: Path | None = None,
         timeout: float = 30.0,
     ) -> None:
         self._named_clients: dict[str, httpx.AsyncClient] = dict(named_clients or {})
+        self._caller_agent = caller_agent
+        self._caller_service = caller_service
+        self._secrets_dir = secrets_dir
         if http_client is not None:
             self._pool = http_client
             self._owns_pool = False
         else:
-            self._pool = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+            self._pool = httpx.AsyncClient(
+                timeout=timeout,
+                follow_redirects=False,
+                trust_env=False,
+            )
             self._owns_pool = True
 
     async def aclose(self) -> None:
         if self._owns_pool:
             await self._pool.aclose()
+
+    def _caller_auth_headers(self) -> dict[str, str]:
+        if self._caller_agent:
+            key = str(load_agent_keys(self._secrets_dir)[self._caller_agent]["key"])
+            return {HEADER_AGENT_KEY: key}
+        if self._caller_service:
+            key = load_service_keys(self._secrets_dir)[self._caller_service]
+            return {HEADER_SERVICE_KEY: key}
+        return {}
 
     async def send_rpc(
         self,
@@ -48,7 +70,11 @@ class A2AClient:
         rpc_body: Mapping[str, Any],
         headers: Mapping[str, str] | None = None,
     ) -> A2ARpcEnvelope:
-        merged_headers = {"A2A-Version": "1.0", **dict(headers or {})}
+        merged_headers = {
+            "A2A-Version": "1.0",
+            **self._caller_auth_headers(),
+            **dict(headers or {}),
+        }
         override = self._named_clients.get(target_name)
         try:
             if override is not None:

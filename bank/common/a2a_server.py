@@ -1,4 +1,4 @@
-"""`ServicingAgentExecutor` and A2A v1.0 specialist server factory (Build Plan §2.4, Pass E1)."""
+"""Framework-free `ServicingAgentExecutor` and A2A v1.0 server factory (`ADR-007`, `ADR-008`)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import asyncio
 import inspect
 import logging
 import os
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,19 +20,18 @@ from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
 from a2a.types import AgentCard, TaskState
-from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
-from google.adk.workflow import BaseNode
-from google.genai import types as genai_types
 from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from bank.common.clients import RecordsClient, ServiceClientError
 from bank.common.events import AgentInboundWrite
 from bank.common.ids import (
+    HEADER_AGENT_KEY,
+    HEADER_SERVICE_KEY,
     META_APPROVAL,
     META_CONVERSATION_ID,
     META_IDENTITY,
@@ -38,10 +39,11 @@ from bank.common.ids import (
 )
 from bank.common.keys import (
     MissingKeyMaterialError,
+    hash_key_material,
+    load_allowed_a2a_caller_hashes,
     load_service_keys,
     require_service_keys_present,
 )
-from bank.common.llm import litellm_call_context
 from bank.common.servicing import ServiceResult, ServicingPayload
 
 logger = logging.getLogger(__name__)
@@ -67,7 +69,8 @@ def _extract_data_and_text(context: RequestContext) -> tuple[dict[str, Any] | No
     return data_payload, "\n".join(texts).strip()
 
 
-def _coerce_service_result(raw: ServiceResult | dict[str, Any] | None) -> ServiceResult:
+def coerce_service_result(raw: ServiceResult | dict[str, Any] | None) -> ServiceResult:
+    """Validate and coerce raw specialist output into a typed `ServiceResult`."""
     if isinstance(raw, ServiceResult):
         return raw
     if isinstance(raw, dict):
@@ -87,24 +90,19 @@ def _coerce_service_result(raw: ServiceResult | dict[str, Any] | None) -> Servic
 
 
 class ServicingAgentExecutor(AgentExecutor):
-    """Unified A2A executor for Python, ADK `LlmAgent`, and ADK `Workflow` specialists."""
+    """Framework-free A2A v1.0 executor logging inbound calls and emitting `ServiceResult`."""
 
     def __init__(
         self,
         agent_name: str,
         *,
-        handler: SpecialistHandler | None = None,
-        adk_node: BaseNode | None = None,
+        handler: SpecialistHandler,
         records_url: str | None = None,
         records_client: RecordsClient | httpx.AsyncClient | None = None,
     ) -> None:
-        if handler is None and adk_node is None:
-            msg = "ServicingAgentExecutor requires either `handler` or `adk_node`"
-            raise ValueError(msg)
         require_service_keys_present(need_service_keys=True)
         self.agent_name = agent_name
         self._handler = handler
-        self._adk_node = adk_node
         eff_records_url = records_url or os.getenv("FS_RECORDS_URL")
         if records_client is None and not eff_records_url:
             msg = (
@@ -116,15 +114,6 @@ class ServicingAgentExecutor(AgentExecutor):
             base_url=eff_records_url,
             caller_service=agent_name,
         )
-        self._session_service = InMemorySessionService()
-        self._runner: Runner | None = None
-        if adk_node is not None:
-            self._runner = Runner(
-                app_name=agent_name,
-                node=adk_node,
-                session_service=self._session_service,
-                auto_create_session=True,
-            )
 
     async def _log_inbound_call(
         self,
@@ -155,85 +144,6 @@ class ServicingAgentExecutor(AgentExecutor):
             caller_service=self.agent_name,
         )
 
-    async def _run_adk_node(
-        self,
-        *,
-        task_id: str,
-        payload: ServicingPayload,
-        meta: dict[str, Any],
-        user_text: str,
-    ) -> ServiceResult:
-        if self._runner is None:
-            return ServiceResult(
-                status="refused",
-                code="runner_not_configured",
-                errors=["ADK Runner is not configured"],
-            )
-        merged_values = dict(payload.values)
-        if user_text and "user_text" not in merged_values:
-            merged_values["user_text"] = user_text
-        state_delta: dict[str, Any] = {
-            "mode": payload.mode,
-            "skill": payload.skill,
-            "values": merged_values,
-            "meta": dict(meta),
-            **merged_values,
-        }
-        session_id = str(meta.get("conversation_id") or task_id)
-        req_id_str = str(meta.get("request_id") or "req_unknown")
-        new_message: genai_types.Content | None = None
-        node_model = getattr(self._adk_node, "model", None)
-        if node_model is not None:
-            prompt_text = f"mode={payload.mode} skill={payload.skill} values={merged_values}"
-            new_message = genai_types.Content(
-                role="user",
-                parts=[genai_types.Part.from_text(text=prompt_text)],
-            )
-        elif user_text:
-            new_message = genai_types.Content(
-                role="user",
-                parts=[genai_types.Part.from_text(text=user_text)],
-            )
-
-        last_output: dict[str, Any] | None = None
-        last_text_parts: list[str] = []
-        with litellm_call_context(
-            agent_name=self.agent_name,
-            request_id=req_id_str,
-            conversation_id=session_id,
-        ):
-            async for event in self._runner.run_async(
-                user_id=str(meta.get("customer_id") or "specialist"),
-                session_id=session_id,
-                new_message=new_message,
-                state_delta=state_delta,
-            ):
-                ev_output = getattr(event, "output", None)
-                if isinstance(ev_output, dict):
-                    last_output = ev_output
-                if event.content and event.content.parts:
-                    for p in event.content.parts:
-                        if p.text:
-                            last_text_parts.append(p.text)
-
-        session = await self._session_service.get_session(
-            app_name=self.agent_name,
-            user_id=str(meta.get("customer_id") or "specialist"),
-            session_id=session_id,
-        )
-        if session and isinstance(session.state.get("service_result"), dict):
-            return _coerce_service_result(session.state["service_result"])
-        if last_output is not None:
-            return _coerce_service_result(last_output)
-        if last_text_parts:
-            question = "\n".join(last_text_parts).strip()
-            return ServiceResult(status="input_required", question=question)
-        return ServiceResult(
-            status="refused",
-            code="no_workflow_result",
-            errors=["ADK execution completed without producing a ServiceResult"],
-        )
-
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         task_id = context.task_id or "task-default"
         context_id = context.context_id or "ctx-default"
@@ -253,16 +163,17 @@ class ServicingAgentExecutor(AgentExecutor):
         req_meta = dict(context.metadata or {})
         request_id = str(req_meta.get(META_REQUEST_ID) or "req_unknown")
         conversation_id = str(req_meta.get(META_CONVERSATION_ID) or context_id)
+        raw_data, user_text = _extract_data_and_text(context)
         meta = {
             "identity_token": req_meta.get(META_IDENTITY),
             "approval_token": req_meta.get(META_APPROVAL),
             "request_id": request_id,
             "conversation_id": conversation_id,
             "task_id": task_id,
+            "user_text": user_text,
             "raw_metadata": req_meta,
         }
 
-        raw_data, user_text = _extract_data_and_text(context)
         try:
             if raw_data is not None:
                 payload = ServicingPayload.model_validate(raw_data)
@@ -282,19 +193,11 @@ class ServicingAgentExecutor(AgentExecutor):
             return
 
         try:
-            if self._handler is not None:
-                if inspect.iscoroutinefunction(self._handler):
-                    raw_res = await self._handler(payload, meta)
-                else:
-                    raw_res = await asyncio.to_thread(self._handler, payload, meta)
-                result = _coerce_service_result(raw_res)
+            if inspect.iscoroutinefunction(self._handler):
+                raw_res = await self._handler(payload, meta)
             else:
-                result = await self._run_adk_node(
-                    task_id=task_id,
-                    payload=payload,
-                    meta=meta,
-                    user_text=user_text,
-                )
+                raw_res = await asyncio.to_thread(self._handler, payload, meta)
+            result = coerce_service_result(raw_res)
         except Exception as exc:
             logger.exception("Unhandled error in specialist %s", self.agent_name)
             result = ServiceResult(
@@ -349,13 +252,73 @@ class ServicingAgentExecutor(AgentExecutor):
         await updater.cancel()
 
 
+class _A2ACallerAuthMiddleware(BaseHTTPMiddleware):
+    """Authenticate caller keys on A2A JSON-RPC `POST /` routes per `ADR-007`."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        agent_name: str,
+        secrets_dir: Path | None = None,
+    ) -> None:
+        super().__init__(app)
+        self._agent_name = agent_name
+        self._secrets_dir = secrets_dir
+        self._header_name = (
+            HEADER_SERVICE_KEY if agent_name == "orchestrator" else HEADER_AGENT_KEY
+        )
+
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if request.method.upper() != "POST" or request.url.path != "/":
+            return await call_next(request)
+
+        provided = (request.headers.get(self._header_name) or "").strip()
+        if not provided:
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "code": "missing_caller_key",
+                    "detail": f"Missing {self._header_name} header",
+                },
+            )
+        try:
+            allowed_hashes = load_allowed_a2a_caller_hashes(
+                self._agent_name, secrets_dir=self._secrets_dir
+            )
+        except MissingKeyMaterialError as exc:
+            return JSONResponse(
+                status_code=503,
+                content={"code": "caller_auth_misconfigured", "detail": str(exc)},
+            )
+
+        provided_hash = hash_key_material(provided)
+        if not any(
+            expected and secrets.compare_digest(provided_hash, expected)
+            for expected in allowed_hashes.values()
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "invalid_caller_key",
+                    "detail": f"Unauthorized A2A caller for {self._agent_name}",
+                },
+            )
+        return await call_next(request)
+
+
 def create_servicing_app(
     *,
     agent_card: AgentCard,
-    executor: ServicingAgentExecutor,
+    executor: AgentExecutor,
     clients: Sequence[Any] | None = None,
+    secrets_dir: Path | None = None,
 ) -> Starlette:
-    """Create an A2A v1.0 Starlette app serving `agent_card` and `executor`."""
+    """Create an authenticated A2A v1.0 Starlette app serving `agent_card` and `executor`."""
     handler = DefaultRequestHandler(
         agent_executor=executor,
         task_store=InMemoryTaskStore(),
@@ -382,8 +345,14 @@ def create_servicing_app(
         Route("/health", health, methods=["GET"]),
         *create_agent_card_routes(agent_card),
         *create_agent_card_routes(agent_card, card_url="/.well-known/agent.json"),
-        *create_jsonrpc_routes(handler, "/", enable_v0_3_compat=True),
+        *create_jsonrpc_routes(handler, "/", enable_v0_3_compat=False),
     ]
     app = Starlette(routes=routes, lifespan=lifespan)
+    app.add_middleware(
+        _A2ACallerAuthMiddleware,
+        agent_name=agent_card.name,
+        secrets_dir=secrets_dir,
+    )
     app.state.clients = managed_clients
+    app.state.executor = executor
     return app

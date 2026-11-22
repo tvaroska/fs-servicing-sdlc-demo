@@ -32,7 +32,7 @@ from specialists.address_change.address_check import FixtureVerifier, UspsVerifi
 from specialists.address_change.server import create_address_change_app
 from specialists.close_account.server import create_close_account_app
 from specialists.mail_hold.server import create_mail_hold_app
-from tests.conftest import wired_model_gateway
+from tests.conftest import specialist_a2a_headers, wired_model_gateway
 
 
 @pytest.fixture
@@ -168,7 +168,7 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
 
     r_too_long = await mh_client.post(
         "/",
-        headers={"A2A-Version": "1.0"},
+        headers=specialist_a2a_headers(),
         json=_rpc(
             ServicingPayload(
                 mode="prepare",
@@ -185,7 +185,7 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
 
     r_prep = await mh_client.post(
         "/",
-        headers={"A2A-Version": "1.0"},
+        headers=specialist_a2a_headers(),
         json=_rpc(
             ServicingPayload(
                 mode="prepare",
@@ -201,7 +201,7 @@ async def test_mail_hold_specialist_prepare_execute_and_90_day_limit(spec_env: d
 
     r_exec = await mh_client.post(
         "/",
-        headers={"A2A-Version": "1.0"},
+        headers=specialist_a2a_headers(),
         json=_rpc(
             ServicingPayload(
                 mode="execute",
@@ -225,7 +225,7 @@ async def test_address_change_specialist_followup_standardization_and_proposal_m
 
     r1 = await ac_client.post(
         "/",
-        headers={"A2A-Version": "1.0"},
+        headers=specialist_a2a_headers(),
         json=_rpc(
             ServicingPayload(
                 mode="prepare",
@@ -248,7 +248,7 @@ async def test_address_change_specialist_followup_standardization_and_proposal_m
 
     r2 = await ac_client.post(
         "/",
-        headers={"A2A-Version": "1.0"},
+        headers=specialist_a2a_headers(),
         json=_rpc(
             ServicingPayload(
                 mode="prepare",
@@ -283,7 +283,7 @@ async def test_address_change_specialist_followup_standardization_and_proposal_m
     )
     r_tampered = await ac_client.post(
         "/",
-        headers={"A2A-Version": "1.0"},
+        headers=specialist_a2a_headers(),
         json=_rpc(
             ServicingPayload(
                 mode="execute",
@@ -311,6 +311,7 @@ async def test_usps_verifier_refuses_street_only_and_stamps_vendor_call_id() -> 
     usps_v = UspsVerifier(http_client=mock_http)
     res_street_only = await usps_v.verify(street="742 Evergreen Ter")
     assert res_street_only.valid is False
+    mock_http.request.assert_not_called()
     mock_http.get.assert_not_called()
 
 
@@ -356,7 +357,7 @@ async def test_close_account_workflow_compensation_on_close_failure(spec_env: di
         ) as ca_fault_client:
             r_prep = await ca_fault_client.post(
                 "/",
-                headers={"A2A-Version": "1.0"},
+                headers=specialist_a2a_headers(),
                 json=_rpc(
                     ServicingPayload(
                         mode="prepare",
@@ -390,7 +391,7 @@ async def test_close_account_workflow_compensation_on_close_failure(spec_env: di
             # Faulty /close returns HTTP 500 -> transfer runs, close fails, transfer reverses!
             r_fail = await ca_fault_client.post(
                 "/",
-                headers={"A2A-Version": "1.0"},
+                headers=specialist_a2a_headers(),
                 json=_rpc(
                     ServicingPayload(
                         mode="execute",

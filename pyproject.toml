@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fs-servicing"
-version = "0.2.0"
+version = "0.3.0"
 description = "One bank platform for multi-turn customer service across internal and vendor agents, where code, not the agents, controls customer identity, sign-offs, outbound data, and the audit log."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -63,6 +63,9 @@ packages = ["bank", "model_gateway", "specialists", "vendor"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "port: Port and adapter contract tests against live services and frozen specs",
+]
 filterwarnings = [
     "ignore:.*EXPERIMENTAL.*:UserWarning",
     "ignore:label\\(\\) is deprecated.*:DeprecationWarning",
@@ -73,12 +76,38 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "B", "C4", "UP", "S", "BLE", "ANN", "RUF"]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "B",
+    "C4",
+    "UP",
+    "S",
+    "BLE",
+    "ANN",
+    "RUF",
+    "C90",
+    "PLR0911",
+    "PLR0912",
+    "PLR0913",
+    "PLR0915",
+]
 ignore = ["ANN401"]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 50
+
+[tool.ruff.lint.pylint]
+max-args = 14
+max-branches = 32
+max-returns = 10
+max-statements = 155
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "ANN"]
-"scripts/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607"]
+"tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "ANN", "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915"]
+"scripts/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "PLR0915"]
 "bank/**/server.py" = ["S104"]
 "specialists/**/server.py" = ["S104"]
 "vendor/**/server.py" = ["S104"]
@@ -88,13 +117,11 @@ known-first-party = ["bank", "model_gateway", "scripts", "specialists", "tests",
 
 [tool.mypy]
 python_version = "3.12"
-ignore_missing_imports = true
-check_untyped_defs = true
-warn_unused_ignores = true
-
-[[tool.mypy.overrides]]
-module = ["bank.*"]
 strict = true
+explicit_package_bases = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+exclude = ["^\\.venv/"]
 
 [[tool.mypy.overrides]]
 module = ["tests.*"]

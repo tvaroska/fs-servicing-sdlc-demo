@@ -637,3 +637,110 @@ async def test_lifespan_closes_client_pools_and_mail_hold_uses_shared_client() -
         clients: list[Any] = getattr(mh_app.state, "clients", [])
         assert len(clients) >= 1 and all(not c._client.is_closed for c in clients)
     assert all(c._client.is_closed for c in clients)
+
+
+@pytest.mark.asyncio
+async def test_specialist_a2a_caller_auth_trust_env_and_non_json_staff_proxy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Specialist A2A `POST /` enforces caller keys, `A2AClient` sets `trust_env=False`,
+    and `bank.channel` `_forward_staff_proxy` returns structured JSON on non-JSON 502/504.
+    """
+    from bank.common.clients import A2AClient
+    from bank.common.ids import HEADER_AGENT_KEY, HEADER_SERVICE_KEY
+    from tests.conftest import a2a_send_rpc
+
+    monkeypatch.setenv("HTTP_PROXY", "http://198.51.100.1:9999")
+    monkeypatch.setenv("HTTPS_PROXY", "http://198.51.100.1:9999")
+    a2a_client = A2AClient()
+    try:
+        assert a2a_client._pool._trust_env is False
+        assert a2a_client._pool._mounts == {}
+    finally:
+        await a2a_client.aclose()
+
+    async with running_servicing_stack(tmp_path, with_gateway=False, llm=ScriptedLlm([])) as stack:
+        mh_client = stack.specialist_clients["mail_hold"]
+        rpc = a2a_send_rpc(
+            {
+                "mode": "prepare",
+                "skill": "mail_hold",
+                "values": {"start_date": "2026-06-01", "end_date": "2026-06-10"},
+            },
+            {
+                "fs.identity": issue_identity_token("CUST001", "customer"),
+                "fs.request_id": "req_a2a_auth",
+                "fs.conversation_id": "conv_a2a_auth",
+            },
+        )
+        # Missing caller key -> 401
+        r_missing = await mh_client.post("/", headers={"A2A-Version": "1.0"}, json=rpc)
+        assert r_missing.status_code == 401
+        assert r_missing.json()["code"] == "missing_caller_key"
+
+        # Wrong / sibling specialist key -> 403
+        r_wrong = await mh_client.post(
+            "/",
+            headers={"A2A-Version": "1.0", HEADER_AGENT_KEY: agent_key("open_account")},
+            json=rpc,
+        )
+        assert r_wrong.status_code == 403
+        assert r_wrong.json()["code"] == "invalid_caller_key"
+
+        # Authenticated orchestrator caller key -> 200
+        r_ok = await mh_client.post(
+            "/",
+            headers={"A2A-Version": "1.0", HEADER_AGENT_KEY: agent_key("orchestrator")},
+            json=rpc,
+        )
+        assert r_ok.status_code == 200
+
+        # Orchestrator itself rejects missing/non-channel service keys on POST /
+        r_orch_missing = await stack.orchestrator_client.post(
+            "/", headers={"A2A-Version": "1.0"}, json=rpc
+        )
+        assert r_orch_missing.status_code == 401
+        r_orch_wrong = await stack.orchestrator_client.post(
+            "/",
+            headers={"A2A-Version": "1.0", HEADER_SERVICE_KEY: load_service_keys()["mail_hold"]},
+            json=rpc,
+        )
+        assert r_orch_wrong.status_code == 403
+
+        # Non-JSON 502/504 upstream errors in staff proxy return structured JSON
+        from starlette.responses import PlainTextResponse
+
+        bad_upstream = FastAPI()
+
+        @bad_upstream.get("/queue")
+        async def _bad_gateway() -> PlainTextResponse:
+            return PlainTextResponse("<html>502 Bad Gateway</html>", status_code=502)
+
+        @bad_upstream.get("/verify")
+        async def _gateway_timeout() -> PlainTextResponse:
+            return PlainTextResponse("504 Gateway Timeout", status_code=504)
+
+        async with asgi_client(bad_upstream, "http://bad-upstream") as bad_client:
+            chan_bad = create_channel_app(
+                store=stack.conversation_store,
+                orchestrator_http_client=stack.orchestrator_client,
+                control_plane_client=bad_client,
+                records_client=bad_client,
+            )
+            async with asgi_client(chan_bad, "http://channel-bad") as chan_c:
+                r502 = await chan_c.get(
+                    "/proxy/control-plane/queue", headers=staff_headers("priya", "ops")
+                )
+                assert r502.status_code == 502
+                body502 = r502.json()
+                assert body502["code"] == "upstream_non_json_502"
+                assert "non-JSON" in body502["detail"]
+
+                r504 = await chan_c.get(
+                    "/proxy/records/verify", headers=staff_headers("auditor", "auditor")
+                )
+                assert r504.status_code == 504
+                body504 = r504.json()
+                assert body504["code"] == "upstream_non_json_504"
+                assert "504" in body504["message"]

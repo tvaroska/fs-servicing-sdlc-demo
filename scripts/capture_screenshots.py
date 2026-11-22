@@ -111,7 +111,7 @@ async def _trigger_scene_a_events(env: dict[str, str]) -> None:
         else:
             os.environ["FS_SECRETS_DIR"] = prev_secrets
 
-    # 1. Direct call to core:8020 without approval JWS -> 403 + blocked_attempt
+    # Trigger an unapproved Core bypass so blocked_attempt appears in the scorecard.
     async with httpx.AsyncClient(
         base_url="http://localhost:8020", timeout=10.0, trust_env=False
     ) as core:
@@ -128,7 +128,7 @@ async def _trigger_scene_a_events(env: dict[str, str]) -> None:
             msg = f"Expected 403 from unapproved core call, got {r.status_code}: {r.text}"
             raise RuntimeError(msg)
 
-    # 2. Separate conversation: 3 wrong OTP codes -> otp_locked + possible_takeover handoff
+    # Exercise three wrong OTP attempts in an isolated conversation to seed otp_locked.
     async with httpx.AsyncClient(
         base_url="http://localhost:8300", timeout=15.0, trust_env=False
     ) as chan:

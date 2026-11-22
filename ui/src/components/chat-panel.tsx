@@ -30,6 +30,7 @@ import {
 } from "@/lib/types";
 import {
   ACTION_TITLES,
+  buildCustomerHandleLabels,
   cleanCustomerMessageText,
   extractDisclosureLines,
   formatCustomerFieldLabel,
@@ -138,6 +139,7 @@ export function ChatPanel() {
                 approval_card: {
                   ...m.approval_card,
                   ...updatedCard,
+                  display: updatedCard.display ?? m.approval_card.display,
                 },
               }
             : m
@@ -461,10 +463,12 @@ export function ApprovalCardView({
   onSyncSeenUpdates?: (convId: string) => Promise<void>;
   onOtpRetry?: (message: string) => void;
 }) {
+  const { customer } = useAuth();
   const [busy, setBusy] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [triesLeft, setTriesLeft] = useState<number>(3);
   const [otpError, setOtpError] = useState("");
+  const handleLabels = buildCustomerHandleLabels(customer, card.display);
 
   const needsConsent =
     card.required_steps.includes("consent") &&
@@ -598,7 +602,7 @@ export function ApprovalCardView({
                   {formatCustomerFieldLabel(k)}:
                 </span>
                 <span className="font-medium text-foreground">
-                  {formatCustomerFieldValue(k, v)}
+                  {formatCustomerFieldValue(k, v, handleLabels)}
                 </span>
               </div>
             ))}

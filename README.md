@@ -18,7 +18,7 @@ An agent sees the whole conversation, but it can be talked out of a rule or skip
 
 ## What the Code Guarantees
 
-178 tests across 25 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
+224 tests across 29 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |
@@ -41,6 +41,16 @@ Four agent frameworks talk only over A2A v1.0, and only a signed token moves cor
 - **One machine.** Docker Compose, no high availability or load testing.
 
 ## Quick Start
+
+**Instant replay (no Docker, `< 10 s`):**
+
+```bash
+uv run python -m scripts.demo_cli
+```
+
+Replays John's 6-turn compound house-move takeover side-by-side (`rules-in-agent` vs. `rules-in-code`) over the real in-process ASGI services and SQLite with ephemeral Ed25519 keys, printing per-turn transitions, blocked bypasses, and `AUDIT PASS`.
+
+**Full 15-container UI stack (Docker):**
 
 ```bash
 bash scripts/demo.sh

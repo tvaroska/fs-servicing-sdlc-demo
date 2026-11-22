@@ -204,10 +204,15 @@ class BaseServiceClient:
         content: bytes | None = None,
         allow_non_2xx: bool = False,
     ) -> httpx.Response:
+        target = (
+            path
+            if str(self._client.base_url) or path.startswith(("http://", "https://"))
+            else f"{self.base_url}{path}"
+        )
         try:
             resp = await self._client.request(
                 method,
-                path,
+                target,
                 headers=dict(headers) if headers else None,
                 params=dict(params) if params else None,
                 json=json_body,

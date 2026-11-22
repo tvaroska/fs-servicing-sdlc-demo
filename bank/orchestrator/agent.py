@@ -6,7 +6,7 @@ import httpx
 from google.adk.agents import LlmAgent
 from google.adk.models.base_llm import BaseLlm
 
-from bank.common.llm import build_litellm_model
+from bank.common.adk.llm import build_litellm_model
 from bank.orchestrator.toolset import ServicingToolset
 
 ORCHESTRATOR_INSTRUCTION = (
@@ -39,6 +39,6 @@ def build_orchestrator_agent(
     return LlmAgent(
         name="orchestrator",
         model=active_llm,
-        instruction=ORCHESTRATOR_INSTRUCTION,
+        static_instruction=ORCHESTRATOR_INSTRUCTION,
         tools=[toolset],
     )

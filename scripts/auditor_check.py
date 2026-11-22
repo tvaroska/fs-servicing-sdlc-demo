@@ -26,7 +26,8 @@ from bank.common.store import SqlBackend
 from bank.control_plane.store import CONTROL_PLANE_METADATA
 from bank.core.store import CORE_METADATA
 from bank.records.anchor import get_anchor_log_path
-from bank.records.auditor import evaluate_audit_bundle, render_auditor_html
+from bank.records.auditor import evaluate_audit_bundle
+from bank.records.scorecard_html import render_auditor_html
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
 

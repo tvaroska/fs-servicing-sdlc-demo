@@ -19,10 +19,10 @@ from fastapi import FastAPI, Request
 from google.adk.models.lite_llm import LiteLlm
 
 from bank.channel.server import create_channel_app
+from bank.common.adk.llm import build_litellm_model
 from bank.common.identity import issue_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_LITELLM_METADATA
 from bank.common.keys import REPO_ROOT, load_model_keys
-from bank.common.llm import build_litellm_model
 from bank.common.servicing import ServicingPayload
 from bank.common.store import InMemoryBackend
 from bank.control_plane.catalog import (
@@ -55,6 +55,7 @@ from tests.conftest import (
     running_litellm_proxy_subprocess,
     running_servicing_stack,
     serve_asgi_on_localhost,
+    specialist_a2a_headers,
     staff_headers,
 )
 from tests.contracts.test_card_vendor_contract import (
@@ -125,7 +126,7 @@ async def test_address_change_calls_gateway_over_http_and_versions_come_from_mod
             message_id="m_addr_1",
             context_id="conv_addr_e2",
         )
-        r1 = await ac_client.post("/", headers={"A2A-Version": "1.0"}, json=rpc_body)
+        r1 = await ac_client.post("/", headers=specialist_a2a_headers(), json=rpc_body)
         assert r1.status_code == 200
         part_data = r1.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
         assert part_data["status"] == "input_required"

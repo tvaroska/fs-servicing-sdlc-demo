@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel
 
-from bank.common.approval import verify_approval_token
 from bank.common.clients import (
     A2AClient,
     ControlPlaneClient,
@@ -35,103 +33,31 @@ from bank.common.events import (
     ReceiptEventData,
     serialize_event_data,
 )
-from bank.common.identity import IdentityTokenError, verify_identity_token
-from bank.common.ids import META_APPROVAL, META_CONVERSATION_ID, META_IDENTITY, META_REQUEST_ID
 from bank.common.servicing import ServiceResult, ServicingPayload
+from bank.orchestrator.a2a_wire import (
+    build_a2a_rpc_body,
+    extract_specialist_result,
+    resolve_vendor_card_values,
+    safe_customer_sub,
+)
 from bank.orchestrator.models import (
-    A2aRpcEnvelope,
-    ApprovalCardView,
     CatalogVersionStamps,
     StepOutcome,
     VendorResolution,
 )
+from bank.orchestrator.outcomes import (
+    BLOCKED_PREPARE_CODES,
+    VENDOR_UNAVAILABLE_CODES,
+    attach_approval_jti_to_receipt,
+    build_approval_card_outcome,
+    build_insufficient_funds_outcome,
+)
 from bank.orchestrator.templates import (
-    format_insufficient_funds_prompt,
     format_policy_stop,
     format_receipt_confirmation,
 )
 
 ActorKind = Literal["service", "customer", "staff"]
-
-
-def _build_a2a_rpc_body(
-    *,
-    payload: ServicingPayload,
-    conversation_id: str,
-    identity_token: str,
-    request_id: str,
-    approval_token: str | None = None,
-    user_text: str | None = None,
-) -> A2aRpcEnvelope:
-    parts: list[dict[str, Any]] = [{"data": payload.model_dump(mode="json")}]
-    if user_text:
-        parts.append({"text": user_text})
-    metadata: dict[str, str] = {
-        META_IDENTITY: identity_token,
-        META_REQUEST_ID: request_id,
-        META_CONVERSATION_ID: conversation_id,
-    }
-    if approval_token:
-        metadata[META_APPROVAL] = approval_token
-    return {
-        "jsonrpc": "2.0",
-        "id": str(uuid.uuid4()),
-        "method": "SendMessage",
-        "params": {
-            "message": {
-                "messageId": str(uuid.uuid4()),
-                "role": "ROLE_USER",
-                "contextId": conversation_id,
-                "parts": parts,
-            },
-            "metadata": metadata,
-        },
-    }
-
-
-def _extract_specialist_result(
-    body: Mapping[str, Any],
-    *,
-    agent_name: str,
-    fallback_task_id: str | None,
-) -> tuple[ServiceResult, str]:
-    if "error" in body and body["error"] is not None:
-        rpc_err = body["error"]
-        msg = rpc_err.get("message") if isinstance(rpc_err, dict) else str(rpc_err)
-        err = ServiceResult(
-            status="refused",
-            code="specialist_rpc_error",
-            errors=[f"Specialist {agent_name!r} RPC error: {msg}"],
-        )
-        return err, fallback_task_id or "task_error"
-
-    raw_res = body.get("result") or {}
-    raw_task = raw_res.get("task") if isinstance(raw_res, Mapping) else None
-    task_obj: dict[str, Any] = (
-        dict(raw_task)
-        if isinstance(raw_task, Mapping)
-        else (dict(raw_res) if isinstance(raw_res, Mapping) else {})
-    )
-    resolved_task_id = str(task_obj.get("id") or fallback_task_id or f"task_{uuid.uuid4().hex[:8]}")
-
-    for art in task_obj.get("artifacts") or []:
-        for p in art.get("parts") or []:
-            if isinstance(p.get("data"), dict):
-                return ServiceResult.model_validate(dict(p["data"])), resolved_task_id
-
-    missing = ServiceResult(
-        status="refused",
-        code="empty_specialist_artifact",
-        errors=[f"Specialist {agent_name!r} returned no ServiceResult artifact"],
-    )
-    return missing, resolved_task_id
-
-
-def _safe_customer_sub(identity_token: str) -> str:
-    try:
-        return verify_identity_token(identity_token).sub
-    except IdentityTokenError:
-        return "unknown"
 
 
 class SpecialistDispatcher:
@@ -170,7 +96,10 @@ class SpecialistDispatcher:
             base_url=egress_url,
             caller_agent="orchestrator",
         )
-        self.a2a_client = A2AClient(named_clients=specialist_clients)
+        self.a2a_client = A2AClient(
+            named_clients=specialist_clients,
+            caller_agent="orchestrator",
+        )
         self.specialist_clients: dict[str, httpx.AsyncClient] = dict(specialist_clients or {})
 
     async def aclose(self) -> None:
@@ -253,7 +182,7 @@ class SpecialistDispatcher:
         user_text: str | None = None,
     ) -> tuple[ServiceResult, str]:
         """Send an A2A v1.0 `SendMessage` request to a specialist and parse `ServiceResult`."""
-        rpc_body = _build_a2a_rpc_body(
+        rpc_body = build_a2a_rpc_body(
             payload=payload,
             conversation_id=conversation_id,
             identity_token=identity_token,
@@ -299,7 +228,7 @@ class SpecialistDispatcher:
             )
             return err_res, task_id or "task_error"
 
-        parsed, resolved_task_id = _extract_specialist_result(
+        parsed, resolved_task_id = extract_specialist_result(
             body, agent_name=agent_name, fallback_task_id=task_id
         )
         await self._log_outbound(
@@ -393,51 +322,17 @@ class SpecialistDispatcher:
         request_id: str,
         conversation_id: str,
     ) -> VendorResolution:
-        """Resolve vendor card handles strictly against the customer's own Core card tokens."""
         if not await self._is_vendor_agent(agent_name):
             return VendorResolution(values=dict(values))
-
-        clean = dict(values)
-        raw_card = str(clean.pop("card", "") or clean.get("card_token") or "").strip()
-        if not raw_card:
-            return VendorResolution(
-                error=ServiceResult(
-                    status="refused",
-                    code="missing_card_token",
-                    errors=["Please specify which card on your profile to service."],
-                )
-            )
-        try:
-            handles = await self.core_client.get_customer_handles(
-                customer_id, identity_token=identity_token, request_id=request_id
-            )
-        except ServiceClientError as exc:
-            return VendorResolution(
-                error=ServiceResult(
-                    status="refused",
-                    code=exc.code or "core_handles_failed",
-                    errors=["Unable to verify customer card ownership."],
-                )
-            )
-
-        lower_raw = raw_card.lower()
-        matched = next(
-            (
-                str(entry["card_id"])
-                for handle, entry in handles.cards_by_handle.items()
-                if entry.get("card_id")
-                and lower_raw
-                in {
-                    str(handle).lower(),
-                    str(entry["card_id"]).lower(),
-                    f"card ending {entry.get('last4', '')}".lower(),
-                    f"{entry.get('card_type', '')} card ending {entry.get('last4', '')}".lower(),
-                    str(entry.get("last4") or "").lower(),
-                }
-            ),
-            None,
+        resolved = await resolve_vendor_card_values(
+            self.core_client,
+            skill=skill,
+            values=values,
+            customer_id=customer_id,
+            identity_token=identity_token,
+            request_id=request_id,
         )
-        if matched is None:
+        if resolved.error and resolved.error.code == "card_not_owned_by_customer":
             await self.record_event(
                 request_id=request_id,
                 conversation_id=conversation_id,
@@ -446,30 +341,7 @@ class SpecialistDispatcher:
                     reason="card_not_owned_by_customer", skill=skill, customer_id=customer_id
                 ),
             )
-            return VendorResolution(
-                error=ServiceResult(
-                    status="refused",
-                    code="card_not_owned_by_customer",
-                    errors=["That card is not on your profile."],
-                )
-            )
-
-        clean["card_token"] = matched
-        if skill == "replace_card" and not str(clean.get("mailing_address") or "").strip():
-            facts = await self.core_client.get_customer_facts(
-                customer_id, identity_token=identity_token, request_id=request_id
-            )
-            addrs = list(facts.addresses)
-            chosen = next(
-                (a for a in addrs if a.get("type") == "mailing"),
-                next((a for a in addrs if a.get("type") == "primary"), None),
-            )
-            if chosen:
-                clean["mailing_address"] = (
-                    f"{chosen.get('street', '')}, {chosen.get('city', '')}, "
-                    f"{chosen.get('state', '')} {chosen.get('zip_code', '')}"
-                ).strip(", ")
-        return VendorResolution(values=clean)
+        return resolved
 
     async def _handle_prepare_refusal(
         self,
@@ -484,12 +356,7 @@ class SpecialistDispatcher:
         request_id: str,
         conversation_id: str,
     ) -> StepOutcome:
-        if prep_res.code in {
-            "vendor_suspended",
-            "vendor_unavailable",
-            "vendor_not_approved",
-            "vendor_not_registered",
-        }:
+        if prep_res.code in VENDOR_UNAVAILABLE_CODES:
             handoff = await self.open_policy_stop_handoff(
                 request_id=request_id,
                 conversation_id=conversation_id,
@@ -508,30 +375,16 @@ class SpecialistDispatcher:
             )
 
         if prep_res.code == "insufficient_funds" and prep_res.facts:
-            facts = prep_res.facts
-            avail = str(facts.get("available_balance") or "0.00")
-            handle = str(facts.get("account_handle") or "your account")
-            sugg = str(facts["suggested_amount"]) if facts.get("suggested_amount") else None
-            question = prep_res.question or format_insufficient_funds_prompt(
-                available_balance=avail, account_handle=handle, suggested_amount=sugg
-            )
-            return StepOutcome(
-                phase="input_required",
-                code="insufficient_funds",
-                skill=skill,
+            return build_insufficient_funds_outcome(
+                prep_res=prep_res,
                 agent_name=agent_name,
                 agent_url=agent_url,
-                specialist_task_id=task_id,
-                question=question,
-                values=effective_values,
-                result=prep_res,
+                skill=skill,
+                task_id=task_id,
+                effective_values=effective_values,
             )
 
-        if prep_res.code in {
-            "account_not_found_or_closed",
-            "payout_account_not_on_file",
-            "card_not_found",
-        }:
+        if prep_res.code in BLOCKED_PREPARE_CODES:
             await self.record_event(
                 request_id=request_id,
                 conversation_id=conversation_id,
@@ -666,31 +519,15 @@ class SpecialistDispatcher:
             required_steps=list(decision.required_steps),
             identity_token=identity_token,
         )
-        card = ApprovalCardView(
-            approval_id=approval.approval_id,
-            request_id=request_id,
-            specialist=agent_name,
-            action=skill,
-            values=prepared_values,
-            values_hash=approval.values_hash,
-            required_steps=approval.required_steps,
-            completed_steps=approval.completed_steps,
-            reasons=approval.reasons,
-            disclosure=approval.disclosure,
-            callback_required=approval.callback_required,
-            display=prep_res.display or prepared_values,
-            facts=prep_res.facts or {},
-        )
-        return StepOutcome(
-            phase="awaiting_approval",
-            skill=skill,
+        return build_approval_card_outcome(
+            prep_res=prep_res,
+            approval=approval,
             agent_name=agent_name,
             agent_url=agent_url,
-            specialist_task_id=task_id,
+            skill=skill,
+            task_id=task_id,
+            request_id=request_id,
             prepared_values=prepared_values,
-            approval=approval,
-            approval_card=card,
-            message=f"Please review and approve {skill.replace('_', ' ')}.",
         )
 
     async def prepare_and_gate(
@@ -801,7 +638,7 @@ class SpecialistDispatcher:
         if cat_entry is not None and cat_entry.status == "approved":
             return cat_entry, None
 
-        customer_id = _safe_customer_sub(identity_token)
+        customer_id = safe_customer_sub(identity_token)
         await self.record_event(
             request_id=request_id,
             conversation_id=conversation_id,
@@ -815,7 +652,6 @@ class SpecialistDispatcher:
             ),
         )
         if cat_entry is not None and cat_entry.status == "suspended" and customer_id != "unknown":
-            msg = format_policy_stop("vendor_unavailable")
             handoff = await self.open_policy_stop_handoff(
                 request_id=request_id,
                 conversation_id=conversation_id,
@@ -830,7 +666,7 @@ class SpecialistDispatcher:
                 agent_name=agent_name,
                 specialist_task_id=specialist_task_id,
                 code="agent_suspended",
-                message=msg,
+                message=format_policy_stop("vendor_unavailable"),
                 handoff=handoff,
             )
         return None, StepOutcome(
@@ -840,33 +676,6 @@ class SpecialistDispatcher:
             specialist_task_id=specialist_task_id,
             code="agent_not_approved",
             message=f"Agent {agent_name!r} is not currently approved for execution.",
-        )
-
-    async def _record_vendor_receipt(
-        self,
-        *,
-        receipt: Mapping[str, Any],
-        agent_name: str,
-        skill: str,
-        values: dict[str, Any],
-        approval_token: str | None,
-        request_id: str,
-        conversation_id: str,
-    ) -> None:
-        receipt_data = dict(receipt)
-        if approval_token and not receipt_data.get("approval_jti"):
-            appr_claims = verify_approval_token(
-                approval_token,
-                expected_aud=agent_name,
-                expected_act=skill,
-                expected_values=values,
-            )
-            receipt_data["approval_jti"] = appr_claims.jti
-        await self.record_event(
-            request_id=request_id,
-            conversation_id=conversation_id,
-            event_type="receipt",
-            data=ReceiptEventData.model_validate(receipt_data),
         )
 
     async def _handle_execute_failure(
@@ -884,7 +693,7 @@ class SpecialistDispatcher:
         if exec_res.code == "card_cancel_failed_partial" or (exec_res.facts or {}).get(
             "handoff_required"
         ):
-            customer_id = _safe_customer_sub(identity_token)
+            customer_id = safe_customer_sub(identity_token)
             handoff_res = (
                 await self.open_policy_stop_handoff(
                     request_id=request_id,
@@ -958,14 +767,18 @@ class SpecialistDispatcher:
         )
         if exec_res.status == "completed" and exec_res.receipt is not None:
             if cat_entry.kind == "vendor":
-                await self._record_vendor_receipt(
+                receipt_data = attach_approval_jti_to_receipt(
                     receipt=exec_res.receipt,
                     agent_name=agent_name,
                     skill=skill,
                     values=values,
                     approval_token=approval_token,
+                )
+                await self.record_event(
                     request_id=request_id,
                     conversation_id=conversation_id,
+                    event_type="receipt",
+                    data=ReceiptEventData.model_validate(receipt_data),
                 )
             return StepOutcome(
                 phase="completed",

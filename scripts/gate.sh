@@ -24,6 +24,6 @@ for d in bank specialists model_gateway scripts; do
   [[ -d "${d}" ]] && MYPY_TARGETS+=("${d}")
 done
 if [[ ${#MYPY_TARGETS[@]} -gt 0 ]]; then
-  .venv/bin/mypy --cache-dir=/dev/null "${MYPY_TARGETS[@]}"
+  .venv/bin/mypy --cache-dir=/tmp/top3-mypy-fs-servicing "${MYPY_TARGETS[@]}"
 fi
 .venv/bin/python -m pytest -p no:cacheprovider -v "$@"

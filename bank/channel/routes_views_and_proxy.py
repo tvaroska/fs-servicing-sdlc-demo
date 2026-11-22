@@ -113,7 +113,24 @@ async def _forward_staff_proxy(
             content=body_bytes if body_bytes else None,
             content_type=request.headers.get("content-type", "application/json"),
         )
-        return JSONResponse(status_code=resp.status_code, content=resp.json())
+        try:
+            payload = resp.json()
+        except ValueError:
+            status_code = resp.status_code if resp.status_code >= 400 else 502
+            snippet = resp.text.strip()[:200]
+            msg = (
+                f"Upstream {client.service_name} returned non-JSON HTTP {resp.status_code}"
+                + (f": {snippet}" if snippet else "")
+            )
+            return JSONResponse(
+                status_code=status_code,
+                content={
+                    "code": f"upstream_non_json_{resp.status_code}",
+                    "message": msg,
+                    "detail": msg,
+                },
+            )
+        return JSONResponse(status_code=resp.status_code, content=payload)
     except ServiceClientError as exc:
         return upstream_error_response(exc)
 
@@ -158,8 +175,8 @@ async def get_customer_phone(
         return upstream_error_response(exc)
 
 
-@router.api_route("/proxy/control-plane/{subpath:path}", methods=["GET", "POST"])
-async def proxy_control_plane(
+@router.get("/proxy/control-plane/{subpath:path}", operation_id="proxy_control_plane_get")
+async def proxy_control_plane_get(
     subpath: str,
     request: Request,
     cp_typed: CpClientDep,
@@ -174,8 +191,40 @@ async def proxy_control_plane(
     )
 
 
-@router.api_route("/proxy/records/{subpath:path}", methods=["GET", "POST"])
-async def proxy_records(
+@router.post("/proxy/control-plane/{subpath:path}", operation_id="proxy_control_plane_post")
+async def proxy_control_plane_post(
+    subpath: str,
+    request: Request,
+    cp_typed: CpClientDep,
+    identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+) -> JSONResponse:
+    return await _forward_staff_proxy(
+        cp_typed,
+        _CONTROL_PLANE_ROLE_ALLOWLIST,
+        subpath=subpath,
+        request=request,
+        identity_token=identity_token,
+    )
+
+
+@router.get("/proxy/records/{subpath:path}", operation_id="proxy_records_get")
+async def proxy_records_get(
+    subpath: str,
+    request: Request,
+    rec_typed: RecClientDep,
+    identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+) -> JSONResponse:
+    return await _forward_staff_proxy(
+        rec_typed,
+        _RECORDS_ROLE_ALLOWLIST,
+        subpath=subpath,
+        request=request,
+        identity_token=identity_token,
+    )
+
+
+@router.post("/proxy/records/{subpath:path}", operation_id="proxy_records_post")
+async def proxy_records_post(
     subpath: str,
     request: Request,
     rec_typed: RecClientDep,

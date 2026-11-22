@@ -1,0 +1,90 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "Springfield Savings governed servicing extension v1",
+        "params": {
+          "display_name": "Close Account Specialist",
+          "owner": "Springfield Core Account Operations",
+          "risk_tier": "high",
+          "skills": {
+            "close_account": {
+              "data_scope": [
+                "account_id",
+                "balance",
+                "address_changed_days",
+                "debit_card_token"
+              ],
+              "input_schema": {
+                "properties": {
+                  "account": {
+                    "description": "Customer account handle to close (e.g. 'checking ending 1001')",
+                    "type": "string",
+                    "x-customer-handle": "account"
+                  },
+                  "payout_account": {
+                    "description": "On-file destination account handle for remaining balance (e.g. 'savings ending 1002')",
+                    "type": "string",
+                    "x-customer-handle": "account"
+                  },
+                  "reason": {
+                    "description": "Reason for closing the account",
+                    "enum": [
+                      "voluntary",
+                      "fraud"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "account",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "modes": [
+                "prepare",
+                "execute"
+              ]
+            }
+          }
+        },
+        "required": true,
+        "uri": "https://github.com/tvaroska/fs-servicing/ext/servicing/v1"
+      }
+    ],
+    "push_notifications": false,
+    "streaming": false
+  },
+  "default_input_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "default_output_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "description": "Close an open customer bank account, transfer remaining funds to an on-file payout account, and cancel any linked debit card.",
+  "name": "close_account",
+  "skills": [
+    {
+      "description": "Close a customer account with balance payout and card cancellation",
+      "id": "close_account",
+      "name": "Close Account",
+      "tags": [
+        "account",
+        "close",
+        "high-risk",
+        "servicing"
+      ]
+    }
+  ],
+  "supported_interfaces": [
+    {
+      "protocol_binding": "JSONRPC",
+      "protocol_version": "1.0",
+      "url": "http://localhost:8204"
+    }
+  ],
+  "version": "2.0.0"
+}

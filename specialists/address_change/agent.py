@@ -10,9 +10,12 @@ import httpx
 from google.adk.agents import LlmAgent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.base_llm import BaseLlm
+from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types as genai_types
 
+from bank.common.adk.guardrails import PAUSED_PREFIX
+from bank.common.adk.llm import build_litellm_model
 from bank.common.approval import ApprovalTokenError, verify_approval_token
 from bank.common.clients import (
     ControlPlaneClient,
@@ -22,7 +25,6 @@ from bank.common.clients import (
     ServiceClientError,
 )
 from bank.common.identity import IdentityTokenError, verify_identity_token
-from bank.common.llm import build_litellm_model
 from bank.common.servicing import ServiceResult
 from specialists.address_change.address_check import (
     AddressVerifier,
@@ -32,6 +34,11 @@ from specialists.address_change.address_check import (
 
 FOLLOWUP_QUESTION = (
     "Is there an apartment number, and should we keep your mailing PO Box or replace it too?"
+)
+ADDRESS_CHANGE_INSTRUCTION = (
+    "You are the Springfield Savings Address Change specialist. "
+    "Always run check_address first, ask follow-ups when needed, "
+    "call propose_change in prepare mode, and call submit_change in execute mode."
 )
 _APT_RE = re.compile(r"\b(?:apt\.?|apartment|unit|suite|ste\.?|#)\s*([A-Za-z0-9-]+)", re.IGNORECASE)
 
@@ -367,6 +374,28 @@ def build_address_change_agent(
         st["service_result"] = out
         return out
 
+    def _after_model(
+        callback_context: CallbackContext, llm_response: LlmResponse
+    ) -> LlmResponse | None:
+        st: Any = callback_context.state
+        if not st.get("awaiting_followup") or st.get("service_result") is not None:
+            return None
+        content = llm_response.content
+        if content is None or not content.parts:
+            return None
+        has_func_call = any(p.function_call is not None for p in content.parts)
+        if has_func_call:
+            return None
+        text = "\n".join(p.text for p in content.parts if p.text).strip()
+        if not text or text.startswith(PAUSED_PREFIX):
+            return None
+        return LlmResponse(
+            content=genai_types.Content(
+                role=content.role or "model",
+                parts=[genai_types.Part.from_text(text=f"{PAUSED_PREFIX} {text}")],
+            )
+        )
+
     active_llm: BaseLlm = llm or build_litellm_model(
         "address_change",
         gateway_url=gateway_url,
@@ -375,11 +404,8 @@ def build_address_change_agent(
     return LlmAgent(
         name="address_change",
         model=active_llm,
-        instruction=(
-            "You are the Springfield Savings Address Change specialist. "
-            "Always run check_address first, ask follow-ups when needed, "
-            "call propose_change in prepare mode, and call submit_change in execute mode."
-        ),
+        static_instruction=ADDRESS_CHANGE_INSTRUCTION,
         tools=[check_address, propose_change, submit_change],
         before_agent_callback=_before_agent,
+        after_model_callback=_after_model,
     )

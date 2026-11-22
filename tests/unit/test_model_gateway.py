@@ -8,8 +8,8 @@ import httpx
 import pytest
 from a2a.types import AgentSkill
 
+from bank.common.adk.llm import build_litellm_model, close_litellm_model, litellm_call_context
 from bank.common.keys import load_model_keys
-from bank.common.llm import build_litellm_model, close_litellm_model, litellm_call_context
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from bank.common.store import InMemoryBackend
 from bank.control_plane.catalog import register_internal_agent, suspend_catalog_agent

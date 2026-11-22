@@ -1,0 +1,77 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "Springfield Savings governed servicing extension v1",
+        "params": {
+          "display_name": "Mail Hold Specialist",
+          "owner": "Springfield Operations",
+          "risk_tier": "low",
+          "skills": {
+            "mail_hold": {
+              "data_scope": [
+                "start_date",
+                "end_date"
+              ],
+              "input_schema": {
+                "properties": {
+                  "end_date": {
+                    "description": "End date of the mail hold in YYYY-MM-DD format (1 to 90 days after start_date)",
+                    "type": "string"
+                  },
+                  "start_date": {
+                    "description": "Start date of the mail hold in YYYY-MM-DD format",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "start_date",
+                  "end_date"
+                ],
+                "type": "object"
+              },
+              "modes": [
+                "prepare",
+                "execute"
+              ]
+            }
+          }
+        },
+        "required": true,
+        "uri": "https://github.com/tvaroska/fs-servicing/ext/servicing/v1"
+      }
+    ],
+    "push_notifications": false,
+    "streaming": false
+  },
+  "default_input_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "default_output_modes": [
+    "application/json",
+    "text/plain"
+  ],
+  "description": "Place a temporary mail hold on a customer's physical mail for 1 to 90 days.",
+  "name": "mail_hold",
+  "skills": [
+    {
+      "description": "Place a temporary mail hold for 1 to 90 days",
+      "id": "mail_hold",
+      "name": "Mail Hold",
+      "tags": [
+        "mail",
+        "hold",
+        "servicing"
+      ]
+    }
+  ],
+  "supported_interfaces": [
+    {
+      "protocol_binding": "JSONRPC",
+      "protocol_version": "1.0",
+      "url": "http://localhost:8202"
+    }
+  ],
+  "version": "2.0.0"
+}

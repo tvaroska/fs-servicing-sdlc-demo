@@ -9,7 +9,8 @@ import httpx
 from a2a.types import AgentCard, AgentSkill
 from starlette.applications import Starlette
 
-from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.a2a_server import create_servicing_app
+from bank.common.adk import AdkServicingAgentExecutor
 from bank.common.clients import CoreClient, RecordsClient
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from specialists.close_account.workflow import build_close_account_workflow
@@ -90,7 +91,7 @@ def create_close_account_app(
         core_client=core_typed,
         core_url=core_url,
     )
-    executor = ServicingAgentExecutor(
+    executor = AdkServicingAgentExecutor(
         AGENT_NAME,
         adk_node=workflow,
         records_url=records_url or os.getenv("FS_RECORDS_URL"),

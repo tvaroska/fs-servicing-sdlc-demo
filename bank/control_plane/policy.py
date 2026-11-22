@@ -7,15 +7,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import yaml
 from pydantic import BaseModel, Field
 
-from bank.common.canonical import sha256_bytes
 from bank.common.events import PolicyDecidedEventData
-from bank.common.keys import REPO_ROOT
 from bank.common.money import MoneyError, parse_money
-
-DEFAULT_POLICY_PATH = REPO_ROOT / "config" / "policy.yaml"
+from bank.common.policy import DEFAULT_POLICY_PATH, load_policy_config
 
 
 class _MissingPolicyFactError(ValueError):
@@ -130,12 +126,12 @@ class PolicyEngine:
 
     def __init__(self, policy_path: Path | None = None) -> None:
         self._path = policy_path or DEFAULT_POLICY_PATH
-        raw_bytes = self._path.read_bytes()
-        self.policy_hash = sha256_bytes(raw_bytes)
-        self.raw_config: dict[str, Any] = yaml.safe_load(raw_bytes.decode("utf-8")) or {}
-        self.plan_order: list[str] = list(self.raw_config.get("plan_order") or [])
-        self.otp_config: dict[str, Any] = dict(self.raw_config.get("otp") or {})
-        self.actions: dict[str, dict[str, Any]] = dict(self.raw_config.get("actions") or {})
+        cfg = load_policy_config(self._path)
+        self.policy_hash = cfg.policy_hash
+        self.raw_config: dict[str, Any] = cfg.raw_config
+        self.plan_order: list[str] = list(cfg.plan_order)
+        self.otp_config: dict[str, Any] = dict(cfg.otp_config)
+        self.actions: dict[str, dict[str, Any]] = dict(cfg.actions)
 
     def has_action(self, action: str) -> bool:
         """Return True when `action` has an explicit rule in `policy.yaml`."""

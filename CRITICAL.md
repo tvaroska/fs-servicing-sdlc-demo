@@ -1,4 +1,4 @@
-# CRITICAL.md — Hard Invariants (`fs-servicing`)
+# CRITICAL.md - Hard Invariants (`fs-servicing`)
 
 Every change to `fs-servicing` must preserve these six invariants:
 

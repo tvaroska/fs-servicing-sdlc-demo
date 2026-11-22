@@ -71,6 +71,19 @@ describe("card_services vendor contract (v1 and v2)", () => {
       });
       expect(unauthRes.status).toBe(403);
 
+      // 2b. Legacy A2A v0.3 method `message/send` is rejected (-32601)
+      const legacyRes = await fetch(`${baseUrl}/`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer cred_test_bank_123",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "legacy_1", method: "message/send", params: {} }),
+      });
+      expect(legacyRes.status).toBe(200);
+      const legacyBody = (await legacyRes.json()) as { error?: { code: number } };
+      expect(legacyBody.error?.code).toBe(-32601);
+
       // 3. Prepare freeze_card
       const prepRes = await fetch(`${baseUrl}/`, {
         method: "POST",

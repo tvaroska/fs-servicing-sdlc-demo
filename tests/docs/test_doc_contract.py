@@ -168,8 +168,26 @@ def test_governance_documents_shared_secret_tradeoff_and_critical_invariants() -
         assert phrase in crit_text, f"CRITICAL.md must cover invariant keyword {phrase!r}"
 
     decisions_text = (REPO_ROOT / "DECISIONS.md").read_text(encoding="utf-8")
-    for adr in ("ADR-006", "ADR-007", "ADR-008", "ADR-009", "ADR-010", "ADR-011", "ADR-012"):
+    for idx in range(1, 13):
+        adr = f"ADR-{idx:03d}"
         assert adr in decisions_text, f"DECISIONS.md must record {adr}"
+
+    # Every ADR (ADR-001 through ADR-012) must document explicit Rejected Options
+    adr_sections = re.split(r"(?m)^## (ADR-\d{3}):", decisions_text)
+    seen_adrs: dict[str, str] = {
+        adr_sections[i]: adr_sections[i + 1] for i in range(1, len(adr_sections) - 1, 2)
+    }
+    for idx in range(1, 13):
+        adr_id = f"ADR-{idx:03d}"
+        assert adr_id in seen_adrs, f"Missing section heading for {adr_id} in DECISIONS.md"
+        assert "- **Rejected Options:**" in seen_adrs[adr_id], (
+            f"{adr_id} in DECISIONS.md must include an explicit '- **Rejected Options:**' bullet"
+        )
+
+    # Root governance spine docs must not contain Unicode em-dashes (`\u2014`)
+    for rel in ("AGENTS.md", "DECISIONS.md", "CRITICAL.md"):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "\u2014" not in text, f"{rel} contains forbidden Unicode em-dash ('\\u2014')"
 
 
 def test_docs_match_live_code_headers_metadata_tags_and_configs() -> None:

@@ -10,9 +10,9 @@ from a2a.types import AgentCard, AgentSkill
 from google.adk.models.base_llm import BaseLlm
 from starlette.applications import Starlette
 
-from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.a2a_server import create_servicing_app
+from bank.common.adk import AdkServicingAgentExecutor, LlmClientCloser, PromptInjectionGuardPlugin
 from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
-from bank.common.llm import LlmClientCloser
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from specialists.address_change.address_check import AddressVerifier
 from specialists.address_change.agent import build_address_change_agent
@@ -106,9 +106,10 @@ def create_address_change_app(
         gateway_http_client=gateway_http_client,
         llm=llm,
     )
-    executor = ServicingAgentExecutor(
+    executor = AdkServicingAgentExecutor(
         AGENT_NAME,
         adk_node=adk_agent,
+        plugins=[PromptInjectionGuardPlugin(agent_name=AGENT_NAME, emit_paused_marker=True)],
         records_url=records_url or os.getenv("FS_RECORDS_URL"),
         records_client=records_client,
     )

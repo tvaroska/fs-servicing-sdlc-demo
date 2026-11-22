@@ -1,4 +1,4 @@
-import type { ApprovalCard } from "@/lib/types";
+import type { ApprovalCard, Customer } from "@/lib/types";
 
 export function formatTimestamp(isoOrEpoch: string | number): string {
   const d =
@@ -6,7 +6,11 @@ export function formatTimestamp(isoOrEpoch: string | number): string {
       ? new Date(isoOrEpoch * 1000)
       : new Date(isoOrEpoch);
   if (Number.isNaN(d.getTime())) return String(isoOrEpoch);
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 export const ACTION_TITLES: Record<string, string> = {
@@ -45,22 +49,42 @@ const FIELD_LABELS: Record<string, string> = {
   transfer_amount: "Transfer amount",
 };
 
-const HANDLE_LABELS: Record<string, string> = {
-  "acc-1001": "checking ending 1001",
-  "acc-1002": "savings ending 1002",
-  "acc-2001": "checking ending 2001",
-  "acc-2002": "savings ending 2002",
-  "acc-3001": "checking ending 3001",
-  "acc-3002": "savings ending 3002",
-  tok_cc_4821: "credit card ending 4821",
-  tok_deb_1001: "debit card ending 1001",
-  tok_deb_2001: "debit card ending 2001",
-  tok_deb_3001: "debit card ending 3001",
-  checking_1001: "checking ending 1001",
-  savings_1002: "savings ending 1002",
-  checking_2001: "checking ending 2001",
-  savings_2002: "savings ending 2002",
-};
+export function buildCustomerHandleLabels(
+  customer: Customer | null | undefined,
+  display?: Record<string, unknown>
+): Record<string, string> {
+  const labels: Record<string, string> = {};
+  if (customer) {
+    for (const acc of customer.accounts ?? []) {
+      const accId = acc.account_id.trim();
+      const last4 = accId.slice(-4);
+      const kind = acc.type.trim().toLowerCase() || "account";
+      const label = `${kind} ending ${last4}`;
+      labels[accId.toLowerCase()] = label;
+      labels[`${kind}_${last4}`.toLowerCase()] = label;
+      if (acc.debit_card_token) {
+        const cardTok = acc.debit_card_token.trim();
+        labels[cardTok.toLowerCase()] = `debit card ending ${cardTok.slice(-4)}`;
+      }
+    }
+    for (const card of customer.cards ?? []) {
+      const cardId = card.card_id.trim();
+      const last4 = card.last4 || cardId.slice(-4);
+      const kind = card.type.trim().toLowerCase() || "card";
+      labels[cardId.toLowerCase()] = `${kind} card ending ${last4}`;
+    }
+  }
+  if (display && typeof display.account_handles === "object" && display.account_handles !== null) {
+    for (const [key, val] of Object.entries(
+      display.account_handles as Record<string, unknown>
+    )) {
+      if (typeof val === "string" && val.trim()) {
+        labels[key.toLowerCase()] = val.trim();
+      }
+    }
+  }
+  return labels;
+}
 
 export function formatCustomerFieldLabel(key: string): string {
   if (FIELD_LABELS[key]) return FIELD_LABELS[key];
@@ -69,7 +93,11 @@ export function formatCustomerFieldLabel(key: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-export function formatCustomerFieldValue(key: string, value: unknown): string {
+export function formatCustomerFieldValue(
+  key: string,
+  value: unknown,
+  handleLabels?: Record<string, string>
+): string {
   if (typeof value === "boolean") {
     return value ? "Yes" : "No";
   }
@@ -90,15 +118,16 @@ export function formatCustomerFieldValue(key: string, value: unknown): string {
     return `${Math.round(Number(value))} days`;
   }
   const raw = String(value ?? "");
-  const mapped = HANDLE_LABELS[raw.toLowerCase()];
+  const lower = raw.toLowerCase();
+  const mapped = handleLabels?.[lower];
   if (mapped) return mapped;
-  if (raw.toLowerCase().startsWith("acc-") && raw.length >= 8) {
+  if (lower.startsWith("acc-") && raw.length >= 8) {
     return `account ending ${raw.slice(-4)}`;
   }
-  if (raw.toLowerCase().startsWith("tok_cc_")) {
+  if (lower.startsWith("tok_cc_")) {
     return `credit card ending ${raw.slice(-4)}`;
   }
-  if (raw.toLowerCase().startsWith("tok_deb_")) {
+  if (lower.startsWith("tok_deb_")) {
     return `debit card ending ${raw.slice(-4)}`;
   }
   if (key === "account_type" || key === "reason") {
@@ -106,13 +135,6 @@ export function formatCustomerFieldValue(key: string, value: unknown): string {
   }
   return raw;
 }
-
-const DEFAULT_SAVINGS_DISCLOSURE_LINES = [
-  "Annual Percentage Yield (APY): 3.75% APY on all balances (variable rate, compounded monthly).",
-  "Minimum Opening Deposit: $25.00 transferred from a linked Springfield Savings checking account.",
-  "Monthly Maintenance Fee: $0.00 (no minimum ongoing balance required).",
-  "Member FDIC (fictional community bank showcase).",
-];
 
 export function extractDisclosureLines(card: ApprovalCard): string[] {
   const rawFromDisplay =
@@ -129,9 +151,6 @@ export function extractDisclosureLines(card: ApprovalCard): string[] {
       )
       .filter((line) => line.length > 0 && !line.startsWith("Springfield Savings"))
       .slice(0, 4);
-  }
-  if (card.disclosure === "savings-v1") {
-    return DEFAULT_SAVINGS_DISCLOSURE_LINES;
   }
   return card.disclosure ? [card.disclosure] : [];
 }

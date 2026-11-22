@@ -23,7 +23,7 @@ from bank.common.clients import (
 from bank.common.events import AuditEventCreate, BlockedAttemptEventData, OutsideCallWrite
 from bank.common.identity import IdentityTokenError, verify_identity_token
 from bank.common.keys import load_public_key_pem
-from bank.control_plane.policy import PolicyEngine
+from bank.common.policy import load_policy_config
 from bank.egress.rules import EgressRuleEngine, EgressViolationError
 
 REVOKED_CACHE_TTL_SECONDS = 2.0
@@ -51,7 +51,7 @@ class EgressContext:
     ) -> None:
         self.secrets_dir = secrets_dir
         self.engine = EgressRuleEngine(config_path=config_path, secrets_dir=secrets_dir)
-        self.policy_engine = PolicyEngine()
+        self.policy_config = load_policy_config()
         self.cp_typed = ControlPlaneClient.coerce(
             control_plane_client,
             base_url=control_plane_url,
@@ -134,7 +134,7 @@ class EgressContext:
         source_agent: str,
         destination: str,
     ) -> None:
-        policy_spec = self.policy_engine.actions.get(skill)
+        policy_spec = self.policy_config.actions.get(skill)
         if policy_spec is None:
             raise EgressViolationError(
                 "missing_policy_entry",

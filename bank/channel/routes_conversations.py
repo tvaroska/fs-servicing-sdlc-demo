@@ -20,7 +20,7 @@ from bank.channel.deps import (
 )
 from bank.common.clients import ServiceClientError
 from bank.common.ids import new_request_id
-from bank.orchestrator.templates import format_otp_lockout, format_otp_retry
+from bank.common.templates import format_otp_lockout, format_otp_retry
 
 router = APIRouter()
 

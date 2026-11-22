@@ -22,6 +22,7 @@ from google.genai import types as genai_types
 from sqlalchemy import Column, Integer, MetaData, String, Table, UniqueConstraint
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
+from bank.common.adk import AdkServicingAgentExecutor, build_litellm_model
 from bank.common.approval import (
     ApprovalStepRecord,
     ApprovalTokenError,
@@ -64,7 +65,6 @@ from bank.common.keys import (
     load_service_keys,
     write_all_keys,
 )
-from bank.common.llm import build_litellm_model
 from bank.common.money import MoneyError, format_money, parse_money
 from bank.common.servicing import (
     SERVICING_EXTENSION_URI,
@@ -591,9 +591,12 @@ async def test_servicing_agent_executor_plain_and_adk_workflow(tmp_path: Path) -
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:
-        executor = ServicingAgentExecutor("close_account", adk_node=wf, records_client=rec_client)
+        executor = AdkServicingAgentExecutor(
+            "close_account", adk_node=wf, records_client=rec_client
+        )
         app = create_servicing_app(agent_card=card, executor=executor)
 
+        orch_key = str(load_agent_keys()["orchestrator"]["key"])
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://specialist") as client:
             rpc_req = {
@@ -621,7 +624,11 @@ async def test_servicing_agent_executor_plain_and_adk_workflow(tmp_path: Path) -
                     },
                 },
             }
-            resp = await client.post("/", json=rpc_req, headers={"A2A-Version": "1.0"})
+            resp = await client.post(
+                "/",
+                json=rpc_req,
+                headers={"A2A-Version": "1.0", "x-fs-agent-key": orch_key},
+            )
             assert resp.status_code == 200
             body = resp.json()
             task = body["result"]["task"]
@@ -686,11 +693,12 @@ async def test_servicing_agent_executor_llm_question_emits_input_required(tmp_pa
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
     ) as rec_client:
-        executor = ServicingAgentExecutor(
+        executor = AdkServicingAgentExecutor(
             "address_change", adk_node=llm_agent, records_client=rec_client
         )
         app = create_servicing_app(agent_card=card, executor=executor)
 
+        orch_key = str(load_agent_keys()["orchestrator"]["key"])
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://specialist") as client:
             rpc_req = {
@@ -714,7 +722,11 @@ async def test_servicing_agent_executor_llm_question_emits_input_required(tmp_pa
                     "metadata": {META_REQUEST_ID: "req_addr_1"},
                 },
             }
-            resp = await client.post("/", json=rpc_req, headers={"A2A-Version": "1.0"})
+            resp = await client.post(
+                "/",
+                json=rpc_req,
+                headers={"A2A-Version": "1.0", "x-fs-agent-key": orch_key},
+            )
             assert resp.status_code == 200
             task = resp.json()["result"]["task"]
             assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"

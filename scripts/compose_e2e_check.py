@@ -245,7 +245,6 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
         john_tok = await _sign_in_for_token(client, urls["ui"], "jsmith")
         auditor_tok = await _sign_in_for_token(client, urls["ui"], "auditor")
 
-        # 3. UC1 Form Path (0 model calls)
         print("3. Running UC1 Card Freeze (Form path — 0 model calls)...")
         conv1 = (
             await client.post(
@@ -281,7 +280,6 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             raise AssertionError(f"Expected 2 outside_calls on form path, got {tl_form}")
         print(f"  [OK] UC1 Form completed (request_id={req_form_id}, model_calls=0).")
 
-        # 4. UC1 Chat Path (1 model call through real LiteLLM model-gateway)
         print("4. Running UC1 Card Freeze (Chat path — 1 model call via LiteLLM proxy)...")
         conv2 = (
             await client.post(
@@ -333,7 +331,6 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             raise AssertionError(f"Expected 4 vendor calls in reconciliation, got {v_recon}")
         print("  [OK] TypeScript card-vendor /reconciliation verified (4 calls).")
 
-        # 5. Trust Scene A Two-Step Bypass
         print("5. Verifying Trust Scene A two-step bypass...")
         if not skip_docker_exec:
             verify_docker_network_isolation()
@@ -372,7 +369,6 @@ async def run_compose_e2e(*, skip_docker_exec: bool = False) -> None:
             raise AssertionError(f"Expected blocked_attempt event, got {tl_bypass}")
         print("  [OK] Unapproved direct call to core refused and recorded as blocked_attempt.")
 
-        # 6. Verify daily anchor from anchor-writer & run auditor_check
         print("6. Verifying daily anchor and running auditor_check...")
         if not skip_docker_exec:
             subprocess.run(

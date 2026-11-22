@@ -73,6 +73,13 @@ MODEL_AGENT_NAMES: tuple[str, ...] = (
     "address_change",
 )
 
+SPECIALIST_SERVICE_NAMES: tuple[str, ...] = (
+    "address_change",
+    "mail_hold",
+    "open_account",
+    "close_account",
+)
+
 EGRESS_KEY_NAMES: tuple[str, ...] = (
     "orchestrator",
     "address_change",
@@ -340,6 +347,38 @@ def hash_key_material(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
+def load_allowed_a2a_caller_hashes(
+    agent_name: str,
+    secrets_dir: Path | None = None,
+) -> dict[str, str]:
+    """Return `{caller_name: sha256_key_hash}` permitted to invoke `agent_name` over A2A `POST /`.
+
+    Specialist bundles store only the SHA-256 hash of `orchestrator`'s agent key (never the raw
+    key) so least-privilege containers can authenticate callers without impersonating them.
+    """
+    base = secrets_dir or get_secrets_dir()
+    for bundle_name, bundle in _iter_scoped_service_bundles(base):
+        if bundle_name == agent_name:
+            raw_hashes = bundle.get("allowed_caller_key_hashes")
+            if isinstance(raw_hashes, dict) and raw_hashes:
+                parsed = {
+                    str(caller): str(digest)
+                    for caller, digest in raw_hashes.items()
+                    if str(digest).strip()
+                }
+                if parsed:
+                    return parsed
+    if agent_name == "orchestrator":
+        svc_keys = load_service_keys(base)
+        if "channel" not in svc_keys:
+            raise _missing_error(base / "service_keys.yaml", "missing 'channel' service key")
+        return {"channel": hash_key_material(svc_keys["channel"])}
+    agent_keys = load_agent_keys(base)
+    if "orchestrator" not in agent_keys:
+        raise _missing_error(base / "agent_keys.yaml", "missing 'orchestrator' agent key")
+    return {"orchestrator": hash_key_material(str(agent_keys["orchestrator"]["key"]))}
+
+
 def load_customer_hmac_key(secrets_dir: Path | None = None) -> str:
     """Load `customer_hmac.key` (or `services/<name>.yaml` fallback), failing closed if missing."""
     base = secrets_dir or get_secrets_dir()
@@ -490,6 +529,14 @@ def write_all_keys(secrets_dir: Path | None = None) -> Path:
         if svc == "egress":
             bundle["card_vendor_credential"] = egress_keys["card_vendor_credential"]
             bundle["phone_simulator_credential"] = egress_keys["phone_simulator_credential"]
+        if svc in SPECIALIST_SERVICE_NAMES:
+            bundle["allowed_caller_key_hashes"] = {
+                "orchestrator": hash_key_material(str(agent_keys["orchestrator"]["key"]))
+            }
+        elif svc == "orchestrator":
+            bundle["allowed_caller_key_hashes"] = {
+                "channel": hash_key_material(service_keys["channel"])
+            }
         _write_secret_file(
             services_dir / f"{svc}.yaml",
             yaml.safe_dump(bundle, sort_keys=True),

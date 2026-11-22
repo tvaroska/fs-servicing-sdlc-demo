@@ -11,13 +11,13 @@ from google.adk.models.base_llm import BaseLlm
 from starlette.applications import Starlette
 
 from bank.common.a2a_server import create_servicing_app
+from bank.common.adk.llm import LlmClientCloser
 from bank.common.clients import (
     ControlPlaneClient,
     CoreClient,
     EgressClient,
     RecordsClient,
 )
-from bank.common.llm import LlmClientCloser
 from bank.common.servicing import SkillExtensionSpec, build_servicing_agent_card
 from bank.orchestrator.agent import build_orchestrator_agent
 from bank.orchestrator.dispatch import SpecialistDispatcher
@@ -124,7 +124,7 @@ def create_orchestrator_app(
         managed.append(LlmClientCloser(adk_agent.model))
     app = create_servicing_app(
         agent_card=card,
-        executor=executor,  # type: ignore[arg-type]
+        executor=executor,
         clients=managed,
     )
     app.state.executor = executor

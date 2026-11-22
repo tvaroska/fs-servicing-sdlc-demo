@@ -1,25 +1,40 @@
-"""Shared `LiteLlm` model helper for `orchestrator` and `address_change` (`ADR-006`)."""
+"""Shared Google ADK `LiteLlm` adapter for `orchestrator` and `address_change` (`ADR-006`)."""
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-import openai
-from google.adk.models.lite_llm import LiteLlm
 
 from bank.common.ids import HEADER_LITELLM_METADATA, build_litellm_metadata_header
 from bank.common.keys import MissingKeyMaterialError, load_model_keys
+
+if TYPE_CHECKING:
+    import openai
+    from google.adk.models.lite_llm import LiteLlm
 
 DEFAULT_MODEL_ALIAS = "fs-default"
 
 _ACTIVE_CALL_META: ContextVar[dict[str, str] | None] = ContextVar(
     "fs_litellm_call_meta", default=None
 )
+
+
+def get_active_litellm_metadata() -> dict[str, str]:
+    """Return the active per-call `(request_id, conversation_id, agent)` metadata, if bound."""
+    raw_hdrs = _ACTIVE_CALL_META.get()
+    if not raw_hdrs or HEADER_LITELLM_METADATA not in raw_hdrs:
+        return {}
+    try:
+        parsed = json.loads(raw_hdrs[HEADER_LITELLM_METADATA])
+    except json.JSONDecodeError:
+        return {}
+    return {str(k): str(v) for k, v in parsed.items()} if isinstance(parsed, dict) else {}
 
 
 @contextmanager
@@ -66,6 +81,8 @@ def _make_openai_client(
     gateway_url: str | None = None,
     gateway_http_client: httpx.AsyncClient | None = None,
 ) -> tuple[str, httpx.AsyncClient, openai.AsyncOpenAI]:
+    import openai
+
     async def _inject_call_metadata(request: httpx.Request) -> None:
         ctx_hdrs = _ACTIVE_CALL_META.get()
         if ctx_hdrs and HEADER_LITELLM_METADATA in ctx_hdrs:
@@ -156,6 +173,8 @@ def build_litellm_model(
         gateway_url=gateway_url,
         gateway_http_client=gateway_http_client,
     )
+
+    from google.adk.models.lite_llm import LiteLlm
 
     llm = LiteLlm(
         model=f"openai/{alias}",

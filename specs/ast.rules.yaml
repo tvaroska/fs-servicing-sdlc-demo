@@ -1,11 +1,11 @@
 # Declarative Structural & Security AST Contract (ast-grep)
-# Enforces multi-service banking zone isolation, SQLAlchemy 2.0 Core purity,
-# and static security invariants across Python and TypeScript modules in <30ms.
+# Enforces multi-service banking zone isolation, framework-free core contracts,
+# SQLAlchemy 2.0 Core purity, and static security invariants across Python and TypeScript.
 
 id: specialists-never-import-bank-core-or-records
 language: Python
 severity: error
-message: "Hexagonal zone violation: specialists/ must talk over HTTP/A2A, never import bank.core or bank.records."
+message: "Hexagonal zone violation: specialists/ must talk over HTTP/A2A, never import bank.core, bank.records, bank.control_plane, bank.egress, bank.orchestrator, or bank.channel."
 files:
   - "specialists/**/*.py"
 metadata:
@@ -13,14 +13,107 @@ metadata:
   invalid_examples:
     - "from bank.core import server"
     - "import bank.records.ledger"
+    - "from bank.control_plane.policy import PolicyEngine"
   valid_examples:
     - "import httpx"
+    - "from bank.common.clients import CoreClient"
 rule:
   any:
     - kind: import_statement
-      regex: "^import\\s+bank\\.(core|records)(\\b|\\.)"
+      regex: "^import\\s+bank\\.(core|records|control_plane|egress|orchestrator|channel)(\\b|\\.)"
     - kind: import_from_statement
-      regex: "^from\\s+bank\\.(core|records)(\\b|\\.)"
+      regex: "^from\\s+bank\\.(core|records|control_plane|egress|orchestrator|channel)(\\b|\\.)"
+---
+id: egress-never-imports-specialists-or-control-plane
+language: Python
+severity: error
+message: "Service-boundary violation: bank.egress must never import specialists.* or bank.control_plane internals."
+files:
+  - "bank/egress/**/*.py"
+metadata:
+  test_path: "bank/egress/boundary_probe.py"
+  invalid_examples:
+    - "from specialists.address_change.address_check import FixtureVerifier"
+    - "import specialists.mail_hold.service"
+    - "from bank.control_plane.policy import PolicyEngine"
+    - "from ..control_plane import policy"
+  valid_examples:
+    - "from bank.common.address import USPS_BASE_URL, FixtureVerifier"
+    - "from bank.common.policy import load_policy_config"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+(specialists|bank\\.control_plane)(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+(specialists|bank\\.control_plane|\\.\\.control_plane)(\\b|\\.)"
+---
+id: orchestrator-never-imports-control-plane-internals
+language: Python
+severity: error
+message: "Service-boundary violation: bank.orchestrator must call control_plane over HTTP, never import bank.control_plane internals."
+files:
+  - "bank/orchestrator/**/*.py"
+metadata:
+  test_path: "bank/orchestrator/cp_probe.py"
+  invalid_examples:
+    - "from bank.control_plane.policy import PolicyEngine"
+    - "import bank.control_plane.store"
+    - "from ..control_plane import policy"
+  valid_examples:
+    - "from bank.common.policy import load_policy_config"
+    - "from bank.common.clients import ControlPlaneClient"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+bank\\.control_plane(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+(bank\\.control_plane|\\.\\.control_plane)(\\b|\\.)"
+---
+id: channel-never-imports-orchestrator-internals
+language: Python
+severity: error
+message: "Service-boundary violation: bank.channel must call orchestrator over A2A, never import bank.orchestrator internals."
+files:
+  - "bank/channel/**/*.py"
+metadata:
+  test_path: "bank/channel/orch_probe.py"
+  invalid_examples:
+    - "from bank.orchestrator.templates import format_otp_lockout"
+    - "import bank.orchestrator.dispatch"
+    - "from ..orchestrator import templates"
+  valid_examples:
+    - "from bank.common.templates import format_otp_lockout"
+    - "from bank.common.clients import A2AClient"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+bank\\.orchestrator(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+(bank\\.orchestrator|\\.\\.orchestrator)(\\b|\\.)"
+---
+id: bank-common-contracts-never-import-google-adk
+language: Python
+severity: error
+message: "Contract purity violation: bank.common core contracts must never import google.adk or bank.common.adk (isolate ADK runtime adapters in bank/common/adk/)."
+files:
+  - "bank/common/**/*.py"
+ignores:
+  - "bank/common/adk/**"
+metadata:
+  test_path: "bank/common/contract_probe.py"
+  invalid_examples:
+    - "from google.adk.runners import Runner"
+    - "import google.adk.models.lite_llm"
+    - "from bank.common.adk.llm import build_litellm_model"
+  valid_examples:
+    - "from pydantic import BaseModel"
+    - "from a2a.types import AgentCard"
+rule:
+  any:
+    - kind: import_statement
+      regex: "^import\\s+(google\\.adk|google\\.genai|bank\\.common\\.adk)(\\b|\\.)"
+    - kind: import_from_statement
+      regex: "^from\\s+(google\\.adk|google\\.genai|bank\\.common\\.adk|\\.adk)(\\b|\\.)"
 ---
 id: no-legacy-agents-imports
 language: Python

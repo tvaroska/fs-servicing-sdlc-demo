@@ -44,7 +44,6 @@ from bank.orchestrator.toolset import ServicingToolset
 from scripts.register_agents import apply_baseline_to_store, build_specialist_card_dicts
 from specialists.close_account.server import create_close_account_app
 from tests.conftest import (
-    A2A_HEADERS,
     ScriptedLlm,
     a2a_send_rpc,
     agent_key,
@@ -55,6 +54,7 @@ from tests.conftest import (
     running_servicing_stack,
     say_step,
     service_headers,
+    specialist_a2a_headers,
     staff_headers,
 )
 
@@ -625,7 +625,7 @@ async def test_no_demo_fallbacks_keyword_routing_or_request_fault_flags(tmp_path
             {"mode": "prepare", "skill": "close_account", "values": sim_vals}, base_meta
         )
         prep_res = extract_result(
-            (await ca_client.post("/", headers=A2A_HEADERS, json=prep_rpc)).json()
+            (await ca_client.post("/", headers=specialist_a2a_headers(), json=prep_rpc)).json()
         )
         assert prep_res["status"] == "ready"
         exact_vals = prep_res["values"]
@@ -637,6 +637,6 @@ async def test_no_demo_fallbacks_keyword_routing_or_request_fault_flags(tmp_path
         }
         exec_rpc = a2a_send_rpc(exec_payload, {**base_meta, META_APPROVAL: appr_tok})
         exec_res = extract_result(
-            (await ca_client.post("/", headers=A2A_HEADERS, json=exec_rpc)).json()
+            (await ca_client.post("/", headers=specialist_a2a_headers(), json=exec_rpc)).json()
         )
         assert exec_res["status"] == "completed"

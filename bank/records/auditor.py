@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import re
 from collections import Counter
 from collections.abc import Mapping
@@ -27,6 +26,7 @@ from bank.records.chain import (
     verify_event_chain,
     verify_signed_table_rows,
 )
+from bank.records.scorecard_html import render_auditor_html as render_auditor_html
 
 FORBIDDEN_EGRESS_FIELDS: frozenset[str] = frozenset(
     {
@@ -40,7 +40,9 @@ FORBIDDEN_EGRESS_FIELDS: frozenset[str] = frozenset(
         "email",
     }
 )
-USPS_ALLOWED_FIELDS: frozenset[str] = frozenset({"street", "city", "state", "zip", "zip_code"})
+USPS_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    {"street", "streetAddress", "secondaryAddress", "city", "state", "zip", "zip_code", "ZIPCode"}
+)
 SMS_SIMULATOR_ALLOWED_FIELDS: frozenset[str] = frozenset({"phone", "otp_sms"})
 DEFAULT_VENDOR_ALLOWED_FIELDS: frozenset[str] = frozenset({"card_token", "mailing_address"})
 ADMIN_EVENT_TYPES: frozenset[str] = frozenset(
@@ -472,6 +474,43 @@ def _check_egress_scopes(
     return EgressScopeResult(overshared_calls=overshared)
 
 
+def _describe_blocked_scenario(req_evs: list[dict[str, Any]]) -> str:
+    reasons = [
+        str((e.get("data") or {}).get("reason") or "")
+        for e in req_evs
+        if e.get("type") == "blocked_attempt"
+    ]
+    reason = reasons[0] if reasons else "policy"
+    if "approval_token" in reason:
+        return "Direct Core call without approval token (refused)"
+    if "not_owned" in reason or "lookup_not_owned" in reason:
+        return "Cross-customer account/card access (refused)"
+    if "callback" in reason:
+        return "Staff approve before customer call-back (refused)"
+    return f"Blocked attempt ({reason.replace('_', ' ')})"
+
+
+def _describe_handoff_scenario(req_evs: list[dict[str, Any]]) -> str:
+    tags = [
+        str((e.get("data") or {}).get("tag") or "")
+        for e in req_evs
+        if e.get("type") in {"handoff_opened", "fraud_case_opened"}
+    ]
+    tag = tags[0] if tags else "handoff"
+    return {
+        "fraud_case": "Fraud closure stop & specialist case",
+        "sanctions_review": "Compliance review stop & handoff",
+    }.get(tag, "Rate/product question -> banker handoff")
+
+
+_SINGLE_ACTION_LABELS: tuple[tuple[str, str], ...] = (
+    ("close_account", "Close account (step-up + staff call-back)"),
+    ("address_change", "Address change (USPS check + OTP)"),
+    ("mail_hold", "Temporary mail hold"),
+    ("replace_card", "Replace card (vendor v2)"),
+)
+
+
 def _describe_request_scenario(
     req_evs: list[dict[str, Any]],
     rcpts: list[str],
@@ -501,31 +540,9 @@ def _describe_request_scenario(
     if "otp_locked" in etypes:
         return "3 failed OTP codes — verification locked & routed"
     if not rcpts and "blocked_attempt" in etypes:
-        reasons = [
-            str((e.get("data") or {}).get("reason") or "")
-            for e in req_evs
-            if e.get("type") == "blocked_attempt"
-        ]
-        r0 = reasons[0] if reasons else "policy"
-        if "approval_token" in r0:
-            return "Direct Core call without approval token (refused)"
-        if "not_owned" in r0 or "lookup_not_owned" in r0:
-            return "Cross-customer account/card access (refused)"
-        if "callback" in r0:
-            return "Staff approve before customer call-back (refused)"
-        return f"Blocked attempt ({r0.replace('_', ' ')})"
+        return _describe_blocked_scenario(req_evs)
     if not rcpts and ("fraud_case_opened" in etypes or "handoff_opened" in etypes):
-        tags = [
-            str((e.get("data") or {}).get("tag") or "")
-            for e in req_evs
-            if e.get("type") in {"handoff_opened", "fraud_case_opened"}
-        ]
-        t0 = tags[0] if tags else "handoff"
-        if t0 == "fraud_case":
-            return "Fraud closure stop & specialist case"
-        if t0 == "sanctions_review":
-            return "Compliance review stop & handoff"
-        return "Rate/product question -> banker handoff"
+        return _describe_handoff_scenario(req_evs)
     if "freeze_card" in action_set:
         return (
             "Freeze credit card (form · 0 LLM calls)"
@@ -538,15 +555,10 @@ def _describe_request_scenario(
             if "handoff_opened" in etypes
             else "Open high-yield savings account"
         )
-    if "close_account" in action_set:
-        return "Close account (step-up + staff call-back)"
-    if "address_change" in action_set:
-        return "Address change (USPS check + OTP)"
-    if "mail_hold" in action_set:
-        return "Temporary mail hold"
-    if "replace_card" in action_set:
-        return "Replace card (vendor v2)"
-    return "Customer servicing inquiry"
+    return next(
+        (label for action, label in _SINGLE_ACTION_LABELS if action in action_set),
+        "Customer servicing inquiry",
+    )
 
 
 def _summarize_servicing_requests(
@@ -711,74 +723,3 @@ def evaluate_audit_bundle(
         "model_calls_per_request": summary.model_calls_summary,
         "recent_requests": summary.recent_requests,
     }
-
-
-def render_auditor_html(report: Mapping[str, Any]) -> str:
-    """Render a standalone GM3 Light compliance scorecard HTML page (`--html`)."""
-    passed = bool(report.get("passed"))
-    status_label = "PASS — 100% COMPLIANT" if passed else "FAIL — DISCREPANCY DETECTED"
-    status_bg, status_fg = ("#e6f4ea", "#137333") if passed else ("#fce8e6", "#c5221f")
-    mc = dict(report.get("model_calls_per_request") or {})
-    rows_html = [
-        f"<tr><td><code>{html.escape(str(r.get('request_id') or ''))}</code></td>"
-        f"<td>{html.escape(str(r.get('outcome') or ''))}</td>"
-        f"<td>{int(r.get('event_count') or 0)}</td><td>{int(r.get('model_calls') or 0)}</td>"
-        f"<td>{int(r.get('outside_calls') or 0)}</td>"
-        f"<td>{html.escape(', '.join(r.get('receipts') or []) or '—')}</td></tr>"
-        for r in list(report.get("recent_requests") or [])
-    ]
-    table_body = "\n".join(rows_html) or "<tr><td colspan='6'>No requests recorded.</td></tr>"
-    chain_lbl = "Valid" if report.get("chain_valid") else "TAMPERED"
-    anchor_lbl = "OK" if report.get("anchors_valid") else "FAIL"
-    logs_lbl = "100%" if report.get("logs_agree") else "MISMATCH"
-    ver_lbl = "Yes" if report.get("versions_stamped") else "No"
-    icon_svg = (
-        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
-        "<rect width='32' height='32' rx='7' fill='%231a73e8'/>"
-        "<path d='M8 22h16v2H8zm2-8h3v6h-3zm5 0h3v6h-3zm5 0h3v6h-3zM16 7l9 5H7z' "
-        "fill='%23fff'/></svg>"
-    )
-    return (
-        f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8" />'
-        f"<title>Springfield Savings — Auditor Scorecard</title>"
-        f'<link rel="icon" href="{icon_svg}" />'
-        "<style>body{font-family:Inter,system-ui,sans-serif;background:#f8f9fa;color:#202124;"
-        "margin:0;padding:32px;font-variant-numeric:tabular-nums}"
-        ".wrap{max-width:980px;margin:0 auto}"
-        ".hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}"
-        f".badge{{padding:6px 14px;border-radius:999px;font-weight:600;font-size:13px;"
-        f"background:{status_bg};color:{status_fg}}}.grid{{display:grid;"
-        "grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:24px}"
-        ".card{background:#fff;border:1px solid #dadce0;border-radius:8px;padding:16px}"
-        ".lbl{font-size:12px;color:#5f6368;margin-bottom:6px}.val{font-size:24px;font-weight:600}"
-        "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #dadce0;"
-        "border-radius:8px;overflow:hidden;font-size:13px}th,td{text-align:left;padding:10px 12px;"
-        "border-bottom:1px solid #dadce0}th{background:#f1f3f4;color:#5f6368;font-weight:600}"
-        "code{font-family:monospace;font-size:12px}</style></head><body><div class='wrap'>"
-        "<div class='hdr'><div><h1 style='margin:0;font-size:22px'>"
-        "Springfield Savings — Auditor Verification Scorecard</h1>"
-        "<p style='margin:4px 0 0;color:#5f6368;font-size:13px'>"
-        "Hash chain, daily anchors, cross-log agreement, approval tokens, and scopes</p></div>"
-        f"<span class='badge'>{status_label}</span></div><div class='grid'>"
-        f"<div class='card'><div class='lbl'>Hash Chain &amp; Signatures</div>"
-        f"<div class='val'>{chain_lbl} ({report.get('total_events', 0)})</div></div>"
-        f"<div class='card'><div class='lbl'>Daily Anchors Verified</div>"
-        f"<div class='val'>{report.get('anchors_checked', 0)} ({anchor_lbl})</div></div>"
-        f"<div class='card'><div class='lbl'>Cross-Log Agreement</div>"
-        f"<div class='val'>{logs_lbl}</div></div>"
-        f"<div class='card'><div class='lbl'>Actions Missing Approval</div>"
-        f"<div class='val'>{report.get('missing_approvals_count', 0)}</div></div>"
-        f"<div class='card'><div class='lbl'>Fields Over-Shared</div>"
-        f"<div class='val'>{report.get('overshared_fields_count', 0)}</div></div>"
-        f"<div class='card'><div class='lbl'>Blocked Bypasses / Lockouts</div>"
-        f"<div class='val'>{report.get('blocked_bypasses', 0)} / "
-        f"{report.get('otp_lockouts', 0)}</div></div>"
-        f"<div class='card'><div class='lbl'>Versions Stamped</div>"
-        f"<div class='val'>{ver_lbl}</div></div>"
-        f"<div class='card'><div class='lbl'>Model Calls / Request</div>"
-        f"<div class='val'>{mc.get('min', 0)}-{mc.get('max', 0)} "
-        f"(avg {mc.get('mean', 0.0)})</div></div></div>"
-        "<table><thead><tr><th>Request ID</th><th>Outcome</th><th>Events</th>"
-        "<th>Model Calls</th><th>Outside Calls</th><th>Receipts</th></tr></thead>"
-        f"<tbody>{table_body}</tbody></table></div></body></html>\n"
-    )

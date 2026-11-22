@@ -24,10 +24,6 @@ from bank.control_plane.catalog import (
     verify_and_apply_baseline,
 )
 from bank.control_plane.store import ControlPlaneStore
-from specialists.address_change.server import AGENT_CARD as ADDR_CARD
-from specialists.close_account.server import AGENT_CARD as CLOSE_CARD
-from specialists.mail_hold.server import AGENT_CARD as HOLD_CARD
-from specialists.open_account.server import AGENT_CARD as OPEN_CARD
 
 DOCKER_URLS: dict[str, str] = {
     "address_change": "http://address-change:8201",
@@ -36,7 +32,15 @@ DOCKER_URLS: dict[str, str] = {
     "close_account": "http://close-account:8204",
 }
 
-INTERNAL_CARDS = (ADDR_CARD, HOLD_CARD, OPEN_CARD, CLOSE_CARD)
+
+def _default_internal_cards() -> tuple[AgentCard, ...]:
+    """Import internal specialist cards lazily so partial callers skip unused frameworks."""
+    from specialists.address_change.server import AGENT_CARD as ADDR_CARD
+    from specialists.close_account.server import AGENT_CARD as CLOSE_CARD
+    from specialists.mail_hold.server import AGENT_CARD as HOLD_CARD
+    from specialists.open_account.server import AGENT_CARD as OPEN_CARD
+
+    return (ADDR_CARD, HOLD_CARD, OPEN_CARD, CLOSE_CARD)
 
 
 def _rewrite_card_url(card_dict: dict[str, Any], target_url: str) -> None:
@@ -56,7 +60,7 @@ def build_specialist_card_dicts(
     cards: Sequence[AgentCard | Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return serialized AgentCard dicts for internal specialists."""
-    source = cards if cards is not None else INTERNAL_CARDS
+    source = cards if cards is not None else _default_internal_cards()
     out: list[dict[str, Any]] = []
     for card in source:
         card_model = dict_to_agent_card(card)

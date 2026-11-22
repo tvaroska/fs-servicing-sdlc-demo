@@ -50,6 +50,7 @@ from tests.conftest import (
     running_servicing_stack,
     say_step,
     service_headers,
+    specialist_a2a_headers,
     staff_headers,
     wired_model_gateway,
 )
@@ -462,7 +463,7 @@ async def test_no_swallowed_errors_no_dead_guards_and_specialists_require_inboun
             ).model_dump(mode="json")
             r_mh = await mh_client.post(
                 "/",
-                headers={"A2A-Version": "1.0"},
+                headers=specialist_a2a_headers(),
                 json=a2a_send_rpc(
                     mh_data,
                     {

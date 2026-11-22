@@ -1,0 +1,1308 @@
+{
+  "components": {
+    "schemas": {
+      "AccountCloseRequest": {
+        "properties": {
+          "payout_account_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payout Account Id"
+          },
+          "reason": {
+            "default": "voluntary",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "title": "AccountCloseRequest",
+        "type": "object"
+      },
+      "AccountFundRequest": {
+        "properties": {
+          "account_type": {
+            "title": "Account Type",
+            "type": "string"
+          },
+          "funding_account_id": {
+            "title": "Funding Account Id",
+            "type": "string"
+          },
+          "initial_deposit": {
+            "title": "Initial Deposit"
+          }
+        },
+        "required": [
+          "account_type",
+          "initial_deposit",
+          "funding_account_id"
+        ],
+        "title": "AccountFundRequest",
+        "type": "object"
+      },
+      "AccountOpenRequest": {
+        "properties": {
+          "account_type": {
+            "title": "Account Type",
+            "type": "string"
+          },
+          "funding_account_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Account Id"
+          },
+          "initial_deposit": {
+            "title": "Initial Deposit"
+          }
+        },
+        "required": [
+          "account_type",
+          "initial_deposit"
+        ],
+        "title": "AccountOpenRequest",
+        "type": "object"
+      },
+      "AccountTransferRequest": {
+        "properties": {
+          "amount": {
+            "title": "Amount"
+          },
+          "reason": {
+            "default": "voluntary",
+            "title": "Reason",
+            "type": "string"
+          },
+          "to_account_id": {
+            "title": "To Account Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to_account_id",
+          "amount"
+        ],
+        "title": "AccountTransferRequest",
+        "type": "object"
+      },
+      "AddressUpdateRequest": {
+        "properties": {
+          "city": {
+            "title": "City",
+            "type": "string"
+          },
+          "replace_mailing": {
+            "default": false,
+            "title": "Replace Mailing",
+            "type": "boolean"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "street": {
+            "title": "Street",
+            "type": "string"
+          },
+          "zip_code": {
+            "title": "Zip Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "street",
+          "city",
+          "state",
+          "zip_code"
+        ],
+        "title": "AddressUpdateRequest",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "MailHoldCreateRequest": {
+        "properties": {
+          "end_date": {
+            "title": "End Date",
+            "type": "string"
+          },
+          "start_date": {
+            "title": "Start Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_date",
+          "end_date"
+        ],
+        "title": "MailHoldCreateRequest",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Springfield Savings \u2014 Core Banking",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/accounts/open": {
+      "post": {
+        "operationId": "post_accounts_open_accounts_open_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-approval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Approval"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountOpenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Accounts Open Accounts Open Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Accounts Open"
+      }
+    },
+    "/accounts/open/fund": {
+      "post": {
+        "operationId": "post_accounts_open_fund_accounts_open_fund_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-approval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Approval"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountFundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Accounts Open Fund Accounts Open Fund Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Accounts Open Fund"
+      }
+    },
+    "/accounts/{account_id}/close": {
+      "post": {
+        "operationId": "post_account_close_accounts__account_id__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-approval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Approval"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCloseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Account Close Accounts  Account Id  Close Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Account Close"
+      }
+    },
+    "/accounts/{account_id}/transfer": {
+      "post": {
+        "operationId": "post_account_transfer_accounts__account_id__transfer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-approval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Approval"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountTransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Account Transfer Accounts  Account Id  Transfer Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Account Transfer"
+      }
+    },
+    "/cards/{card_id}/cancel": {
+      "post": {
+        "operationId": "post_card_cancel_cards__card_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "card_id",
+            "required": true,
+            "schema": {
+              "title": "Card Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-approval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Approval"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Card Cancel Cards  Card Id  Cancel Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Card Cancel"
+      }
+    },
+    "/customers/{customer_id}/address": {
+      "post": {
+        "operationId": "post_customer_address_customers__customer_id__address_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "title": "Customer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-approval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Approval"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddressUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Customer Address Customers  Customer Id  Address Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Customer Address"
+      }
+    },
+    "/customers/{customer_id}/facts": {
+      "get": {
+        "operationId": "get_facts_customers__customer_id__facts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "title": "Customer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Facts Customers  Customer Id  Facts Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Facts"
+      }
+    },
+    "/customers/{customer_id}/handles": {
+      "get": {
+        "operationId": "get_handles_customers__customer_id__handles_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "title": "Customer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Handles Customers  Customer Id  Handles Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Handles"
+      }
+    },
+    "/customers/{customer_id}/mail-hold": {
+      "post": {
+        "operationId": "post_customer_mail_hold_customers__customer_id__mail_hold_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "title": "Customer Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailHoldCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Post Customer Mail Hold Customers  Customer Id  Mail Hold Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Customer Mail Hold"
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Health Health Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health"
+      }
+    },
+    "/reconciliation/cards": {
+      "get": {
+        "operationId": "get_reconciliation_cards_reconciliation_cards_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Reconciliation Cards Reconciliation Cards Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Reconciliation Cards"
+      }
+    },
+    "/reconciliation/receipts": {
+      "get": {
+        "operationId": "get_reconciliation_receipts_reconciliation_receipts_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-fs-agent-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-request-id",
+            "required": false,
+            "schema": {
+              "default": "req_core",
+              "title": "X-Fs-Request-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Get Reconciliation Receipts Reconciliation Receipts Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Reconciliation Receipts"
+      }
+    }
+  }
+}

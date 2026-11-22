@@ -34,7 +34,7 @@ from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
 from bank.channel.server import create_channel_app
 from bank.common.clients import ControlPlaneClient, CoreClient, EgressClient, RecordsClient
 from bank.common.identity import Role, issue_identity_token
-from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
+from bank.common.ids import HEADER_AGENT_KEY, HEADER_IDENTITY, HEADER_SERVICE_KEY
 from bank.common.keys import (
     REPO_ROOT,
     load_agent_keys,
@@ -178,12 +178,17 @@ def extract_result(body: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def make_a2a_client(app: Any) -> httpx.AsyncClient:
-    """Create an async test client pre-configured with A2A-Version: 1.0 headers."""
+def specialist_a2a_headers(caller_agent: str = "orchestrator") -> dict[str, str]:
+    """Return A2A v1.0 headers authenticated as `caller_agent` (`x-fs-agent-key`)."""
+    return {**A2A_HEADERS, HEADER_AGENT_KEY: agent_key(caller_agent)}
+
+
+def make_a2a_client(app: Any, *, caller_agent: str = "orchestrator") -> httpx.AsyncClient:
+    """Create an async test client pre-configured with A2A-Version: 1.0 and caller auth headers."""
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers=A2A_HEADERS,
+        headers=specialist_a2a_headers(caller_agent),
     )
 
 
@@ -334,7 +339,7 @@ async def running_litellm_proxy_subprocess(
             text=True,
         )
         try:
-            deadline = time.monotonic() + 25.0
+            deadline = time.monotonic() + 45.0
             healthy = False
             async with httpx.AsyncClient(timeout=1.5, trust_env=False) as probe:
                 while time.monotonic() < deadline:
@@ -346,7 +351,9 @@ async def running_litellm_proxy_subprocess(
                             healthy = True
                             break
                     await asyncio.sleep(0.2)
-            assert healthy, "LiteLLM proxy subprocess failed to become healthy"
+            if not healthy:
+                log_fh.seek(0)
+                pytest.fail(f"LiteLLM proxy subprocess failed to become healthy:\n{log_fh.read()}")
             yield gw_url
         finally:
             proc.terminate()
