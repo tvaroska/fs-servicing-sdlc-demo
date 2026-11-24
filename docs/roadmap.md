@@ -4,7 +4,7 @@ The ordered list of upcoming work. There is no `TODO.md`. Hard invariants live i
 
 ## Where we are
 
-Passes A through F, Wave 2 `R1`/`R2`, and `Milestone 1` (`v0.3.0`, `R3`, `P0.1`–`P0.7`) are shipped on `main` (`224` Python tests across `29` files, `2` TypeScript vendor tests, `3` Next.js BFF route tests, zero `standards_debt.json` gaps, `< 10 s` zero-Docker `scripts/demo_cli.py`, and frozen `specs/` snapshots). `L1` and `L2` remain locked (`I-Score 62 B`, `4/6` `Stop & Read`) while `L3` stays unlocked pending a final showcase re-check before flipping repository visibility to Public.
+Passes A through F, Wave 2 `R1`/`R2`, and `Milestone 1` (`v0.3.0`, `R3`, `P0.1`–`P0.7`) are shipped on `main` (`225` Python tests across `29` files, `2` TypeScript vendor tests, `3` Next.js BFF route tests, zero `standards_debt.json` gaps, `< 10 s` zero-Docker `scripts/demo_cli.py`, and frozen `specs/` snapshots). `L1` and `L2` remain locked (`I-Score 62 B`, `4/6` `Stop & Read`) while `L3` stays unlocked pending a final showcase re-check before flipping repository visibility to Public.
 
 ## Milestones at a glance
 

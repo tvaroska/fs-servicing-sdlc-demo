@@ -18,7 +18,7 @@ An agent sees the whole conversation, but it can be talked out of a rule or skip
 
 ## What the Code Guarantees
 
-224 tests across 29 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
+225 tests across 29 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |
