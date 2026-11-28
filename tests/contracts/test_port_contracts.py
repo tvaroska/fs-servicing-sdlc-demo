@@ -428,3 +428,34 @@ async def test_a2a_v1_agent_card_snapshots_and_v0_3_compat_retired() -> None:
         body = resp.json()
         assert body.get("error") is not None, f"Expected A2A v0.3 rejection, got {body}"
         assert body.get("result") is None
+
+
+@pytest.mark.port
+def test_openapi_response_schema_covers_inter_service_routes() -> None:
+    """T-6: Every inter-service FastAPI route publishes a concrete non-empty 200 JSON schema."""
+    specs = collect_openapi_specs()
+    for svc_name in ("control_plane", "records", "core", "egress"):
+        spec = specs[svc_name]
+        schemas = spec.get("components", {}).get("schemas", {})
+        checked = 0
+        for path, path_item in spec.get("paths", {}).items():
+            if path == "/health":
+                continue
+            for method, operation in path_item.items():
+                if method.lower() not in {"get", "post", "put", "patch", "delete"}:
+                    continue
+                checked += 1
+                resp_200 = (operation.get("responses") or {}).get("200") or {}
+                json_media = (resp_200.get("content") or {}).get("application/json") or {}
+                schema = json_media.get("schema") or {}
+                if "$ref" in schema:
+                    ref_name = str(schema["$ref"]).rsplit("/", 1)[-1]
+                    target = schemas.get(ref_name) or {}
+                    assert target.get("properties"), (
+                        f"{svc_name} {method.upper()} {path} $ref {ref_name} has empty properties"
+                    )
+                else:
+                    assert schema.get("properties"), (
+                        f"{svc_name} {method.upper()} {path} has empty 200 schema: {schema}"
+                    )
+        assert checked > 0, f"No routes checked for {svc_name}"

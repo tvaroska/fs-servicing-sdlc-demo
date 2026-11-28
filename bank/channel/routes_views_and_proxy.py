@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
@@ -69,14 +70,34 @@ _RECORDS_ROLE_ALLOWLIST: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
 }
 
 
+def _normalize_proxy_subpath(subpath: str) -> str | None:
+    """Normalize a staff proxy subpath and reject traversal, encodings, or control characters."""
+    if not subpath:
+        return None
+    decoded = unquote(subpath)
+    for candidate in (subpath, decoded):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+            return None
+        if "\\" in candidate or "?" in candidate or "#" in candidate:
+            return None
+    if "%" in subpath or "%" in decoded:
+        return None
+    raw_stripped = decoded.strip("/")
+    if not raw_stripped or "//" in raw_stripped:
+        return None
+    segments = raw_stripped.split("/")
+    if any(seg in {"", ".", ".."} for seg in segments):
+        return None
+    return "/".join(segments)
+
+
 def _is_proxy_route_allowed(
     allowlist: dict[str, tuple[tuple[str, re.Pattern[str]], ...]],
     *,
     role: str,
     method: str,
-    subpath: str,
+    clean_path: str,
 ) -> bool:
-    clean_path = subpath.strip("/")
     rules = allowlist.get(role, ())
     upper_method = method.upper()
     return any(m == upper_method and pat.match(clean_path) is not None for m, pat in rules)
@@ -95,8 +116,9 @@ async def _forward_staff_proxy(
         expected_role={"ops", "risk", "coo", "auditor"},
         missing_detail="Missing x-fs-identity",
     )
-    if not _is_proxy_route_allowed(
-        allowlist, role=claims.role, method=request.method, subpath=subpath
+    clean_path = _normalize_proxy_subpath(subpath)
+    if clean_path is None or not _is_proxy_route_allowed(
+        allowlist, role=claims.role, method=request.method, clean_path=clean_path
     ):
         return JSONResponse(
             status_code=403,
@@ -107,7 +129,7 @@ async def _forward_staff_proxy(
     try:
         resp = await client.proxy_request(
             request.method,
-            subpath,
+            clean_path,
             identity_token=str(identity_token),
             params=dict(request.query_params),
             content=body_bytes if body_bytes else None,

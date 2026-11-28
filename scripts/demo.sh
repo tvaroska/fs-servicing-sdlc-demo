@@ -25,7 +25,8 @@ mkdir -p \
     "$PROJECT_DIR/data/db/records" \
     "$PROJECT_DIR/data/db/control_plane" \
     "$PROJECT_DIR/data/db/core" \
-    "$PROJECT_DIR/data/db/channel"
+    "$PROJECT_DIR/data/db/channel" \
+    "$PROJECT_DIR/data/db/egress"
 
 if [ ! -f "$PROJECT_DIR/secrets/service_keys.yaml" ]; then
     echo "Generating fresh random Ed25519 keypairs and scoped service bundles..."

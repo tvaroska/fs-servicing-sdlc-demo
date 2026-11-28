@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import os
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -13,6 +14,7 @@ from a2a.types import AgentCard
 
 from bank.common.canonical import sha256_canonical
 from bank.common.clients import ControlPlaneClient
+from bank.common.keys import REPO_ROOT
 from bank.common.servicing import (
     agent_card_to_dict,
     dict_to_agent_card,
@@ -72,9 +74,32 @@ def build_specialist_card_dicts(
     return out
 
 
+def _compute_specialist_source_digest(name: str) -> str | None:
+    pkg_dir = REPO_ROOT / "specialists" / name
+    if not pkg_dir.is_dir():
+        return None
+    py_files = sorted(p for p in pkg_dir.rglob("*.py") if "__pycache__" not in p.parts)
+    if not py_files:
+        return None
+    hasher = hashlib.sha256()
+    for path in py_files:
+        rel = path.relative_to(pkg_dir).as_posix()
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\x00")
+    return f"sha256:{hasher.hexdigest()}"
+
+
 def _resolve_agent_image_digest(image_digest: str, name: str, card_sha: str) -> str:
+    per_agent = (os.getenv(f"FS_IMAGE_DIGEST_{name.upper()}") or "").strip()
+    if per_agent:
+        return per_agent
     clean = (image_digest or "").strip()
     if not clean or clean in {"sha256:default", "default", "sha256:pass_b_v1"}:
+        src_digest = _compute_specialist_source_digest(name)
+        if src_digest is not None:
+            return src_digest
         return f"sha256:{sha256_canonical({'agent_image': name, 'card_sha': card_sha})}"
     if ":" in clean.removeprefix("sha256:"):
         return clean

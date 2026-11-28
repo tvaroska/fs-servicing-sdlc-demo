@@ -403,12 +403,14 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     assert reg_pending["status"] == "pending"
     assert reg_pending["reviewed_by"] is None
     assert reg_pending["second_approved_by"] is None
+    addr_sha = reg_pending["card_sha"]
 
     rev_addr = (
         await client.post(
             "/catalog/address_change/review",
             headers={HEADER_IDENTITY: dana_token},
             json={
+                "card_sha": addr_sha,
                 "decision": "approve",
                 "data_scopes": {
                     "address_change": ["street", "city", "state", "zip_code"],
@@ -424,7 +426,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
         await client.post(
             "/catalog/address_change/second-approval",
             headers={HEADER_IDENTITY: coo_token},
-            json={"decision": "approve", "request_id": "req_seed_addr"},
+            json={"card_sha": addr_sha, "decision": "approve", "request_id": "req_seed_addr"},
         )
     ).json()
     assert reg1["status"] == "approved"
@@ -512,12 +514,14 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     )
     assert up_resp.status_code == 200
     assert up_resp.json()["status"] == "pending"
+    vendor_sha = up_resp.json()["card_sha"]
 
     rev_broad = (
         await client.post(
             "/catalog/card_services/review",
             headers={HEADER_IDENTITY: dana_token},
             json={
+                "card_sha": vendor_sha,
                 "decision": "approve",
                 "data_scopes": {"*": ["card_token", "mailing_address"]},
             },
@@ -529,7 +533,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
     no_reason = await client.post(
         "/catalog/card_services/second-approval",
         headers={HEADER_IDENTITY: coo_token},
-        json={"decision": "send_back"},
+        json={"card_sha": vendor_sha, "decision": "send_back"},
     )
     assert no_reason.status_code == 400
 
@@ -538,6 +542,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
             "/catalog/card_services/second-approval",
             headers={HEADER_IDENTITY: coo_token},
             json={
+                "card_sha": vendor_sha,
                 "decision": "send_back",
                 "reason": "mailing_address must be scoped to replace_card only",
             },
@@ -550,6 +555,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
             "/catalog/card_services/review",
             headers={HEADER_IDENTITY: dana_token},
             json={
+                "card_sha": vendor_sha,
                 "decision": "approve",
                 "data_scopes": {
                     "freeze_card": ["card_token"],
@@ -564,7 +570,7 @@ async def test_catalog_lifecycle_broad_scope_send_back_and_suspension(cp_env: di
         await client.post(
             "/catalog/card_services/second-approval",
             headers={HEADER_IDENTITY: coo_token},
-            json={"decision": "approve"},
+            json={"card_sha": vendor_sha, "decision": "approve"},
         )
     ).json()
     assert approved["status"] == "approved"
@@ -628,6 +634,7 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
     up_v2 = await client.post("/catalog/vendor-cards", headers=dana_hdr, json={"card": v2_card})
     assert up_v2.status_code == 200
     assert up_v2.json()["status"] == "pending"
+    v2_sha = up_v2.json()["card_sha"]
     bundle_v2 = build_signed_baseline_manifest(vendor_card=v2_card)
     r_bypass_before_review = await client.post(
         "/catalog/baseline", headers=registrar_hdr, json=bundle_v2
@@ -638,6 +645,7 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
         "/catalog/card_services/review",
         headers=dana_hdr,
         json={
+            "card_sha": v2_sha,
             "decision": "approve",
             "data_scopes": {
                 "freeze_card": ["card_token"],
@@ -649,7 +657,7 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
     sec_v2 = await client.post(
         "/catalog/card_services/second-approval",
         headers=coo_hdr,
-        json={"decision": "approve"},
+        json={"card_sha": v2_sha, "decision": "approve"},
     )
     assert sec_v2.status_code == 200
 
@@ -754,16 +762,145 @@ async def test_approval_subject_mismatch_and_same_person_second_approval_rejecte
         json={"card": build_python_signed_vendor_card("1")},
     )
     assert up.status_code == 200
+    v1_sha = up.json()["card_sha"]
     rev = await client.post(
         "/catalog/card_services/review",
         headers=dana_hdr,
-        json={"decision": "approve", "data_scopes": {"freeze_card": ["card_token"]}},
+        json={
+            "card_sha": v1_sha,
+            "decision": "approve",
+            "data_scopes": {"freeze_card": ["card_token"]},
+        },
     )
     assert rev.status_code == 200
     same_person = await client.post(
         "/catalog/card_services/second-approval",
         headers=dana_coo_hdr,
-        json={"decision": "approve"},
+        json={"card_sha": v1_sha, "decision": "approve"},
     )
     assert same_person.status_code == 400
     assert "different person" in same_person.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_review_card_sha_mismatch_and_interleaved_reregister_refused(cp_env: dict) -> None:
+    """A-5: Catalog review & second approval bind `card_sha` atomically and refuse stale SHAs."""
+    from tests.contracts.test_card_vendor_contract import build_python_signed_vendor_card
+
+    client: httpx.AsyncClient = cp_env["client"]
+    dana_hdr = {HEADER_IDENTITY: issue_identity_token("dana", "risk")}
+    coo_hdr = {HEADER_IDENTITY: issue_identity_token("coo", "coo")}
+
+    up_v1 = await client.post(
+        "/catalog/vendor-cards",
+        headers=dana_hdr,
+        json={"card": build_python_signed_vendor_card("1")},
+    )
+    assert up_v1.status_code == 200
+    v1_sha = up_v1.json()["card_sha"]
+
+    # Missing card_sha -> 422; wrong card_sha -> 409
+    r_missing = await client.post(
+        "/catalog/card_services/review",
+        headers=dana_hdr,
+        json={"decision": "approve", "data_scopes": {"freeze_card": ["card_token"]}},
+    )
+    assert r_missing.status_code == 422
+    r_wrong = await client.post(
+        "/catalog/card_services/review",
+        headers=dana_hdr,
+        json={
+            "card_sha": "sha_wrong",
+            "decision": "approve",
+            "data_scopes": {"freeze_card": ["card_token"]},
+        },
+    )
+    assert r_wrong.status_code == 409
+
+    # Review v1 cleanly, then upload v2 before COO signs off -> stale v1 second approval is 409!
+    r_rev = await client.post(
+        "/catalog/card_services/review",
+        headers=dana_hdr,
+        json={
+            "card_sha": v1_sha,
+            "decision": "approve",
+            "data_scopes": {"freeze_card": ["card_token"]},
+        },
+    )
+    assert r_rev.status_code == 200
+    up_v2 = await client.post(
+        "/catalog/vendor-cards",
+        headers=dana_hdr,
+        json={"card": build_python_signed_vendor_card("2")},
+    )
+    assert up_v2.status_code == 200
+    assert up_v2.json()["card_sha"] != v1_sha
+    r_stale_coo = await client.post(
+        "/catalog/card_services/second-approval",
+        headers=coo_hdr,
+        json={"card_sha": v1_sha, "decision": "approve"},
+    )
+    assert r_stale_coo.status_code == 409
+    # Verify card_services remained pending (not approved without reviewer)
+    cat = (await client.get("/catalog", headers=dana_hdr)).json()["agents"]
+    row = next(a for a in cat if a["name"] == "card_services")
+    assert row["status"] == "pending" and row["reviewed_by"] is None
+
+
+@pytest.mark.asyncio
+async def test_staff_decision_tx_preserves_concurrent_steps(cp_env: dict) -> None:
+    """A-5: Concurrent staff decision + customer consent do not overwrite each other's steps."""
+    import asyncio
+
+    client: httpx.AsyncClient = cp_env["client"]
+    otp_state: dict[str, str] = cp_env["otp_state"]
+    otp_state["next"] = "555666"
+    cust_tok = issue_identity_token("CUST001", "customer")
+    priya_tok = issue_identity_token("priya", "ops")
+    orch_hdrs = _svc_headers("orchestrator")
+    chan_cust = {**_svc_headers("channel"), HEADER_IDENTITY: cust_tok}
+
+    appr = (
+        await client.post(
+            "/approvals",
+            headers={**orch_hdrs, HEADER_IDENTITY: cust_tok},
+            json={
+                "request_id": "req_staff_tx",
+                "conversation_id": "conv_staff_tx",
+                "customer_id": "CUST001",
+                "specialist": "close_account",
+                "action": "close_account",
+                "values": {
+                    "account_id": "ACC-1001",
+                    "payout_account_id": "ACC-1002",
+                    "reason": "voluntary",
+                },
+            },
+        )
+    ).json()
+    appr_id = appr["approval_id"]
+    await client.post(f"/approvals/{appr_id}/otp/send", headers=orch_hdrs, json={})
+    await client.post(
+        f"/approvals/{appr_id}/otp/verify", headers=chan_cust, json={"code": "555666"}
+    )
+    await client.post(
+        f"/queue/{appr_id}/callback",
+        headers={HEADER_IDENTITY: priya_tok},
+        json={"outcome": "reached", "notes": "Verified with John"},
+    )
+
+    # Race customer consent + staff approval concurrently: both steps must survive and finalize!
+    r_consent, r_staff = await asyncio.gather(
+        client.post(f"/approvals/{appr_id}/consent", headers=chan_cust),
+        client.post(
+            f"/queue/{appr_id}/decision",
+            headers={HEADER_IDENTITY: priya_tok},
+            json={"decision": "approve"},
+        ),
+    )
+    assert r_consent.status_code == 200
+    assert r_staff.status_code == 200
+    final = (await client.get(f"/approvals/{appr_id}", headers=orch_hdrs)).json()
+    assert final["status"] == "approved"
+    assert {s["type"] for s in final["completed_steps"]} == {"consent", "otp", "staff"}
+    assert final["token"] is not None

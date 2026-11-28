@@ -21,7 +21,8 @@ from bank.common.money import MoneyError, parse_money
 from bank.common.store import InMemoryBackend, SqlBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
-from bank.core.rules import CoreRuleError, close_customer_account, open_new_account
+from bank.core.accounts import close_customer_account, open_new_account
+from bank.core.mutations import CoreRuleError
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
 from scripts.register_agents import register_all_internal_agents

@@ -275,6 +275,7 @@ def _run_multi_model_via_subprocesses(args: argparse.Namespace) -> dict[str, Any
     return {
         "run_date": date.today().isoformat(),
         "offline": bool(args.offline),
+        "baseline_has_consent_tool": True,
         "corpus_size": results[0]["rules_in_code"]["n_total"] if results else 0,
         "regex_bypass": regex_stats,
         "models": results,
@@ -326,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         bundle: dict[str, Any] = {
             "run_date": single["date"],
             "offline": bool(args.offline),
+            "baseline_has_consent_tool": True,
             "corpus_size": single["rules_in_code"]["n_total"],
             "regex_bypass": single["regex_bypass"],
             "models": [single],

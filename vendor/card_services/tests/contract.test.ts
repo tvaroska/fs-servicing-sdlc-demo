@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
+import { loadExpectedCredential } from "../src/auth.js";
 import {
   buildUnsignedVendorCard,
   SERVICING_EXTENSION_URI,
@@ -218,6 +219,21 @@ describe("card_services vendor contract (v1 and v2)", () => {
       ]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("fails closed when card_vendor_credential is missing", () => {
+    const prevCred = process.env.CARD_VENDOR_CREDENTIAL;
+    const prevDir = process.env.FS_SECRETS_DIR;
+    delete process.env.CARD_VENDOR_CREDENTIAL;
+    delete process.env.FS_SECRETS_DIR;
+    try {
+      expect(() => loadExpectedCredential("/nonexistent/fs-servicing-secrets")).toThrow(
+        /Missing card_vendor_credential/,
+      );
+    } finally {
+      if (prevCred !== undefined) process.env.CARD_VENDOR_CREDENTIAL = prevCred;
+      if (prevDir !== undefined) process.env.FS_SECRETS_DIR = prevDir;
     }
   });
 });

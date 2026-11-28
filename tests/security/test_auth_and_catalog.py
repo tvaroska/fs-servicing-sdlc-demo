@@ -325,15 +325,18 @@ async def test_four_eyes_not_forgeable_and_vendor_rejects_unsigned_card(tmp_path
                 json={"card": mail_hold_card, "image_digest": "sha256:digest_v1"},
             )
         assert reg_resp.status_code == 200 and reg_resp.json()["status"] == "pending"
+        mh_sha = reg_resp.json()["card_sha"]
 
         rev_resp = await cp_http.post(
             "/catalog/mail_hold/review",
             headers=dana_hdr,
-            json={"decision": "approve", "data_scopes": {"mail_hold": []}},
+            json={"card_sha": mh_sha, "decision": "approve", "data_scopes": {"mail_hold": []}},
         )
         assert rev_resp.status_code == 200
         coo_resp = await cp_http.post(
-            "/catalog/mail_hold/second-approval", headers=coo_hdr, json={"decision": "approve"}
+            "/catalog/mail_hold/second-approval",
+            headers=coo_hdr,
+            json={"card_sha": mh_sha, "decision": "approve"},
         )
         assert coo_resp.status_code == 200 and coo_resp.json()["status"] == "approved"
 
@@ -505,7 +508,11 @@ async def test_control_plane_no_session_login_no_cookie_auth_no_ui_key_copy_no_s
                 "/catalog/vendor-cards", headers=dana_cookie, json={"card": signed_v1}
             )
         ).status_code == 401
-        rev_json = {"decision": "approve", "data_scopes": {"freeze_card": ["card_token"]}}
+        rev_json = {
+            "card_sha": "sha_dummy",
+            "decision": "approve",
+            "data_scopes": {"freeze_card": ["card_token"]},
+        }
         assert (
             await cp_http.post("/catalog/card_services/review", headers=dana_cookie, json=rev_json)
         ).status_code == 401
@@ -591,6 +598,7 @@ async def test_deployer_signed_baseline_four_eyes_for_changes_and_auditor_separa
             json={"card": build_python_signed_vendor_card("2")},
         )
         assert up_v2.status_code == 200 and up_v2.json()["status"] == "pending"
+        v2_sha = up_v2.json()["card_sha"]
         v2_scopes = {
             "freeze_card": ["card_token"],
             "replace_card": ["card_token", "mailing_address"],
@@ -598,12 +606,12 @@ async def test_deployer_signed_baseline_four_eyes_for_changes_and_auditor_separa
         await cp_http.post(
             "/catalog/card_services/review",
             headers=staff_headers("dana", "risk"),
-            json={"decision": "approve", "data_scopes": v2_scopes},
+            json={"card_sha": v2_sha, "decision": "approve", "data_scopes": v2_scopes},
         )
         sec_v2 = await cp_http.post(
             "/catalog/card_services/second-approval",
             headers=staff_headers("coo", "coo"),
-            json={"decision": "approve"},
+            json={"card_sha": v2_sha, "decision": "approve"},
         )
         assert sec_v2.status_code == 200 and sec_v2.json()["status"] == "approved"
 
@@ -744,3 +752,16 @@ async def test_specialist_a2a_caller_auth_trust_env_and_non_json_staff_proxy(
                 body504 = r504.json()
                 assert body504["code"] == "upstream_non_json_504"
                 assert "504" in body504["message"]
+
+                # S-7: Staff proxy rejects encoded/dot-segment traversal before upstream dispatch
+                for bad_subpath in (
+                    "queue/%2e%2e/catalog",
+                    "queue/..%2fcatalog",
+                    "queue//callback",
+                    "queue/%2e/callback",
+                ):
+                    r_trav = await chan_c.get(
+                        f"/proxy/control-plane/{bad_subpath}",
+                        headers=staff_headers("priya", "ops"),
+                    )
+                    assert r_trav.status_code == 403, f"Expected 403 for {bad_subpath}"

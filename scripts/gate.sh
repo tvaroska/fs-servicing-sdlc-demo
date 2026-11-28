@@ -35,7 +35,7 @@ if [[ $# -eq 0 ]]; then
       cd ui
       ./node_modules/.bin/eslint
       ./node_modules/.bin/tsc --noEmit
-      node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/api-routes.test.ts
+      node --experimental-strip-types --disable-warning=ExperimentalWarning --import ./tests/register-loader.mjs --test tests/api-routes.test.ts
     )
   fi
 fi

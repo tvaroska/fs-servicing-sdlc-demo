@@ -34,12 +34,18 @@ class ChainHeadResponse(BaseModel):
 class VerifyLedgerResponse(BaseModel):
     valid: bool
     checked: int
+    event_count: int = 0
+    head_seq: int = 0
+    head_hash: str = ""
+    canonical_head: str = ""
     errors: list[str] = Field(default_factory=list)
     table_errors: dict[str, list[str]] = Field(default_factory=dict)
     anchors_valid: bool = True
     anchors_checked: int = 0
     last_anchored_seq: int = 0
     unanchored_events_count: int = 0
+    anchor_errors: list[str] = Field(default_factory=list)
+    error: str | None = None
     anchor_error: str | None = None
 
 
@@ -90,6 +96,10 @@ class AuditorReportResponse(BaseModel):
     log_discrepancies: list[str] = Field(default_factory=list)
     missing_approvals_count: int
     missing_approvals: list[str] = Field(default_factory=list)
+    baseline_approvals_count: int = 0
+    baseline_approvals: list[dict[str, Any]] = Field(default_factory=list)
+    four_eyes_approvals_count: int = 0
+    four_eyes_approvals: list[dict[str, Any]] = Field(default_factory=list)
     overshared_fields_count: int
     overshared_calls: list[str] = Field(default_factory=list)
     versions_stamped: bool

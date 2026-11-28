@@ -128,6 +128,117 @@
         "title": "AddressUpdateRequest",
         "type": "object"
       },
+      "CustomerFactsResponse": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "address_changed_days": {
+            "title": "Address Changed Days",
+            "type": "integer"
+          },
+          "addresses": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "balances": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Balances",
+            "type": "object"
+          },
+          "cards": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Cards",
+            "type": "array"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "handles": {
+            "$ref": "#/components/schemas/CustomerHandlesResponse"
+          },
+          "phone": {
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "full_name",
+          "email",
+          "phone",
+          "address_changed_days",
+          "handles"
+        ],
+        "title": "CustomerFactsResponse",
+        "type": "object"
+      },
+      "CustomerHandlesResponse": {
+        "properties": {
+          "account_handles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Account Handles",
+            "type": "array"
+          },
+          "accounts_by_handle": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Accounts By Handle",
+            "type": "object"
+          },
+          "card_handles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Card Handles",
+            "type": "array"
+          },
+          "cards_by_handle": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Cards By Handle",
+            "type": "object"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id"
+        ],
+        "title": "CustomerHandlesResponse",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -147,6 +258,17 @@
             "title": "End Date",
             "type": "string"
           },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
           "start_date": {
             "title": "Start Date",
             "type": "string"
@@ -157,6 +279,83 @@
           "end_date"
         ],
         "title": "MailHoldCreateRequest",
+        "type": "object"
+      },
+      "ReceiptModel": {
+        "description": "Core banking execution receipt (`Build Plan \u00a72.6`).",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "additionalProperties": true,
+            "title": "After",
+            "type": "object"
+          },
+          "approval_jti": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Jti"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "before": {
+            "additionalProperties": true,
+            "title": "Before",
+            "type": "object"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "receipt_id": {
+            "title": "Receipt Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "action",
+          "customer_id",
+          "at"
+        ],
+        "title": "ReceiptModel",
+        "type": "object"
+      },
+      "ReconciliationCardsResponse": {
+        "properties": {
+          "cards": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Cards",
+            "type": "array"
+          }
+        },
+        "title": "ReconciliationCardsResponse",
+        "type": "object"
+      },
+      "ReconciliationReceiptsResponse": {
+        "properties": {
+          "receipts": {
+            "items": {
+              "$ref": "#/components/schemas/ReceiptModel"
+            },
+            "title": "Receipts",
+            "type": "array"
+          }
+        },
+        "title": "ReconciliationReceiptsResponse",
         "type": "object"
       },
       "ValidationError": {
@@ -301,7 +500,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Accounts Open Accounts Open Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -415,7 +614,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Accounts Open Fund Accounts Open Fund Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -538,7 +737,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Account Close Accounts  Account Id  Close Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -661,7 +860,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Account Transfer Accounts  Account Id  Transfer Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -774,7 +973,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Card Cancel Cards  Card Id  Cancel Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -897,7 +1096,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Customer Address Customers  Customer Id  Address Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -978,7 +1177,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Facts Customers  Customer Id  Facts Get"
+                  "$ref": "#/components/schemas/CustomerFactsResponse"
                 }
               }
             },
@@ -1059,7 +1258,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Handles Customers  Customer Id  Handles Get"
+                  "$ref": "#/components/schemas/CustomerHandlesResponse"
                 }
               }
             },
@@ -1126,6 +1325,22 @@
           },
           {
             "in": "header",
+            "name": "x-fs-idempotency-step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Idempotency-Step"
+            }
+          },
+          {
+            "in": "header",
             "name": "x-fs-request-id",
             "required": false,
             "schema": {
@@ -1150,7 +1365,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Customer Mail Hold Customers  Customer Id  Mail Hold Post"
+                  "$ref": "#/components/schemas/ReceiptModel"
                 }
               }
             },
@@ -1228,7 +1443,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Reconciliation Cards Reconciliation Cards Get"
+                  "$ref": "#/components/schemas/ReconciliationCardsResponse"
                 }
               }
             },
@@ -1284,7 +1499,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Reconciliation Receipts Reconciliation Receipts Get"
+                  "$ref": "#/components/schemas/ReconciliationReceiptsResponse"
                 }
               }
             },

@@ -8,6 +8,14 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 
 from bank.common.clients import EgressClient, ServiceClientError
+from bank.common.clients.records import (
+    AuditExportResponse,
+    AuditorReportResponse,
+    ChainHeadResponse,
+    NoticesListResponse,
+    RequestTimelineResponse,
+    VerifyLedgerResponse,
+)
 from bank.records.auditor import evaluate_audit_bundle
 from bank.records.deps import (
     CHAIN_HEAD_READER_SERVICES,
@@ -48,7 +56,7 @@ async def _collect_vendor_reconciliations(
     return {"calls": merged_calls, "cards": merged_cards, "vendors": by_vendor}
 
 
-@router.get("/requests/{request_id}")
+@router.get("/requests/{request_id}", response_model=RequestTimelineResponse)
 async def get_request_timeline(
     request_id: str,
     records_store: StoreDep,
@@ -62,12 +70,12 @@ async def get_request_timeline(
     return await records_store.get_request_timeline(request_id, viewer_role=claims.role)
 
 
-@router.get("/verify")
+@router.get("/verify", response_model=VerifyLedgerResponse)
 async def verify_ledger(records_store: StoreDep) -> dict[str, Any]:
     return await records_store.verify_all()
 
 
-@router.get("/audit-export")
+@router.get("/audit-export", response_model=AuditExportResponse)
 async def get_audit_export(
     records_store: StoreDep,
     viewer_role: AuditViewerRole,
@@ -75,7 +83,7 @@ async def get_audit_export(
     return await records_store.export_all(viewer_role=viewer_role)
 
 
-@router.get("/auditor-check")
+@router.get("/auditor-check", response_model=AuditorReportResponse)
 async def get_auditor_check(
     records_store: StoreDep,
     cp_typed: CpClientDep,
@@ -106,8 +114,8 @@ async def get_auditor_check(
     )
     return evaluate_audit_bundle(
         export_data,
-        anchor_path=records_store._anchor_path,
-        public_key_pem=records_store._public_key_pem,
+        anchor_path=records_store.anchor_path,
+        public_key_pem=records_store.public_key_pem,
         catalog_entries=catalog_entries,
         core_receipts=core_receipts,
         vendor_reconciliation=vendor_recon,
@@ -115,7 +123,7 @@ async def get_auditor_check(
     )
 
 
-@router.get("/chain-head")
+@router.get("/chain-head", response_model=ChainHeadResponse)
 async def get_chain_head(
     records_store: StoreDep,
     caller: ServiceCaller,
@@ -128,7 +136,7 @@ async def get_chain_head(
     return await records_store.get_chain_head()
 
 
-@router.get("/notices")
+@router.get("/notices", response_model=NoticesListResponse)
 async def get_notices(
     records_store: StoreDep,
     claims: ReaderClaims,

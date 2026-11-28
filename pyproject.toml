@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fs-servicing"
-version = "0.3.0"
+version = "0.3.1"
 description = "One bank platform for multi-turn customer service across internal and vendor agents, where code, not the agents, controls customer identity, sign-offs, outbound data, and the audit log."
 readme = "README.md"
 license = { file = "LICENSE" }

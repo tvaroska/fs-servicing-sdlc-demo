@@ -89,10 +89,13 @@ MAIL_HOLDS_TABLE = Table(
     CORE_METADATA,
     Column("hold_id", String(64), primary_key=True),
     Column("customer_id", String(64), nullable=False),
+    Column("idempotency_key", String(128), nullable=False),
     Column("start_date", String(32), nullable=False),
     Column("end_date", String(32), nullable=False),
     Column("days", Integer, nullable=False),
+    Column("receipt", JSON, nullable=True),
     Column("created_at", String(64), nullable=False),
+    UniqueConstraint("customer_id", "idempotency_key", name="uq_mail_hold_idempotency"),
 )
 
 RECEIPTS_TABLE = Table(

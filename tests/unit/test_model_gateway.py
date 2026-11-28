@@ -47,6 +47,18 @@ def test_masking_redacts_pan_account_and_customer_ids_but_keeps_handles() -> Non
     assert lower_masked.count("[MASKED_CUSTOMER]") == 2
     assert lower_masked.count("[MASKED_ACCOUNT]") == 2
 
+    # S-7: IDs adjacent to underscores must still be masked while 4-digit handles stay intact
+    underscore_raw = (
+        "prefix_CUST001_suffix id_ACC-1001_x acct_123456789012_z "
+        "card_4532015112830366_x handle_1001_ok"
+    )
+    underscore_masked = mask_text(underscore_raw)
+    assert "CUST001" not in underscore_masked
+    assert "ACC-1001" not in underscore_masked
+    assert "123456789012" not in underscore_masked
+    assert "4532015112830366" not in underscore_masked
+    assert "handle_1001_ok" in underscore_masked
+
 
 @pytest.mark.asyncio
 async def test_model_gateway_auth_revocation_and_records_logging(tmp_path: Path) -> None:
@@ -344,3 +356,68 @@ async def test_records_logger_clamps_max_tokens_default() -> None:
         call_type="acompletion",
     )
     assert small["max_tokens"] == 512
+
+
+@pytest.mark.asyncio
+async def test_keyless_failure_row_ignores_caller_headers_and_source_image_digest(
+    tmp_path: Path,
+) -> None:
+    """S-6: Keyless gateway failure logs `unknown`/`req_auth_failed`; image digest hashes source."""
+    from types import SimpleNamespace
+
+    from bank.common.canonical import sha256_canonical
+    from model_gateway.custom_auth import _PROXY_REVOKED_CACHE, user_api_key_auth
+    from model_gateway.records_logger import records_logger_callback
+    from scripts.register_agents import _resolve_agent_image_digest
+
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
+    )
+    await rec_store.initialize()
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            prev_client = records_logger_callback.records_client
+            records_logger_callback.records_client = rec_client
+            tok = _PROXY_REVOKED_CACHE.set(None)
+            try:
+                fake_req = SimpleNamespace(
+                    url=SimpleNamespace(path="/v1/chat/completions"),
+                    headers={
+                        "x-litellm-spend-logs-metadata": (
+                            '{"agent":"orchestrator","request_id":"req_forged",'
+                            '"conversation_id":"conv_forged"}'
+                        )
+                    },
+                )
+                with pytest.raises(Exception, match="Missing model gateway API key"):
+                    await user_api_key_auth(fake_req, "")
+            finally:
+                _PROXY_REVOKED_CACHE.reset(tok)
+                records_logger_callback.records_client = prev_client
+
+            rows = await rec_store.backend.select_rows("model_calls")
+            assert len(rows) == 1
+            assert rows[0]["agent"] == "unknown"
+            assert rows[0]["request_id"] == "req_auth_failed"
+            assert rows[0]["conversation_id"] == "conv_auth_failed"
+            assert rows[0]["status"] == "failure"
+    await cp_store.close()
+    await rec_store.close()
+
+    # S-6: Default specialist image digest hashes specialist source tree, not just the card SHA.
+    card_sha = "abc123"
+    card_only_hash = (
+        f"sha256:{sha256_canonical({'agent_image': 'address_change', 'card_sha': card_sha})}"
+    )
+    resolved = _resolve_agent_image_digest("", "address_change", card_sha)
+    assert resolved.startswith("sha256:")
+    assert resolved != card_only_hash
+    assert resolved == _resolve_agent_image_digest("", "address_change", "different_card_sha")

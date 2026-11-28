@@ -455,3 +455,44 @@ async def test_core_idempotent_multi_step_close_and_insufficient_funds(core_env:
     assert facts["balances"] == {"ACC-1002": "20200.00"}
     deb_card = next(c for c in facts["cards"] if c["card_id"] == "tok_deb_1001")
     assert deb_card["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_mail_hold_past_date_floor_and_idempotency(core_env: dict) -> None:
+    """A-5: Core refuses past-dated mail holds and deduplicates identical retries."""
+    from datetime import date, timedelta
+
+    client: httpx.AsyncClient = core_env["client"]
+    core_store: CoreStore = core_env["core_store"]
+    john_id = issue_identity_token("CUST001", "customer")
+    mh_key = str(load_agent_keys()["mail_hold"]["key"])
+    hdrs = {
+        HEADER_AGENT_KEY: mh_key,
+        HEADER_IDENTITY: john_id,
+        HEADER_REQUEST_ID: "req_mh_a5",
+    }
+
+    past_start = (date.today() - timedelta(days=5)).isoformat()
+    past_end = (date.today() + timedelta(days=5)).isoformat()
+    r_past = await client.post(
+        "/customers/CUST001/mail-hold",
+        headers=hdrs,
+        json={"start_date": past_start, "end_date": past_end},
+    )
+    assert r_past.status_code == 400
+    assert r_past.json()["code"] == "past_start_date"
+
+    fut_start = (date.today() + timedelta(days=3)).isoformat()
+    fut_end = (date.today() + timedelta(days=12)).isoformat()
+    receipts = []
+    for _ in range(3):
+        resp = await client.post(
+            "/customers/CUST001/mail-hold",
+            headers=hdrs,
+            json={"start_date": fut_start, "end_date": fut_end},
+        )
+        assert resp.status_code == 200
+        receipts.append(resp.json())
+    assert len({r["receipt_id"] for r in receipts}) == 1
+    holds = await core_store.backend.select_rows("mail_holds", where={"customer_id": "CUST001"})
+    assert len(holds) == 1

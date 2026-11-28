@@ -336,12 +336,21 @@ async def test_real_litellm_proxy_subprocess_uc1_and_key_revocation(
                         bad_tl = (
                             await stack.records_client.get("/requests/req_bad_key", headers=aud_hdr)
                         ).json()
+                        unauth_tl = (
+                            await stack.records_client.get(
+                                "/requests/req_auth_failed", headers=aud_hdr
+                            )
+                        ).json()
                         rev_tl = (
                             await stack.records_client.get(
                                 "/requests/req_revoked_key", headers=aud_hdr
                             )
                         ).json()
-                        assert any(m["status"] == "failure" for m in bad_tl["model_calls"])
+                        assert bad_tl["model_calls"] == []
+                        assert any(
+                            m["status"] == "failure" and m["agent"] == "unknown"
+                            for m in unauth_tl["model_calls"]
+                        )
                         assert any(
                             m["status"] == "failure" and m["agent"] == "address_change"
                             for m in rev_tl["model_calls"]

@@ -7,10 +7,16 @@ from typing import Any
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from bank.common.clients.control_plane import (
+    CatalogEntryModel,
+    CatalogListResponse,
+    RevokedKeysResponse,
+)
 from bank.common.http_auth import verify_identity_or_raise
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
 from bank.control_plane.catalog import (
     BaselineConflictError,
+    CatalogConflictError,
     register_internal_agent,
     review_catalog_agent,
     second_approve_catalog_agent,
@@ -48,12 +54,14 @@ class CatalogBaselineRequest(BaseModel):
 
 
 class CatalogReviewRequest(BaseModel):
+    card_sha: str = Field(min_length=1)
     decision: str = "approve"
     data_scopes: dict[str, list[str]] = Field(default_factory=dict)
     request_id: str = "req_catalog"
 
 
 class CatalogSecondApprovalRequest(BaseModel):
+    card_sha: str = Field(min_length=1)
     decision: str
     reason: str | None = None
     request_id: str = "req_catalog"
@@ -64,7 +72,7 @@ class CatalogSuspendRequest(BaseModel):
     request_id: str = "req_catalog"
 
 
-@router.post("/catalog/register")
+@router.post("/catalog/register", response_model=CatalogEntryModel)
 async def post_catalog_register(
     req: CatalogRegisterRequest,
     cp_store: StoreDep,
@@ -81,7 +89,7 @@ async def post_catalog_register(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/catalog/baseline")
+@router.post("/catalog/baseline", response_model=CatalogListResponse)
 async def post_catalog_baseline(
     req: CatalogBaselineRequest,
     cp_store: StoreDep,
@@ -94,14 +102,14 @@ async def post_catalog_baseline(
             signature=req.signature,
             request_id=req.request_id,
         )
-        return {"agents": rows}
+        return {"agents": rows, "policy_hash": cp_store.policy.policy_hash}
     except BaselineConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/catalog/vendor-cards")
+@router.post("/catalog/vendor-cards", response_model=CatalogEntryModel)
 async def post_vendor_card(
     request: Request,
     req: VendorCardUploadRequest,
@@ -135,7 +143,7 @@ async def post_vendor_card(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/catalog/{name}/review")
+@router.post("/catalog/{name}/review", response_model=CatalogEntryModel)
 async def post_catalog_review(
     name: str,
     req: CatalogReviewRequest,
@@ -150,16 +158,19 @@ async def post_catalog_review(
             reviewer_id=claims.sub,
             decision=req.decision,
             data_scopes=req.data_scopes,
+            expected_card_sha=req.card_sha,
             request_id=req.request_id,
             identity_token=id_tok,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CatalogConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/catalog/{name}/second-approval")
+@router.post("/catalog/{name}/second-approval", response_model=CatalogEntryModel)
 async def post_catalog_second_approval(
     name: str,
     req: CatalogSecondApprovalRequest,
@@ -174,16 +185,19 @@ async def post_catalog_second_approval(
             approver_id=claims.sub,
             decision=req.decision,
             reason=req.reason,
+            expected_card_sha=req.card_sha,
             request_id=req.request_id,
             identity_token=id_tok,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CatalogConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/catalog/{name}/suspend")
+@router.post("/catalog/{name}/suspend", response_model=CatalogEntryModel)
 async def post_catalog_suspend(
     name: str,
     req: CatalogSuspendRequest,
@@ -204,7 +218,7 @@ async def post_catalog_suspend(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get("/catalog")
+@router.get("/catalog", response_model=CatalogListResponse)
 async def get_catalog(
     request: Request,
     cp_store: StoreDep,
@@ -222,10 +236,10 @@ async def get_catalog(
         raise HTTPException(status_code=401, detail="Authentication required")
 
     entries = await cp_store.backend.select_rows("catalog", order_by="name")
-    return {"agents": entries}
+    return {"agents": entries, "policy_hash": cp_store.policy.policy_hash}
 
 
-@router.get("/catalog/approved")
+@router.get("/catalog/approved", response_model=CatalogListResponse)
 async def get_catalog_approved(
     request: Request,
     cp_store: StoreDep,
@@ -245,10 +259,10 @@ async def get_catalog_approved(
     entries = await cp_store.backend.select_rows(
         "catalog", where={"status": "approved"}, order_by="name"
     )
-    return {"agents": entries}
+    return {"agents": entries, "policy_hash": cp_store.policy.policy_hash}
 
 
-@router.get("/catalog/revoked-keys")
+@router.get("/catalog/revoked-keys", response_model=RevokedKeysResponse)
 async def get_revoked_keys(
     request: Request,
     cp_store: StoreDep,

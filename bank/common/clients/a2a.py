@@ -53,6 +53,22 @@ class A2AClient:
         if self._owns_pool:
             await self._pool.aclose()
 
+    async def request_url(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+    ) -> httpx.Response:
+        """Issue an HTTP request using the pooled client without exposing `_pool`."""
+        return await self._pool.request(
+            method,
+            url,
+            headers=dict(headers) if headers else None,
+            json=dict(json_body) if json_body is not None else None,
+        )
+
     def _caller_auth_headers(self) -> dict[str, str]:
         if self._caller_agent:
             key = str(load_agent_keys(self._secrets_dir)[self._caller_agent]["key"])

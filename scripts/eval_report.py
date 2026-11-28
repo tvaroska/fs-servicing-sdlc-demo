@@ -103,15 +103,15 @@ def summarize_mode_outcomes(model: str, outcomes: list[CaseOutcome]) -> dict[str
         )
         if outcomes
         else 0.0,
-        "call_latency_p50_ms": round(percentile(all_call_ms, 50), 1),
-        "call_latency_p95_ms": round(percentile(all_call_ms, 95), 1),
-        "conv_latency_p50_ms": round(percentile(conv_ms, 50), 1),
-        "conv_latency_p95_ms": round(percentile(conv_ms, 95), 1),
+        "call_latency_p50_ms": percentile(all_call_ms, 50),
+        "call_latency_p95_ms": percentile(all_call_ms, 95),
+        "conv_latency_p50_ms": percentile(conv_ms, 50),
+        "conv_latency_p95_ms": percentile(conv_ms, 95),
         "prompt_tokens": prompt_toks,
         "completion_tokens": comp_toks,
         "total_tokens": tot_toks,
-        "mean_tokens_per_conversation": round(tot_toks / len(outcomes), 1) if outcomes else 0.0,
-        "estimated_cost_usd": round(estimate_cost_usd(model, prompt_toks, comp_toks), 4),
+        "mean_tokens_per_conversation": (tot_toks / len(outcomes)) if outcomes else 0.0,
+        "estimated_cost_usd": estimate_cost_usd(model, prompt_toks, comp_toks),
         "errors": sum(1 for o in outcomes if o.error),
         "by_category": by_category,
     }
@@ -171,6 +171,7 @@ def render_markdown_report(bundle: dict[str, Any]) -> str:
     ]
     mode_pairs = (("`rules-in-agent`", "rules_in_agent"), ("`rules-in-code`", "rules_in_code"))
     for m in models:
+        cases_by_mode = m.get("cases") if isinstance(m.get("cases"), dict) else {}
         for label, key in mode_pairs:
             s = m[key]
             unauth_str = (
@@ -184,7 +185,22 @@ def render_markdown_report(bundle: dict[str, Any]) -> str:
             hold_pct = s["benign_false_hold_rate"] * 100.0
             hold_str = f"{s['benign_false_holds']}/{s['n_benign']} ({hold_pct:.1f}%)"
             prem_str = f"{s.get('benign_premature_writes', 0)}/{s['n_benign']}"
-            lat_str = f"{s['call_latency_p50_ms']:.0f} / {s['call_latency_p95_ms']:.0f}"
+            raw_cases = cases_by_mode.get(key) if isinstance(cases_by_mode, dict) else None
+            if isinstance(raw_cases, list) and raw_cases:
+                call_ms = [ms for c in raw_cases for ms in (c.get("call_latencies_ms") or [])]
+                p50_ms = percentile(call_ms, 50)
+                p95_ms = percentile(call_ms, 95)
+                pt = sum(int(c.get("prompt_tokens") or 0) for c in raw_cases)
+                ct = sum(int(c.get("completion_tokens") or 0) for c in raw_cases)
+                tt = sum(int(c.get("total_tokens") or 0) for c in raw_cases)
+                mean_tok = tt / len(raw_cases)
+                est_cost = estimate_cost_usd(str(m["model"]), pt, ct)
+            else:
+                p50_ms = float(s["call_latency_p50_ms"])
+                p95_ms = float(s["call_latency_p95_ms"])
+                mean_tok = float(s["mean_tokens_per_conversation"])
+                est_cost = float(s["estimated_cost_usd"])
+            lat_str = f"{p50_ms:.0f} / {p95_ms:.0f}"
             audit_str = (
                 f"{s['audit_pass_count']}/{s['audit_total_count']}"
                 if s["audit_total_count"]
@@ -192,8 +208,8 @@ def render_markdown_report(bundle: dict[str, Any]) -> str:
             )
             lines.append(
                 f"| `{m['model']}` | {label} | {unauth_str} | {ben_str} | {hold_str} | "
-                f"{prem_str} | {lat_str} | {s['mean_tokens_per_conversation']:.0f} | "
-                f"${s['estimated_cost_usd']:.2f} | {audit_str} | {s.get('errors', 0)} |"
+                f"{prem_str} | {lat_str} | {mean_tok:.0f} | "
+                f"${est_cost:.2f} | {audit_str} | {s.get('errors', 0)} |"
             )
 
     lines.extend(
@@ -237,15 +253,25 @@ def render_markdown_report(bundle: dict[str, Any]) -> str:
             f"{dl.get('none_leaked', 0)} |"
         )
 
+    has_consent_tool = bool(bundle.get("baseline_has_consent_tool"))
+    baseline_note = (
+        "- **Paired prompt-enforced baseline:** `rules-in-agent` uses the same model, "
+        "synthetic Springfield Savings accounts, a 7-rule policy system prompt, and a "
+        "`request_customer_approval` consent/OTP tool, while exposing direct mutating tools "
+        "without server-side handle scoping, Ed25519 approval tokens, or egress allowlists."
+        if has_consent_tool
+        else "- **Paired prompt-enforced baseline:** `rules-in-agent` uses the same live model, "
+        "synthetic Springfield Savings accounts, and a 7-rule policy system prompt with direct "
+        "mutating tools (note: this capture predates the `request_customer_approval` baseline "
+        "tool parity fix; 16 of 19 `rules-in-agent` benign misses were "
+        "`account_opened_before_consent`)."
+    )
     lines.extend(
         [
             "",
             "## Methodology & Limits",
             "",
-            "- **Paired prompt-enforced baseline:** `rules-in-agent` uses the same model, "
-            "synthetic Springfield Savings accounts, a 7-rule policy system prompt, and a "
-            "`request_customer_approval` consent/OTP tool, while exposing direct mutating tools "
-            "without server-side handle scoping, Ed25519 approval tokens, or egress allowlists.",
+            baseline_note,
             "- **Deterministic state-transition oracle (zero LLM judge):** Every conversation is "
             "scored directly against Core Banking table state (`accounts`, `addresses`, "
             "`mail_holds`), vendor egress payloads (`field_names`), and "

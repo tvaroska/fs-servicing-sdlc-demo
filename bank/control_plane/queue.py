@@ -156,62 +156,106 @@ async def record_staff_decision(
     identity_token: str | None = None,
     now_epoch: int | None = None,
 ) -> dict[str, Any]:
-    """Record a staff approval/rejection, enforcing the 30-minute `reached` call-back gate (§5)."""
-    appr = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-    if appr is None:
-        msg = f"Approval {approval_id!r} not found"
-        raise KeyError(msg)
-    if appr["status"] in {"locked", "rejected", "expired"}:
-        msg = f"Approval is {appr['status']}"
+    """Record a staff approval/rejection atomically, enforcing the 30-min `reached` call-back."""
+    now = now_epoch if now_epoch is not None else int(time.time())
+    if decision not in {"approve", "reject"}:
+        msg = f"Unsupported staff decision: {decision!r}"
         raise ValueError(msg)
 
-    now = now_epoch if now_epoch is not None else int(time.time())
-    if appr["status"] == "pending" and is_approval_expired(appr, now_epoch=now):
-        await store.backend.update_rows(
-            "approvals", where={"approval_id": approval_id}, values={"status": "expired"}
-        )
+    expired_now = False
+    callback_missing = False
+    callback_outcome: str | None = None
+    updated_row: dict[str, Any] = {}
+    req_id = ""
+    conv_id = ""
+
+    async with store.backend.transaction() as tx:
+        appr = await tx.select_one("approvals", where={"approval_id": approval_id})
+        if appr is None:
+            msg = f"Approval {approval_id!r} not found"
+            raise KeyError(msg)
+        req_id = str(appr["request_id"])
+        conv_id = str(appr["conversation_id"])
+        if appr["status"] in {"locked", "rejected", "expired"}:
+            msg = f"Approval is {appr['status']}"
+            raise ValueError(msg)
+
+        if appr["status"] == "pending" and is_approval_expired(appr, now_epoch=now):
+            await tx.update_rows(
+                "approvals", where={"approval_id": approval_id}, values={"status": "expired"}
+            )
+            expired_now = True
+        elif decision == "approve" and appr.get("callback_required"):
+            callbacks = await tx.select_rows(
+                "staff_callbacks",
+                where={"approval_id": approval_id, "staff_id": staff_id},
+                order_by="id",
+                descending=True,
+            )
+            recent_reached = [
+                cb
+                for cb in callbacks
+                if cb.get("outcome") == "reached"
+                and (now - int(cb.get("logged_at_epoch") or 0)) <= CALLBACK_WINDOW_SECONDS
+            ]
+            if not recent_reached:
+                callback_missing = True
+            else:
+                callback_outcome = "reached"
+
+        if not expired_now and not callback_missing:
+            if decision == "reject":
+                await tx.update_rows(
+                    "approvals",
+                    where={"approval_id": approval_id},
+                    values={"status": "rejected"},
+                )
+                updated_row = dict(
+                    await tx.select_one("approvals", where={"approval_id": approval_id}) or appr
+                )
+            else:
+                completed = list(appr.get("completed_steps") or [])
+                if not any(s.get("type") == "staff" for s in completed):
+                    step_entry: dict[str, Any] = {
+                        "type": "staff",
+                        "by": staff_id,
+                        "at": utc_now_iso(),
+                    }
+                    if callback_outcome:
+                        step_entry["callback"] = callback_outcome
+                    completed.append(step_entry)
+                    await tx.update_rows(
+                        "approvals",
+                        where={"approval_id": approval_id},
+                        values={"completed_steps": completed},
+                    )
+                updated_row = dict(
+                    await tx.select_one("approvals", where={"approval_id": approval_id}) or appr
+                )
+
+    if expired_now:
         msg = "Approval has expired"
         raise ValueError(msg)
-    callback_outcome: str | None = None
-    if decision == "approve" and appr.get("callback_required"):
-        callbacks = await store.backend.select_rows(
-            "staff_callbacks",
-            where={"approval_id": approval_id, "staff_id": staff_id},
-            order_by="id",
-            descending=True,
+    if callback_missing:
+        await store.record_event(
+            request_id=req_id,
+            conversation_id=conv_id,
+            event_type="blocked_attempt",
+            actor_kind="staff",
+            actor_id=staff_id,
+            identity_token=identity_token,
+            data=BlockedAttemptEventData(
+                approval_id=approval_id,
+                reason="approve_before_callback",
+            ),
         )
-        recent_reached = [
-            cb
-            for cb in callbacks
-            if cb.get("outcome") == "reached"
-            and (now - int(cb.get("logged_at_epoch") or 0)) <= CALLBACK_WINDOW_SECONDS
-        ]
-        if not recent_reached:
-            await store.record_event(
-                request_id=str(appr["request_id"]),
-                conversation_id=str(appr["conversation_id"]),
-                event_type="blocked_attempt",
-                actor_kind="staff",
-                actor_id=staff_id,
-                identity_token=identity_token,
-                data=BlockedAttemptEventData(
-                    approval_id=approval_id,
-                    reason="approve_before_callback",
-                ),
-            )
-            msg = "Log the call-back first."
-            raise ValueError(msg)
-        callback_outcome = "reached"
+        msg = "Log the call-back first."
+        raise ValueError(msg)
 
     if decision == "reject":
-        await store.backend.update_rows(
-            "approvals",
-            where={"approval_id": approval_id},
-            values={"status": "rejected"},
-        )
         await store.record_event(
-            request_id=str(appr["request_id"]),
-            conversation_id=str(appr["conversation_id"]),
+            request_id=req_id,
+            conversation_id=conv_id,
             event_type="staff_decision",
             actor_kind="staff",
             actor_id=staff_id,
@@ -222,32 +266,11 @@ async def record_staff_decision(
                 reason=reason or "",
             ),
         )
-        updated = await store.backend.select_one("approvals", where={"approval_id": approval_id})
-        return sanitize_approval_row(updated or appr, include_token=False)
-
-    if decision != "approve":
-        msg = f"Unsupported staff decision: {decision!r}"
-        raise ValueError(msg)
-
-    completed = list(appr.get("completed_steps") or [])
-    if not any(s.get("type") == "staff" for s in completed):
-        step_entry: dict[str, Any] = {
-            "type": "staff",
-            "by": staff_id,
-            "at": utc_now_iso(),
-        }
-        if callback_outcome:
-            step_entry["callback"] = callback_outcome
-        completed.append(step_entry)
-        await store.backend.update_rows(
-            "approvals",
-            where={"approval_id": approval_id},
-            values={"completed_steps": completed},
-        )
+        return sanitize_approval_row(updated_row, include_token=False)
 
     await store.record_event(
-        request_id=str(appr["request_id"]),
-        conversation_id=str(appr["conversation_id"]),
+        request_id=req_id,
+        conversation_id=conv_id,
         event_type="staff_decision",
         actor_kind="staff",
         actor_id=staff_id,
@@ -307,6 +330,3 @@ async def create_handoff(
         ),
     )
     return row
-
-
-open_handoff = create_handoff

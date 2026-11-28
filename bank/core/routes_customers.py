@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from bank.common.clients.core import CustomerFactsResponse, CustomerHandlesResponse, ReceiptModel
 from bank.common.ids import (
     HEADER_AGENT_KEY,
     HEADER_APPROVAL,
@@ -61,9 +62,10 @@ class AddressUpdateRequest(BaseModel):
 class MailHoldCreateRequest(BaseModel):
     start_date: str
     end_date: str
+    idempotency_key: str | None = None
 
 
-@router.get("/customers/{customer_id}/handles")
+@router.get("/customers/{customer_id}/handles", response_model=CustomerHandlesResponse)
 async def get_handles(
     customer_id: str,
     core_store: StoreDep,
@@ -87,7 +89,7 @@ async def get_handles(
         return core_error_response(exc)
 
 
-@router.get("/customers/{customer_id}/facts")
+@router.get("/customers/{customer_id}/facts", response_model=CustomerFactsResponse)
 async def get_facts(
     customer_id: str,
     core_store: StoreDep,
@@ -112,7 +114,7 @@ async def get_facts(
         return core_error_response(exc)
 
 
-@router.post("/customers/{customer_id}/address")
+@router.post("/customers/{customer_id}/address", response_model=ReceiptModel)
 async def post_customer_address(
     customer_id: str,
     req: AddressUpdateRequest,
@@ -151,13 +153,14 @@ async def post_customer_address(
         return core_error_response(exc)
 
 
-@router.post("/customers/{customer_id}/mail-hold")
+@router.post("/customers/{customer_id}/mail-hold", response_model=ReceiptModel)
 async def post_customer_mail_hold(
     customer_id: str,
     req: MailHoldCreateRequest,
     core_store: StoreDep,
     agent_key: str | None = Header(default=None, alias=HEADER_AGENT_KEY),
     identity_token: str | None = Header(default=None, alias=HEADER_IDENTITY),
+    idempotency_step: str | None = Header(default=None, alias=HEADER_IDEMPOTENCY_STEP),
     request_id: str = Header(default="req_core", alias=HEADER_REQUEST_ID),
 ) -> Any:
     try:
@@ -177,6 +180,7 @@ async def post_customer_mail_hold(
             start_date=req.start_date,
             end_date=req.end_date,
             request_id=request_id,
+            idempotency_key=req.idempotency_key or idempotency_step,
         )
     except (CoreAuthError, CoreRuleError) as exc:
         return core_error_response(exc)

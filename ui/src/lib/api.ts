@@ -243,12 +243,17 @@ export async function uploadVendorCard(
 export async function reviewCatalogAgent(
   name: string,
   decision: "approve" | "reject",
-  dataScopes: Record<string, string[]>
+  dataScopes: Record<string, string[]>,
+  cardSha: string
 ): Promise<CatalogEntryItem> {
   const res = await fetch(`/api/staff/catalog/${name}/review`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decision, data_scopes: dataScopes }),
+    body: JSON.stringify({
+      decision,
+      data_scopes: dataScopes,
+      card_sha: cardSha,
+    }),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { detail?: string };
@@ -260,12 +265,13 @@ export async function reviewCatalogAgent(
 export async function secondApproveCatalogAgent(
   name: string,
   decision: "approve" | "send_back",
-  reason = ""
+  reason = "",
+  cardSha = ""
 ): Promise<CatalogEntryItem> {
   const res = await fetch(`/api/staff/catalog/${name}/second-approval`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decision, reason }),
+    body: JSON.stringify({ decision, reason, card_sha: cardSha }),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { detail?: string };

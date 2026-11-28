@@ -439,6 +439,3 @@ async def record_customer_consent(
         store, approval_id, identity_token=identity_token, now_epoch=now_epoch
     )
     return sanitize_approval_row(finalized, include_token=False)
-
-
-record_consent = record_customer_consent

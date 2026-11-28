@@ -7,6 +7,11 @@ from typing import Any
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
+from bank.common.clients.core import (
+    ReceiptModel,
+    ReconciliationCardsResponse,
+    ReconciliationReceiptsResponse,
+)
 from bank.common.ids import (
     HEADER_AGENT_KEY,
     HEADER_APPROVAL,
@@ -51,7 +56,7 @@ class AccountCloseRequest(BaseModel):
     reason: str = "voluntary"
 
 
-@router.post("/accounts/open/fund")
+@router.post("/accounts/open/fund", response_model=ReceiptModel)
 async def post_accounts_open_fund(
     req: AccountFundRequest,
     core_store: StoreDep,
@@ -83,7 +88,7 @@ async def post_accounts_open_fund(
         return core_error_response(exc)
 
 
-@router.post("/accounts/open")
+@router.post("/accounts/open", response_model=ReceiptModel)
 async def post_accounts_open(
     req: AccountOpenRequest,
     core_store: StoreDep,
@@ -115,7 +120,7 @@ async def post_accounts_open(
         return core_error_response(exc)
 
 
-@router.post("/accounts/{account_id}/transfer")
+@router.post("/accounts/{account_id}/transfer", response_model=ReceiptModel)
 async def post_account_transfer(
     account_id: str,
     req: AccountTransferRequest,
@@ -149,7 +154,7 @@ async def post_account_transfer(
         return core_error_response(exc)
 
 
-@router.post("/accounts/{account_id}/close")
+@router.post("/accounts/{account_id}/close", response_model=ReceiptModel)
 async def post_account_close(
     account_id: str,
     req: AccountCloseRequest,
@@ -182,7 +187,7 @@ async def post_account_close(
         return core_error_response(exc)
 
 
-@router.post("/cards/{card_id}/cancel")
+@router.post("/cards/{card_id}/cancel", response_model=ReceiptModel)
 async def post_card_cancel(
     card_id: str,
     core_store: StoreDep,
@@ -212,7 +217,7 @@ async def post_card_cancel(
         return core_error_response(exc)
 
 
-@router.get("/reconciliation/cards")
+@router.get("/reconciliation/cards", response_model=ReconciliationCardsResponse)
 async def get_reconciliation_cards(
     core_store: StoreDep,
     agent_key: str | None = Header(default=None, alias=HEADER_AGENT_KEY),
@@ -229,7 +234,7 @@ async def get_reconciliation_cards(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@router.get("/reconciliation/receipts")
+@router.get("/reconciliation/receipts", response_model=ReconciliationReceiptsResponse)
 async def get_reconciliation_receipts(
     core_store: StoreDep,
     agent_key: str | None = Header(default=None, alias=HEADER_AGENT_KEY),

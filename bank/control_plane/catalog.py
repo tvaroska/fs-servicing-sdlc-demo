@@ -135,58 +135,62 @@ async def register_internal_agent(
     card_sha = sha256_canonical(card_dict)
     default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
 
-    existing = await store.backend.select_one("catalog", where={"name": card_model.name})
-    if existing is not None:
-        if existing.get("kind") == "vendor":
-            msg = (
-                f"Cannot overwrite vendor catalog entry {card_model.name!r} "
-                "with unsigned internal registration"
+    async with store.backend.transaction() as tx:
+        existing = await tx.select_one("catalog", where={"name": card_model.name})
+        if existing is not None:
+            if existing.get("kind") == "vendor":
+                msg = (
+                    f"Cannot overwrite vendor catalog entry {card_model.name!r} "
+                    "with unsigned internal registration"
+                )
+                raise ValueError(msg)
+            unchanged = (
+                existing.get("card_sha") == card_sha
+                and existing.get("image_digest") == image_digest
             )
-            raise ValueError(msg)
-        unchanged = (
-            existing.get("card_sha") == card_sha and existing.get("image_digest") == image_digest
-        )
-        new_status = str(existing["status"]) if unchanged else "pending"
-        baseline_locked = bool(existing.get("baseline_locked", False)) or not unchanged
-        await store.backend.update_rows(
-            "catalog",
-            where={"name": card_model.name},
-            values={
-                "card": card_dict,
-                "card_sha": card_sha,
-                "image_digest": image_digest,
-                "status": new_status,
-                "approved_scopes": existing["approved_scopes"] if unchanged else default_scopes,
-                "broad_personal_data": (
-                    bool(existing.get("broad_personal_data", False)) if unchanged else False
-                ),
-                "baseline_locked": baseline_locked,
-                "reviewed_by": existing.get("reviewed_by") if unchanged else None,
-                "second_approved_by": existing.get("second_approved_by") if unchanged else None,
-                "send_back_reason": existing.get("send_back_reason") if unchanged else None,
-                "updated_at": utc_now_iso(),
-            },
-        )
-        row = await store.backend.select_one("catalog", where={"name": card_model.name})
-    else:
-        row = await store.backend.insert_row(
-            "catalog",
-            {
-                "name": card_model.name,
-                "kind": "internal",
-                "status": "pending",
-                "card": card_dict,
-                "card_sha": card_sha,
-                "image_digest": image_digest,
-                "approved_scopes": default_scopes,
-                "broad_personal_data": False,
-                "baseline_locked": False,
-                "reviewed_by": None,
-                "second_approved_by": None,
-                "send_back_reason": None,
-                "updated_at": utc_now_iso(),
-            },
-        )
+            new_status = str(existing["status"]) if unchanged else "pending"
+            baseline_locked = bool(existing.get("baseline_locked", False)) or not unchanged
+            await tx.update_rows(
+                "catalog",
+                where={"name": card_model.name},
+                values={
+                    "card": card_dict,
+                    "card_sha": card_sha,
+                    "image_digest": image_digest,
+                    "status": new_status,
+                    "approved_scopes": existing["approved_scopes"] if unchanged else default_scopes,
+                    "broad_personal_data": (
+                        bool(existing.get("broad_personal_data", False)) if unchanged else False
+                    ),
+                    "baseline_locked": baseline_locked,
+                    "reviewed_by": existing.get("reviewed_by") if unchanged else None,
+                    "second_approved_by": (
+                        existing.get("second_approved_by") if unchanged else None
+                    ),
+                    "send_back_reason": existing.get("send_back_reason") if unchanged else None,
+                    "updated_at": utc_now_iso(),
+                },
+            )
+            row = await tx.select_one("catalog", where={"name": card_model.name})
+        else:
+            row = await tx.insert_row(
+                "catalog",
+                {
+                    "name": card_model.name,
+                    "kind": "internal",
+                    "status": "pending",
+                    "card": card_dict,
+                    "card_sha": card_sha,
+                    "image_digest": image_digest,
+                    "approved_scopes": default_scopes,
+                    "broad_personal_data": False,
+                    "baseline_locked": False,
+                    "reviewed_by": None,
+                    "second_approved_by": None,
+                    "send_back_reason": None,
+                    "updated_at": utc_now_iso(),
+                },
+            )
 
     await store.record_event(
         request_id=request_id,
@@ -251,6 +255,10 @@ def _verify_baseline_manifest_signature(
 
 class BaselineConflictError(ValueError):
     """Raised when a baseline manifest would overwrite a suspended, reviewed, or modified row."""
+
+
+class CatalogConflictError(ValueError):
+    """Raised when a catalog review/approval targets a stale `card_sha` or invalid state."""
 
 
 def _check_baseline_overwrite_allowed(
@@ -471,39 +479,40 @@ async def upload_vendor_card(
     card_sha = sha256_canonical({k: v for k, v in card_dict.items() if k != "signatures"})
     default_scopes = {skill: list(spec.data_scope) for skill, spec in ext.skills.items()}
 
-    existing = await store.backend.select_one("catalog", where={"name": card_model.name})
     image_digest = f"vendor:{card_model.version}"
-    if existing is not None:
-        unchanged = (
-            existing.get("card_sha") == card_sha
-            and existing.get("image_digest") == image_digest
-            and existing.get("status") == "pending"
-            and existing.get("reviewed_by") is None
-            and existing.get("second_approved_by") is None
-        )
-        baseline_locked = bool(existing.get("baseline_locked", False)) or not unchanged
-    else:
-        baseline_locked = False
-    values = {
-        "name": card_model.name,
-        "kind": "vendor",
-        "status": "pending",
-        "card": card_dict,
-        "card_sha": card_sha,
-        "image_digest": image_digest,
-        "approved_scopes": default_scopes,
-        "broad_personal_data": False,
-        "baseline_locked": baseline_locked,
-        "reviewed_by": None,
-        "second_approved_by": None,
-        "send_back_reason": None,
-        "updated_at": utc_now_iso(),
-    }
-    if existing is not None:
-        await store.backend.update_rows("catalog", where={"name": card_model.name}, values=values)
-        row = await store.backend.select_one("catalog", where={"name": card_model.name})
-    else:
-        row = await store.backend.insert_row("catalog", values)
+    async with store.backend.transaction() as tx:
+        existing = await tx.select_one("catalog", where={"name": card_model.name})
+        if existing is not None:
+            unchanged = (
+                existing.get("card_sha") == card_sha
+                and existing.get("image_digest") == image_digest
+                and existing.get("status") == "pending"
+                and existing.get("reviewed_by") is None
+                and existing.get("second_approved_by") is None
+            )
+            baseline_locked = bool(existing.get("baseline_locked", False)) or not unchanged
+        else:
+            baseline_locked = False
+        values = {
+            "name": card_model.name,
+            "kind": "vendor",
+            "status": "pending",
+            "card": card_dict,
+            "card_sha": card_sha,
+            "image_digest": image_digest,
+            "approved_scopes": default_scopes,
+            "broad_personal_data": False,
+            "baseline_locked": baseline_locked,
+            "reviewed_by": None,
+            "second_approved_by": None,
+            "send_back_reason": None,
+            "updated_at": utc_now_iso(),
+        }
+        if existing is not None:
+            await tx.update_rows("catalog", where={"name": card_model.name}, values=values)
+            row = await tx.select_one("catalog", where={"name": card_model.name})
+        else:
+            row = await tx.insert_row("catalog", values)
 
     await store.record_event(
         request_id=request_id,
@@ -529,48 +538,63 @@ async def review_catalog_agent(
     reviewer_id: str,
     decision: str,
     data_scopes: Mapping[str, list[str]],
+    expected_card_sha: str | None = None,
     request_id: str = "req_catalog",
     identity_token: str | None = None,
 ) -> dict[str, Any]:
-    """Record `risk` review (`Dana`) and compute the `broad_personal_data` warning flag."""
-    existing = await store.backend.select_one("catalog", where={"name": name})
-    if existing is None:
-        msg = f"Agent {name!r} not found in catalog"
-        raise KeyError(msg)
+    """Record `risk` review (`Dana`) atomically bound to `expected_card_sha`."""
+    async with store.backend.transaction() as tx:
+        existing = await tx.select_one("catalog", where={"name": name})
+        if existing is None:
+            msg = f"Agent {name!r} not found in catalog"
+            raise KeyError(msg)
+        if existing.get("status") != "pending":
+            msg = (
+                f"Agent {name!r} must be in 'pending' state to review "
+                f"(found {existing.get('status')!r})"
+            )
+            raise CatalogConflictError(msg)
+        card_sha = str(existing.get("card_sha") or "")
+        if expected_card_sha is not None and card_sha != expected_card_sha:
+            msg = (
+                f"Agent {name!r} card_sha changed before review "
+                f"(expected {expected_card_sha!r}, found {card_sha!r})"
+            )
+            raise CatalogConflictError(msg)
 
-    card_model = dict_to_agent_card(existing["card"])
-    ext = extract_servicing_extension(card_model)
-    _validate_skills_have_policy_entries(store, card_model, ext)
+        card_model = dict_to_agent_card(existing["card"])
+        ext = extract_servicing_extension(card_model)
+        _validate_skills_have_policy_entries(store, card_model, ext)
 
-    all_skills = set(ext.skills.keys())
-    broad_flag = _detect_broad_personal_data(data_scopes, all_skills)
+        all_skills = set(ext.skills.keys())
+        broad_flag = _detect_broad_personal_data(data_scopes, all_skills)
 
-    normalized_scopes: dict[str, list[str]] = {}
-    if "*" in data_scopes or "all" in data_scopes:
-        shared = list(data_scopes.get("*") or data_scopes.get("all") or [])
-        for sk in all_skills:
-            normalized_scopes[sk] = list(shared)
-    else:
-        for sk in all_skills:
-            normalized_scopes[sk] = list(data_scopes.get(sk, []))
+        normalized_scopes: dict[str, list[str]] = {}
+        if "*" in data_scopes or "all" in data_scopes:
+            shared = list(data_scopes.get("*") or data_scopes.get("all") or [])
+            for sk in all_skills:
+                normalized_scopes[sk] = list(shared)
+        else:
+            for sk in all_skills:
+                normalized_scopes[sk] = list(data_scopes.get(sk, []))
 
-    new_status = "reviewed" if decision == "approve" else "pending"
-    await store.backend.update_rows(
-        "catalog",
-        where={"name": name},
-        values={
-            "status": new_status,
-            "approved_scopes": normalized_scopes,
-            "broad_personal_data": broad_flag,
-            "baseline_locked": True,
-            "reviewed_by": reviewer_id,
-            "send_back_reason": None,
-            "updated_at": utc_now_iso(),
-        },
-    )
-    updated = await store.backend.select_one("catalog", where={"name": name})
-    card_sha = str(existing.get("card_sha") or "")
-    image_digest = str(existing.get("image_digest") or "")
+        new_status = "reviewed" if decision == "approve" else "pending"
+        await tx.update_rows(
+            "catalog",
+            where={"name": name},
+            values={
+                "status": new_status,
+                "approved_scopes": normalized_scopes,
+                "broad_personal_data": broad_flag,
+                "baseline_locked": True,
+                "reviewed_by": reviewer_id,
+                "send_back_reason": None,
+                "updated_at": utc_now_iso(),
+            },
+        )
+        updated = await tx.select_one("catalog", where={"name": name})
+        image_digest = str(existing.get("image_digest") or "")
+
     await store.record_event(
         request_id=request_id,
         event_type="catalog_reviewed",
@@ -601,40 +625,74 @@ async def second_approve_catalog_agent(
     approver_id: str,
     decision: str,
     reason: str | None = None,
+    expected_card_sha: str | None = None,
     request_id: str = "req_catalog",
     identity_token: str | None = None,
 ) -> dict[str, Any]:
-    """Record `coo` second approval or send-back (`reviewer != approver_id`)."""
-    existing = await store.backend.select_one("catalog", where={"name": name})
-    if existing is None:
-        msg = f"Agent {name!r} not found in catalog"
-        raise KeyError(msg)
-    if existing.get("status") != "reviewed":
-        msg = f"Agent {name!r} must be in 'reviewed' state before second approval"
+    """Record `coo` second approval or send-back atomically bound to `expected_card_sha`."""
+    if decision not in {"approve", "send_back"}:
+        msg = f"Unsupported second-approval decision: {decision!r}"
         raise ValueError(msg)
-    if existing.get("reviewed_by") == approver_id:
-        msg = "Second approver must be a different person from the reviewer"
+    if decision == "send_back" and (not reason or not reason.strip()):
+        msg = "A reason is required when sending a catalog review back"
         raise ValueError(msg)
 
-    card_model = dict_to_agent_card(existing["card"])
-    ext = extract_servicing_extension(card_model)
-    _validate_skills_have_policy_entries(store, card_model, ext)
+    async with store.backend.transaction() as tx:
+        existing = await tx.select_one("catalog", where={"name": name})
+        if existing is None:
+            msg = f"Agent {name!r} not found in catalog"
+            raise KeyError(msg)
+        if existing.get("status") != "reviewed":
+            msg = f"Agent {name!r} must be in 'reviewed' state before second approval"
+            raise CatalogConflictError(msg)
+        card_sha = str(existing.get("card_sha") or "")
+        if expected_card_sha is not None and card_sha != expected_card_sha:
+            msg = (
+                f"Agent {name!r} card_sha changed before second approval "
+                f"(expected {expected_card_sha!r}, found {card_sha!r})"
+            )
+            raise CatalogConflictError(msg)
+        reviewer_id = str(existing.get("reviewed_by") or "")
+        if reviewer_id == approver_id:
+            msg = "Second approver must be a different person from the reviewer"
+            raise ValueError(msg)
+        if not reviewer_id:
+            msg = f"Agent {name!r} has no recorded first reviewer"
+            raise CatalogConflictError(msg)
+
+        card_model = dict_to_agent_card(existing["card"])
+        ext = extract_servicing_extension(card_model)
+        _validate_skills_have_policy_entries(store, card_model, ext)
+
+        image_digest = str(existing.get("image_digest") or "")
+        broad_flag = bool(existing.get("broad_personal_data"))
+        if decision == "send_back":
+            await tx.update_rows(
+                "catalog",
+                where={"name": name},
+                values={
+                    "status": "pending",
+                    "baseline_locked": True,
+                    "second_approved_by": None,
+                    "send_back_reason": (reason or "").strip(),
+                    "updated_at": utc_now_iso(),
+                },
+            )
+        else:
+            await tx.update_rows(
+                "catalog",
+                where={"name": name},
+                values={
+                    "status": "approved",
+                    "baseline_locked": True,
+                    "second_approved_by": approver_id,
+                    "send_back_reason": None,
+                    "updated_at": utc_now_iso(),
+                },
+            )
+        updated = await tx.select_one("catalog", where={"name": name})
 
     if decision == "send_back":
-        if not reason or not reason.strip():
-            msg = "A reason is required when sending a catalog review back"
-            raise ValueError(msg)
-        await store.backend.update_rows(
-            "catalog",
-            where={"name": name},
-            values={
-                "status": "pending",
-                "baseline_locked": True,
-                "second_approved_by": None,
-                "send_back_reason": reason.strip(),
-                "updated_at": utc_now_iso(),
-            },
-        )
         await store.record_event(
             request_id=request_id,
             event_type="catalog_sent_back",
@@ -643,25 +701,11 @@ async def second_approve_catalog_agent(
             identity_token=identity_token,
             data=CatalogSentBackEventData(
                 agent=name,
-                reason=reason.strip(),
-                broad_personal_data=bool(existing.get("broad_personal_data")),
+                reason=(reason or "").strip(),
+                broad_personal_data=broad_flag,
             ),
         )
-    elif decision == "approve":
-        card_sha = str(existing.get("card_sha") or "")
-        image_digest = str(existing.get("image_digest") or "")
-        reviewer_id = str(existing.get("reviewed_by") or "")
-        await store.backend.update_rows(
-            "catalog",
-            where={"name": name},
-            values={
-                "status": "approved",
-                "baseline_locked": True,
-                "second_approved_by": approver_id,
-                "send_back_reason": None,
-                "updated_at": utc_now_iso(),
-            },
-        )
+    else:
         await store.record_event(
             request_id=request_id,
             event_type="catalog_second_approval",
@@ -681,11 +725,6 @@ async def second_approve_catalog_agent(
                 "image_digest": image_digest,
             },
         )
-    else:
-        msg = f"Unsupported second-approval decision: {decision!r}"
-        raise ValueError(msg)
-
-    updated = await store.backend.select_one("catalog", where={"name": name})
     return dict(updated or {})
 
 

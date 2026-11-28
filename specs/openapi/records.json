@@ -1,6 +1,70 @@
 {
   "components": {
     "schemas": {
+      "AgentInboundRecord": {
+        "description": "Persisted signed row in `agent_inbound`.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "row_hash": {
+            "title": "Row Hash",
+            "type": "string"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "skill": {
+            "title": "Skill",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "request_id",
+          "conversation_id",
+          "agent",
+          "task_id",
+          "mode",
+          "skill",
+          "status",
+          "row_hash",
+          "sig"
+        ],
+        "title": "AgentInboundRecord",
+        "type": "object"
+      },
       "AgentInboundWrite": {
         "description": "Inbound payload for `POST /agent-inbound`.",
         "properties": {
@@ -43,6 +107,75 @@
           "status"
         ],
         "title": "AgentInboundWrite",
+        "type": "object"
+      },
+      "AgentOutboundRecord": {
+        "description": "Persisted signed row in `agent_outbound`.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "row_hash": {
+            "title": "Row Hash",
+            "type": "string"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "skill": {
+            "title": "Skill",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "request_id",
+          "conversation_id",
+          "trace_id",
+          "agent",
+          "task_id",
+          "mode",
+          "skill",
+          "status",
+          "row_hash",
+          "sig"
+        ],
+        "title": "AgentOutboundRecord",
         "type": "object"
       },
       "AgentOutboundWrite": {
@@ -182,6 +315,400 @@
         "title": "AuditEventCreate",
         "type": "object"
       },
+      "AuditEventRecord": {
+        "description": "Persisted signed and hash-chained row in `events`.",
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/EventActor"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "prev_hash": {
+            "title": "Prev Hash",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "request_started",
+              "plan_made",
+              "policy_decided",
+              "approval_requested",
+              "consent_given",
+              "otp_sent",
+              "otp_verified",
+              "otp_failed",
+              "otp_locked",
+              "staff_callback_logged",
+              "staff_decision",
+              "token_issued",
+              "agent_called",
+              "agent_result",
+              "receipt",
+              "notice_sent",
+              "handoff_opened",
+              "fraud_case_opened",
+              "blocked_attempt",
+              "catalog_registered",
+              "catalog_baseline_approved",
+              "catalog_reviewed",
+              "catalog_sent_back",
+              "catalog_second_approval",
+              "catalog_suspended",
+              "anchor_written"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "versions": {
+            "additionalProperties": true,
+            "title": "Versions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "request_id",
+          "conversation_id",
+          "trace_id",
+          "type",
+          "actor",
+          "data",
+          "versions",
+          "prev_hash",
+          "hash",
+          "sig"
+        ],
+        "title": "AuditEventRecord",
+        "type": "object"
+      },
+      "AuditExportResponse": {
+        "properties": {
+          "agent_inbound": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Agent Inbound",
+            "type": "array"
+          },
+          "agent_outbound": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Agent Outbound",
+            "type": "array"
+          },
+          "events": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "model_calls": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Model Calls",
+            "type": "array"
+          },
+          "notices": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Notices",
+            "type": "array"
+          },
+          "outside_calls": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Outside Calls",
+            "type": "array"
+          },
+          "retention_purges": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Retention Purges",
+            "type": "array"
+          },
+          "verify": {
+            "additionalProperties": true,
+            "title": "Verify",
+            "type": "object"
+          }
+        },
+        "title": "AuditExportResponse",
+        "type": "object"
+      },
+      "AuditorReportResponse": {
+        "properties": {
+          "anchor_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor Error"
+          },
+          "anchors_checked": {
+            "title": "Anchors Checked",
+            "type": "integer"
+          },
+          "anchors_valid": {
+            "title": "Anchors Valid",
+            "type": "boolean"
+          },
+          "baseline_approvals": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Baseline Approvals",
+            "type": "array"
+          },
+          "baseline_approvals_count": {
+            "default": 0,
+            "title": "Baseline Approvals Count",
+            "type": "integer"
+          },
+          "blocked_bypasses": {
+            "default": 0,
+            "title": "Blocked Bypasses",
+            "type": "integer"
+          },
+          "chain_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Error"
+          },
+          "chain_valid": {
+            "title": "Chain Valid",
+            "type": "boolean"
+          },
+          "compliance_rate": {
+            "title": "Compliance Rate",
+            "type": "number"
+          },
+          "four_eyes_approvals": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Four Eyes Approvals",
+            "type": "array"
+          },
+          "four_eyes_approvals_count": {
+            "default": 0,
+            "title": "Four Eyes Approvals Count",
+            "type": "integer"
+          },
+          "handoffs_opened": {
+            "default": 0,
+            "title": "Handoffs Opened",
+            "type": "integer"
+          },
+          "last_anchored_seq": {
+            "default": 0,
+            "title": "Last Anchored Seq",
+            "type": "integer"
+          },
+          "log_discrepancies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Log Discrepancies",
+            "type": "array"
+          },
+          "logs_agree": {
+            "title": "Logs Agree",
+            "type": "boolean"
+          },
+          "missing_approvals": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Approvals",
+            "type": "array"
+          },
+          "missing_approvals_count": {
+            "title": "Missing Approvals Count",
+            "type": "integer"
+          },
+          "model_calls_per_request": {
+            "additionalProperties": true,
+            "title": "Model Calls Per Request",
+            "type": "object"
+          },
+          "otp_lockouts": {
+            "default": 0,
+            "title": "Otp Lockouts",
+            "type": "integer"
+          },
+          "outside_calls_total": {
+            "default": 0,
+            "title": "Outside Calls Total",
+            "type": "integer"
+          },
+          "overshared_calls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Overshared Calls",
+            "type": "array"
+          },
+          "overshared_fields_count": {
+            "title": "Overshared Fields Count",
+            "type": "integer"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "recent_requests": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Recent Requests",
+            "type": "array"
+          },
+          "tampered_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tampered Seq"
+          },
+          "total_events": {
+            "title": "Total Events",
+            "type": "integer"
+          },
+          "total_requests": {
+            "default": 0,
+            "title": "Total Requests",
+            "type": "integer"
+          },
+          "unanchored_events_count": {
+            "default": 0,
+            "title": "Unanchored Events Count",
+            "type": "integer"
+          },
+          "unstamped_events_count": {
+            "title": "Unstamped Events Count",
+            "type": "integer"
+          },
+          "versions_stamped": {
+            "title": "Versions Stamped",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "passed",
+          "compliance_rate",
+          "total_events",
+          "chain_valid",
+          "anchors_valid",
+          "anchors_checked",
+          "logs_agree",
+          "missing_approvals_count",
+          "overshared_fields_count",
+          "versions_stamped",
+          "unstamped_events_count"
+        ],
+        "title": "AuditorReportResponse",
+        "type": "object"
+      },
+      "ChainHeadResponse": {
+        "properties": {
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "table_summaries": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Summaries"
+          }
+        },
+        "required": [
+          "seq",
+          "hash",
+          "sig"
+        ],
+        "title": "ChainHeadResponse",
+        "type": "object"
+      },
       "EventActor": {
         "description": "Bound actor descriptor on an audit trail event.",
         "properties": {
@@ -217,6 +744,113 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ModelCallRecord": {
+        "description": "Persisted signed row in `model_calls`.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "model_alias": {
+            "title": "Model Alias",
+            "type": "string"
+          },
+          "model_upstream": {
+            "title": "Model Upstream",
+            "type": "string"
+          },
+          "prompt_hash": {
+            "title": "Prompt Hash",
+            "type": "string"
+          },
+          "prompt_messages": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Messages"
+          },
+          "purged": {
+            "default": false,
+            "title": "Purged",
+            "type": "boolean"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "response_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Text"
+          },
+          "row_hash": {
+            "title": "Row Hash",
+            "type": "string"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tool_calls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tool Calls",
+            "type": "array"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "request_id",
+          "conversation_id",
+          "trace_id",
+          "agent",
+          "model_alias",
+          "model_upstream",
+          "status",
+          "prompt_hash",
+          "row_hash",
+          "sig"
+        ],
+        "title": "ModelCallRecord",
         "type": "object"
       },
       "ModelCallWrite": {
@@ -296,6 +930,70 @@
         "title": "ModelCallWrite",
         "type": "object"
       },
+      "NoticeRecord": {
+        "description": "Persisted signed row in `notices`.",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "notice_id": {
+            "title": "Notice Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "row_hash": {
+            "title": "Row Hash",
+            "type": "string"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "notice_id",
+          "at",
+          "request_id",
+          "customer_id",
+          "channel",
+          "destination",
+          "subject",
+          "body",
+          "row_hash",
+          "sig"
+        ],
+        "title": "NoticeRecord",
+        "type": "object"
+      },
       "NoticeWrite": {
         "description": "Inbound payload for `POST /notices`.",
         "properties": {
@@ -344,6 +1042,91 @@
           "body"
         ],
         "title": "NoticeWrite",
+        "type": "object"
+      },
+      "NoticesListResponse": {
+        "properties": {
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/NoticeRecord"
+            },
+            "title": "Notices",
+            "type": "array"
+          }
+        },
+        "title": "NoticesListResponse",
+        "type": "object"
+      },
+      "OutsideCallRecord": {
+        "description": "Persisted signed row in `outside_calls`.",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "field_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Field Names",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "row_hash": {
+            "title": "Row Hash",
+            "type": "string"
+          },
+          "sig": {
+            "title": "Sig",
+            "type": "string"
+          },
+          "source_agent": {
+            "title": "Source Agent",
+            "type": "string"
+          },
+          "status_code": {
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "vendor_call_id": {
+            "title": "Vendor Call Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "request_id",
+          "conversation_id",
+          "trace_id",
+          "source_agent",
+          "destination",
+          "vendor_call_id",
+          "field_names",
+          "status_code",
+          "row_hash",
+          "sig"
+        ],
+        "title": "OutsideCallRecord",
         "type": "object"
       },
       "OutsideCallWrite": {
@@ -407,6 +1190,85 @@
         "title": "OutsideCallWrite",
         "type": "object"
       },
+      "PurgeRetentionResponse": {
+        "properties": {
+          "purged_model_calls": {
+            "title": "Purged Model Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "purged_model_calls"
+        ],
+        "title": "PurgeRetentionResponse",
+        "type": "object"
+      },
+      "RequestTimelineResponse": {
+        "properties": {
+          "agent_inbound": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Agent Inbound",
+            "type": "array"
+          },
+          "agent_outbound": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Agent Outbound",
+            "type": "array"
+          },
+          "events": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "model_calls": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Model Calls",
+            "type": "array"
+          },
+          "notices": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Notices",
+            "type": "array"
+          },
+          "outside_calls": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Outside Calls",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "viewer_role": {
+            "title": "Viewer Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "viewer_role"
+        ],
+        "title": "RequestTimelineResponse",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -445,6 +1307,110 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerifyLedgerResponse": {
+        "properties": {
+          "anchor_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor Error"
+          },
+          "anchor_errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Anchor Errors",
+            "type": "array"
+          },
+          "anchors_checked": {
+            "default": 0,
+            "title": "Anchors Checked",
+            "type": "integer"
+          },
+          "anchors_valid": {
+            "default": true,
+            "title": "Anchors Valid",
+            "type": "boolean"
+          },
+          "canonical_head": {
+            "default": "",
+            "title": "Canonical Head",
+            "type": "string"
+          },
+          "checked": {
+            "title": "Checked",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "event_count": {
+            "default": 0,
+            "title": "Event Count",
+            "type": "integer"
+          },
+          "head_hash": {
+            "default": "",
+            "title": "Head Hash",
+            "type": "string"
+          },
+          "head_seq": {
+            "default": 0,
+            "title": "Head Seq",
+            "type": "integer"
+          },
+          "last_anchored_seq": {
+            "default": 0,
+            "title": "Last Anchored Seq",
+            "type": "integer"
+          },
+          "table_errors": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Table Errors",
+            "type": "object"
+          },
+          "unanchored_events_count": {
+            "default": 0,
+            "title": "Unanchored Events Count",
+            "type": "integer"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "checked"
+        ],
+        "title": "VerifyLedgerResponse",
         "type": "object"
       }
     }
@@ -491,9 +1457,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Agent Inbound Agent Inbound Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AgentInboundRecord"
                 }
               }
             },
@@ -549,9 +1513,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Agent Outbound Agent Outbound Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AgentOutboundRecord"
                 }
               }
             },
@@ -613,9 +1575,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Audit Export Audit Export Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AuditExportResponse"
                 }
               }
             },
@@ -677,9 +1637,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Auditor Check Auditor Check Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AuditorReportResponse"
                 }
               }
             },
@@ -725,9 +1683,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Chain Head Chain Head Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ChainHeadResponse"
                 }
               }
             },
@@ -799,9 +1755,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Event Events Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AuditEventRecord"
                 }
               }
             },
@@ -879,9 +1833,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Model Call Model Calls Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ModelCallRecord"
                 }
               }
             },
@@ -943,9 +1895,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Notices Notices Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/NoticesListResponse"
                 }
               }
             },
@@ -999,9 +1949,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Notice Notices Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/NoticeRecord"
                 }
               }
             },
@@ -1057,9 +2005,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Outside Call Outside Calls Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/OutsideCallRecord"
                 }
               }
             },
@@ -1114,9 +2060,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Request Timeline Requests  Request Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RequestTimelineResponse"
                 }
               }
             },
@@ -1162,11 +2106,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "integer"
-                  },
-                  "title": "Response Post Retention Purge Retention Purge Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PurgeRetentionResponse"
                 }
               }
             },
@@ -1194,9 +2134,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Verify Ledger Verify Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/VerifyLedgerResponse"
                 }
               }
             },

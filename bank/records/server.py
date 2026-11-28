@@ -24,7 +24,7 @@ def _attach_catalog_version_provider(
     records_store: RecordsStore,
     cp_typed: ControlPlaneClient,
 ) -> None:
-    if records_store._version_provider is not None:
+    if records_store.has_version_provider:
         return
     version_cache: dict[str, Any] = {"expires_at": 0.0, "stamps": {}}
 
@@ -32,13 +32,16 @@ def _attach_catalog_version_provider(
         now = time.monotonic()
         if now < float(version_cache["expires_at"]) and version_cache["stamps"]:
             return dict(version_cache["stamps"])
-        rows = await cp_typed.list_catalog(caller_service="records")
-        stamps = {
+        catalog_resp = await cp_typed.list_catalog_response(caller_service="records")
+        rows = catalog_resp.agents
+        stamps: dict[str, Any] = {
             "agent_cards": {r.name: r.card_sha for r in rows if r.status == "approved" and r.name},
             "image_digests": {
                 r.name: r.image_digest for r in rows if r.status == "approved" and r.name
             },
         }
+        if catalog_resp.policy_hash:
+            stamps["policy_hash"] = catalog_resp.policy_hash
         version_cache["stamps"] = stamps
         version_cache["expires_at"] = now + 2.0
         return stamps

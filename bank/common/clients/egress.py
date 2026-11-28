@@ -12,6 +12,9 @@ from bank.common.clients.base import BaseServiceClient
 
 class UspsLookupResponse(BaseModel):
     address: dict[str, Any] = Field(default_factory=dict)
+    additionalInfo: dict[str, Any] = Field(default_factory=dict)
+    valid: bool | None = None
+    corrected: bool | None = None
 
 
 class VendorA2AResponse(BaseModel):
@@ -19,6 +22,17 @@ class VendorA2AResponse(BaseModel):
     id: str | int | None = None
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
+
+
+class VendorReconciliationResponse(BaseModel):
+    calls: list[dict[str, Any]] = Field(default_factory=list)
+    cards: Any = Field(default_factory=list)
+
+
+class SmsSendResponse(BaseModel):
+    status: str = "delivered"
+    vendor_call_id: str = ""
+    message_id: str | None = None
 
 
 class EgressClient(BaseServiceClient):

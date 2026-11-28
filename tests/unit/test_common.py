@@ -19,7 +19,7 @@ from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.adk.workflow import START, FunctionNode, Workflow
 from google.genai import types as genai_types
-from sqlalchemy import Column, Integer, MetaData, String, Table, UniqueConstraint
+from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, UniqueConstraint
 
 from bank.common.a2a_server import ServicingAgentExecutor, create_servicing_app
 from bank.common.adk import AdkServicingAgentExecutor, build_litellm_model
@@ -235,6 +235,12 @@ def test_approval_token_lifecycle_and_values_hash() -> None:
     # Wrong audience must fail
     with pytest.raises(ApprovalTokenError):
         verify_approval_token(token, expected_aud="open_account")
+
+    # A-7: expected_aud is required and non-empty
+    with pytest.raises(ApprovalTokenError, match="expected audience"):
+        verify_approval_token(token, expected_aud="")
+    with pytest.raises(TypeError):
+        verify_approval_token(token)  # type: ignore[call-arg]
 
 
 def test_servicing_agent_card_extension_and_jws_signature() -> None:
@@ -496,6 +502,7 @@ async def test_storage_backend_parity(backend_kind: str, tmp_path: Path) -> None
         edge_meta,
         Column("id", Integer, primary_key=True, autoincrement=True),
         Column("tag", String(32), nullable=True, default="fallback_tag"),
+        Column("labels", JSON, nullable=False, default=list),
         Column("rank", Integer, nullable=True),
         Column("req_col", String(32), nullable=False),
     )
@@ -515,23 +522,37 @@ async def test_storage_backend_parity(backend_kind: str, tmp_path: Path) -> None
         )
         e4 = await edge_backend.insert_row("edge_rows", {"req_col": "low_rank", "rank": 5})
         assert e1["tag"] == "fallback_tag"
+        assert e1["labels"] == []
         assert e2["tag"] is None
         assert e3["tag"] == "custom"
         assert e4["rank"] == 5
+
+        # Explicit integer PK must advance auto-increment counter in both backends
+        e_jump = await edge_backend.insert_row(
+            "edge_rows", {"id": 42, "req_col": "jump_pk", "rank": 1}
+        )
+        e_after = await edge_backend.insert_row("edge_rows", {"req_col": "after_jump", "rank": 2})
+        assert e_jump["id"] == 42
+        assert e_after["id"] == 43
 
         with pytest.raises(ValueError):
             await edge_backend.insert_row("edge_rows", {"req_col": None})
 
         asc_rows = await edge_backend.select_rows("edge_rows", order_by="rank", descending=False)
-        assert [r["rank"] for r in asc_rows] == [None, None, 5, 20]
+        assert [r["rank"] for r in asc_rows] == [None, None, 1, 2, 5, 20]
 
         desc_rows = await edge_backend.select_rows("edge_rows", order_by="rank", descending=True)
-        assert [r["rank"] for r in desc_rows] == [20, 5, None, None]
+        assert [r["rank"] for r in desc_rows] == [20, 5, 2, 1, None, None]
 
         with pytest.raises(KeyError):
             await edge_backend.select_rows("edge_rows", where={"no_such_col": "x"})
         with pytest.raises(KeyError):
             await edge_backend.select_rows("edge_rows", order_by="no_such_col")
+        with pytest.raises(KeyError):
+            await edge_backend.update_rows(
+                "edge_rows", where={"id": 42}, values={"no_such_col": "x"}
+            )
+        assert await edge_backend.update_rows("edge_rows", where={"id": 42}, values={}) == 1
     finally:
         await edge_backend.close()
 

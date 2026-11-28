@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 
 from bank.common.clients import ServiceClientError
+from bank.common.clients.egress import VendorA2AResponse, VendorReconciliationResponse
 from bank.common.ids import (
     HEADER_CONVERSATION_ID,
     HEADER_EGRESS_KEY,
@@ -22,7 +23,7 @@ from bank.egress.vendor_auth import sanitize_vendor_a2a_request
 router = APIRouter()
 
 
-@router.post("/vendor/{agent}/a2a")
+@router.post("/vendor/{agent}/a2a", response_model=VendorA2AResponse)
 async def post_vendor_a2a(
     agent: str,
     request: Request,
@@ -34,13 +35,15 @@ async def post_vendor_a2a(
 ) -> JSONResponse:
     rpc_body = await request.json()
     destination = f"vendor:{agent}"
-    fallback_req_id = req_id_hdr or "req_egress"
-    fallback_conv_id = conv_id_hdr or "conv_egress"
+    fallback_req_id = "req_egress_unauth"
+    fallback_conv_id = "conv_egress_unauth"
     try:
         revoked_hashes = await ctx.get_revoked_key_hashes()
         source_agent = ctx.engine.resolve_source_agent(
             egress_key, revoked_key_hashes=revoked_hashes
         )
+        fallback_req_id = req_id_hdr or "req_egress"
+        fallback_conv_id = conv_id_hdr or "conv_egress"
         ctx.engine.check_destination_allowed(source_agent, destination, route="a2a")
         catalog_entry = await ctx.get_catalog_entry(agent)
         (
@@ -129,7 +132,7 @@ async def post_vendor_a2a(
     )
 
 
-@router.get("/vendor/{agent}/reconciliation")
+@router.get("/vendor/{agent}/reconciliation", response_model=VendorReconciliationResponse)
 async def get_vendor_reconciliation(
     agent: str,
     ctx: EgressCtxDep,
@@ -137,14 +140,16 @@ async def get_vendor_reconciliation(
     req_id_hdr: str | None = Header(default=None, alias=HEADER_REQUEST_ID),
     conv_id_hdr: str | None = Header(default=None, alias=HEADER_CONVERSATION_ID),
 ) -> JSONResponse:
-    effective_req_id = req_id_hdr or "req_reconciliation"
-    effective_conv_id = conv_id_hdr or "conv_reconciliation"
+    effective_req_id = "req_egress_unauth"
+    effective_conv_id = "conv_egress_unauth"
     destination = f"vendor:{agent}"
     try:
         revoked_hashes = await ctx.get_revoked_key_hashes()
         source_agent = ctx.engine.resolve_source_agent(
             egress_key, revoked_key_hashes=revoked_hashes
         )
+        effective_req_id = req_id_hdr or "req_reconciliation"
+        effective_conv_id = conv_id_hdr or "conv_reconciliation"
         ctx.engine.check_destination_allowed(source_agent, destination, route="reconciliation")
         catalog_entry = await ctx.get_catalog_entry(agent)
         if catalog_entry is None or catalog_entry.get("status") != "approved":
@@ -174,8 +179,8 @@ async def get_vendor_reconciliation(
         if named_client is not None:
             v_resp = await named_client.get("/reconciliation", headers=hdrs)
         else:
-            v_resp = await ctx.vendor_a2a._pool.get(
-                f"{(target_url or '').rstrip('/')}/reconciliation", headers=hdrs
+            v_resp = await ctx.vendor_a2a.request_url(
+                "GET", f"{(target_url or '').rstrip('/')}/reconciliation", headers=hdrs
             )
         resp_code = v_resp.status_code
         resp_json = v_resp.json()

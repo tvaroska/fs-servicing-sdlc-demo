@@ -397,6 +397,24 @@ async def test_egress_vendor_scope_filtering_id_rewriting_and_suspension(tmp_pat
                     assert r_susp.json()["code"] == "vendor_suspended"
                     assert len(received_by_vendor) == 1
 
+                    # S-6: Unauthenticated egress call ignores caller-supplied x-fs-request-id
+                    r_unauth = await client.get(
+                        "/usps/address?streetAddress=742+Evergreen+Ter&ZIPCode=62704",
+                        headers={
+                            HEADER_REQUEST_ID: "req_forged_egress",
+                            HEADER_CONVERSATION_ID: "conv_forged_egress",
+                        },
+                    )
+                    assert r_unauth.status_code == 403
+                    forged_evs = await rec_store.backend.select_rows(
+                        "events", where={"request_id": "req_forged_egress"}
+                    )
+                    assert forged_evs == []
+                    unauth_evs = await rec_store.backend.select_rows(
+                        "events", where={"request_id": "req_egress_unauth"}
+                    )
+                    assert any(e["type"] == "blocked_attempt" for e in unauth_evs)
+
             await core_store.close()
         await cp_store.close()
     await rec_store.close()

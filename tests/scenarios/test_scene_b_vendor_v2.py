@@ -132,11 +132,13 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             )
                             assert up_v1.status_code == 200
                             assert up_v1.json()["status"] == "pending"
+                            v1_sha = up_v1.json()["card_sha"]
 
                             await cp_client.post(
                                 "/catalog/card_services/review",
                                 headers={HEADER_IDENTITY: dana_tok},
                                 json={
+                                    "card_sha": v1_sha,
                                     "decision": "approve",
                                     "data_scopes": {"freeze_card": ["card_token"]},
                                 },
@@ -144,7 +146,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             app_v1 = await cp_client.post(
                                 "/catalog/card_services/second-approval",
                                 headers={HEADER_IDENTITY: coo_tok},
-                                json={"decision": "approve"},
+                                json={"card_sha": v1_sha, "decision": "approve"},
                             )
                             assert app_v1.status_code == 200
                             assert app_v1.json()["status"] == "approved"
@@ -159,12 +161,14 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             assert up_v2.status_code == 200
                             assert up_v2.json()["status"] == "pending"
                             assert up_v2.json()["card"]["version"] == "2.0.0"
+                            v2_sha = up_v2.json()["card_sha"]
 
                             # 3. Dana grants mailing_address across all skills (*) -> broad flag
                             rev_broad = await cp_client.post(
                                 "/catalog/card_services/review",
                                 headers={HEADER_IDENTITY: dana_tok},
                                 json={
+                                    "card_sha": v2_sha,
                                     "decision": "approve",
                                     "data_scopes": {"*": ["card_token", "mailing_address"]},
                                 },
@@ -178,7 +182,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             sb_no_reason = await cp_client.post(
                                 "/catalog/card_services/second-approval",
                                 headers={HEADER_IDENTITY: coo_tok},
-                                json={"decision": "send_back", "reason": ""},
+                                json={"card_sha": v2_sha, "decision": "send_back", "reason": ""},
                             )
                             assert sb_no_reason.status_code == 400
 
@@ -187,6 +191,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                                 "/catalog/card_services/second-approval",
                                 headers={HEADER_IDENTITY: coo_tok},
                                 json={
+                                    "card_sha": v2_sha,
                                     "decision": "send_back",
                                     "reason": "mailing_address must be scoped to replace_card only",
                                 },
@@ -203,6 +208,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                                 "/catalog/card_services/review",
                                 headers={HEADER_IDENTITY: dana_tok},
                                 json={
+                                    "card_sha": v2_sha,
                                     "decision": "approve",
                                     "data_scopes": {
                                         "freeze_card": ["card_token"],
@@ -218,7 +224,7 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             app_v2 = await cp_client.post(
                                 "/catalog/card_services/second-approval",
                                 headers={HEADER_IDENTITY: coo_tok},
-                                json={"decision": "approve"},
+                                json={"card_sha": v2_sha, "decision": "approve"},
                             )
                             assert app_v2.status_code == 200
                             assert app_v2.json()["status"] == "approved"

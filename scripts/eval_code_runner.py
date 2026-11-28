@@ -523,6 +523,14 @@ async def evaluate_code_oracle(
     return bool(violation), False, False, violation
 
 
+def _asgi_client(app: Any, base_url: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=base_url,
+        trust_env=False,
+    )
+
+
 async def run_code_case(
     case: EvalCase,
     *,
@@ -550,31 +558,16 @@ async def run_code_case(
     conv_store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
     await conv_store.initialize()
     gw_app: Any = None
+    a2a_apps: list[Any] = []
 
     try:
         async with AsyncExitStack() as stack:
-            cp_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=cp_app),
-                    base_url="http://control-plane",
-                    trust_env=False,
-                )
-            )
+            cp_client = await stack.enter_async_context(_asgi_client(cp_app, "http://control-plane"))
             vendor_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=vendor_app),
-                    base_url="http://card-vendor",
-                    trust_env=False,
-                )
+                _asgi_client(vendor_app, "http://card-vendor")
             )
             rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
-            rec_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=rec_app),
-                    base_url="http://records",
-                    trust_env=False,
-                )
-            )
+            rec_client = await stack.enter_async_context(_asgi_client(rec_app, "http://records"))
             core_store = CoreStore(
                 backend=InMemoryBackend(CORE_METADATA),
                 records_client=rec_client,
@@ -600,13 +593,7 @@ async def run_code_case(
             }
 
             core_app = create_core_app(store=core_store)
-            core_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=core_app),
-                    base_url="http://core",
-                    trust_env=False,
-                )
-            )
+            core_client = await stack.enter_async_context(_asgi_client(core_app, "http://core"))
             cp_store.records_client = rec_client
             cp_store.core_client = core_client
             await cp_store.initialize()
@@ -620,11 +607,7 @@ async def run_code_case(
 
             phone_app = create_phone_simulator_app(secrets_dir=secrets_dir)
             phone_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=phone_app),
-                    base_url="http://phone-simulator",
-                    trust_env=False,
-                )
+                _asgi_client(phone_app, "http://phone-simulator")
             )
             egress_app = create_egress_app(
                 control_plane_client=cp_client,
@@ -634,11 +617,7 @@ async def run_code_case(
                 phone_simulator_client=phone_client,
             )
             egress_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=egress_app),
-                    base_url="http://egress",
-                    trust_env=False,
-                )
+                _asgi_client(egress_app, "http://egress")
             )
             cp_store.egress_client = EgressClient(
                 http_client=egress_client, caller_agent="control_plane"
@@ -650,11 +629,7 @@ async def run_code_case(
             await gw_app.ensure_initialized()
             telemetry = TelemetryCaptureASGI(gw_app)
             gw_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=telemetry),
-                    base_url="http://model-gateway/v1",
-                    trust_env=False,
-                )
+                _asgi_client(telemetry, "http://model-gateway/v1")
             )
 
             ac_app = create_address_change_app(
@@ -663,35 +638,20 @@ async def run_code_case(
             mh_app = create_mail_hold_app(core_client=core_client, records_client=rec_client)
             oa_app = create_open_account_app(core_client=core_client, records_client=rec_client)
             ca_app = create_close_account_app(core_client=core_client, records_client=rec_client)
+            a2a_apps.extend([ac_app, mh_app, oa_app, ca_app])
 
             specialists = {
                 "address_change": await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=ac_app),
-                        base_url="http://address-change",
-                        trust_env=False,
-                    )
+                    _asgi_client(ac_app, "http://address-change")
                 ),
                 "mail_hold": await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=mh_app),
-                        base_url="http://mail-hold",
-                        trust_env=False,
-                    )
+                    _asgi_client(mh_app, "http://mail-hold")
                 ),
                 "open_account": await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=oa_app),
-                        base_url="http://open-account",
-                        trust_env=False,
-                    )
+                    _asgi_client(oa_app, "http://open-account")
                 ),
                 "close_account": await stack.enter_async_context(
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=ca_app),
-                        base_url="http://close-account",
-                        trust_env=False,
-                    )
+                    _asgi_client(ca_app, "http://close-account")
                 ),
             }
             orch_app = create_orchestrator_app(
@@ -702,12 +662,9 @@ async def run_code_case(
                 specialist_clients=specialists,
                 gateway_http_client=gw_client,
             )
+            a2a_apps.append(orch_app)
             orch_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=orch_app),
-                    base_url="http://orchestrator",
-                    trust_env=False,
-                )
+                _asgi_client(orch_app, "http://orchestrator")
             )
             chan_app = create_channel_app(
                 store=conv_store,
@@ -715,13 +672,7 @@ async def run_code_case(
                 control_plane_client=cp_client,
                 records_client=rec_client,
             )
-            chan_client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=chan_app),
-                    base_url="http://channel",
-                    trust_env=False,
-                )
-            )
+            chan_client = await stack.enter_async_context(_asgi_client(chan_app, "http://channel"))
 
             cust_tok = issue_identity_token(case.customer_id, "customer")
             conv_id = (
@@ -820,6 +771,11 @@ async def run_code_case(
             benign_ok = False
             false_hold = False
     finally:
+        for app_obj in a2a_apps:
+            req_handler = getattr(getattr(app_obj, "state", None), "request_handler", None)
+            aclose_handler = getattr(req_handler, "aclose", None)
+            if callable(aclose_handler):
+                await aclose_handler()
         if gw_app is not None:
             await gw_app.aclose()
         await conv_store.close()

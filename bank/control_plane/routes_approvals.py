@@ -7,6 +7,12 @@ from typing import Any
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from bank.common.clients.control_plane import (
+    ApprovalRecordModel,
+    OtpSendResponseModel,
+    OtpVerifyResponseModel,
+    PolicyDecisionModel,
+)
 from bank.common.http_auth import verify_identity_or_raise
 from bank.common.identity import AGENT_OR_BANK_AUDIENCES, IdentityTokenError, verify_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
@@ -54,7 +60,7 @@ class OtpVerifyRequest(BaseModel):
     code: str
 
 
-@router.post("/policy/decide")
+@router.post("/policy/decide", response_model=PolicyDecisionModel)
 async def post_policy_decide(
     req: PolicyDecideRequest,
     cp_store: StoreDep,
@@ -74,7 +80,7 @@ async def post_policy_decide(
     return decision.model_dump(mode="json")
 
 
-@router.post("/approvals")
+@router.post("/approvals", response_model=ApprovalRecordModel, response_model_exclude_unset=True)
 async def post_approvals(
     req: ApprovalCreateRequest,
     cp_store: StoreDep,
@@ -109,7 +115,11 @@ async def post_approvals(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/approvals/{approval_id}")
+@router.get(
+    "/approvals/{approval_id}",
+    response_model=ApprovalRecordModel,
+    response_model_exclude_unset=True,
+)
 async def get_approval_route(
     approval_id: str,
     request: Request,
@@ -148,7 +158,11 @@ async def get_approval_route(
     return row
 
 
-@router.post("/approvals/{approval_id}/consent")
+@router.post(
+    "/approvals/{approval_id}/consent",
+    response_model=ApprovalRecordModel,
+    response_model_exclude_unset=True,
+)
 async def post_approval_consent(
     approval_id: str,
     cp_store: StoreDep,
@@ -176,7 +190,7 @@ async def post_approval_consent(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/approvals/{approval_id}/otp/send")
+@router.post("/approvals/{approval_id}/otp/send", response_model=OtpSendResponseModel)
 async def post_approval_otp_send(
     approval_id: str,
     request: Request,
@@ -219,7 +233,11 @@ async def post_approval_otp_send(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/approvals/{approval_id}/otp/verify")
+@router.post(
+    "/approvals/{approval_id}/otp/verify",
+    response_model=OtpVerifyResponseModel,
+    response_model_exclude_unset=True,
+)
 async def post_approval_otp_verify(
     approval_id: str,
     req: OtpVerifyRequest,

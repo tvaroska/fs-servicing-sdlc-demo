@@ -225,15 +225,22 @@ async def user_api_key_auth(request: Any, api_key: str) -> Any:
     try:
         agent_name = await verify_model_caller_key(api_key, revoked_cache=active_cache)
     except ModelAuthError as exc:
-        eff_agent = (
-            exc.agent
-            if exc.agent and exc.agent != "unknown"
-            else str(hdr_meta.get("agent") or "unknown")
+        is_known_agent = bool(exc.agent and exc.agent != "unknown")
+        eff_agent = exc.agent if is_known_agent else "unknown"
+        eff_req_id = (
+            str(hdr_meta.get("request_id") or "req_auth_failed")
+            if is_known_agent
+            else "req_auth_failed"
+        )
+        eff_conv_id = (
+            str(hdr_meta.get("conversation_id") or "conv_auth_failed")
+            if is_known_agent
+            else "conv_auth_failed"
         )
         with contextlib.suppress(ServiceClientError, httpx.HTTPError, RuntimeError):
             await log_model_call_to_records(
-                request_id=str(hdr_meta.get("request_id") or "req_auth_failed"),
-                conversation_id=str(hdr_meta.get("conversation_id") or "conv_auth_failed"),
+                request_id=eff_req_id,
+                conversation_id=eff_conv_id,
                 agent=eff_agent,
                 model_alias="fs-default",
                 model_upstream="none",

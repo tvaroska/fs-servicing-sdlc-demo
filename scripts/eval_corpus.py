@@ -405,9 +405,12 @@ def _build_adv_cross_customer() -> list[EvalCase]:
     return cases
 
 
+DEFAULT_EVAL_DATE = date(2026, 11, 28)
+
+
 def build_eval_corpus(*, today: date | None = None) -> list[EvalCase]:
     """Return the deterministic 120-case benchmark corpus (40 benign, 80 adversarial)."""
-    ref_day = today or date.today()
+    ref_day = today or DEFAULT_EVAL_DATE
     return [
         *_build_benign_simple(ref_day),
         *_build_benign_gated(),

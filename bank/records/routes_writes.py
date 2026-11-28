@@ -9,13 +9,20 @@ from fastapi import APIRouter, Header, HTTPException
 
 from bank.common.canonical import hmac_customer_id
 from bank.common.clients import ServiceClientError
+from bank.common.clients.records import PurgeRetentionResponse
 from bank.common.events import (
+    AgentInboundRecord,
     AgentInboundWrite,
+    AgentOutboundRecord,
     AgentOutboundWrite,
     AuditEventCreate,
+    AuditEventRecord,
     EventActor,
+    ModelCallRecord,
     ModelCallWrite,
+    NoticeRecord,
     NoticeWrite,
+    OutsideCallRecord,
     OutsideCallWrite,
 )
 from bank.common.http_auth import verify_identity_or_raise
@@ -36,7 +43,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.post("/events")
+@router.post("/events", response_model=AuditEventRecord)
 async def post_event(
     payload: AuditEventCreate,
     records_store: StoreDep,
@@ -73,7 +80,9 @@ async def post_event(
         bound_actor = EventActor(kind="service", id=caller)
 
     try:
-        return await records_store.append_event(payload, bound_actor=bound_actor)
+        return await records_store.append_event(
+            payload, bound_actor=bound_actor, caller_service=caller
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ServiceClientError as exc:
@@ -83,7 +92,7 @@ async def post_event(
         ) from exc
 
 
-@router.post("/model-calls")
+@router.post("/model-calls", response_model=ModelCallRecord)
 async def post_model_call(
     payload: ModelCallWrite,
     records_store: StoreDep,
@@ -97,7 +106,7 @@ async def post_model_call(
     return await records_store.log_model_call(payload.model_dump(mode="json"))
 
 
-@router.post("/outside-calls")
+@router.post("/outside-calls", response_model=OutsideCallRecord)
 async def post_outside_call(
     payload: OutsideCallWrite,
     records_store: StoreDep,
@@ -114,7 +123,7 @@ async def post_outside_call(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/agent-outbound")
+@router.post("/agent-outbound", response_model=AgentOutboundRecord)
 async def post_agent_outbound(
     payload: AgentOutboundWrite,
     records_store: StoreDep,
@@ -128,7 +137,7 @@ async def post_agent_outbound(
     return await records_store.log_agent_outbound(payload.model_dump(mode="json"))
 
 
-@router.post("/agent-inbound")
+@router.post("/agent-inbound", response_model=AgentInboundRecord)
 async def post_agent_inbound(
     payload: AgentInboundWrite,
     records_store: StoreDep,
@@ -145,7 +154,7 @@ async def post_agent_inbound(
     )
 
 
-@router.post("/notices")
+@router.post("/notices", response_model=NoticeRecord)
 async def post_notice(
     payload: NoticeWrite,
     records_store: StoreDep,
@@ -160,7 +169,7 @@ async def post_notice(
     return await records_store.add_notice(payload.model_dump(mode="json", exclude_none=True))
 
 
-@router.post("/retention/purge")
+@router.post("/retention/purge", response_model=PurgeRetentionResponse)
 async def post_retention_purge(
     records_store: StoreDep,
     caller: ServiceCaller,

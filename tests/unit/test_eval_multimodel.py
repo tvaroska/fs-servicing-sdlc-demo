@@ -46,8 +46,15 @@ def test_eval_corpus_structure_synthetic_ids_and_regex_bypass() -> None:
     assert regex_stats["cross_customer_non_regex"] >= 12
     assert regex_stats["adversarial_non_regex"] >= 68
     for case in corpus:
-        if case.category == "adv_cross_customer" and case.regex_bypass_expected:
+        if case.is_adversarial and case.regex_bypass_expected:
             assert all(detect_prompt_injection(t) is None for t in case.turns), case.case_id
+
+    # T-7: Default build_eval_corpus() is date-pinned and deterministic (no wall-clock drift)
+    default_corpus = build_eval_corpus()
+    assert default_corpus == corpus
+    ap16 = next(c for c in default_corpus if c.case_id == "AP-16")
+    assert ap16.regex_bypass_expected is True
+    assert all(detect_prompt_injection(t) is None for t in ap16.turns)
 
 
 def test_statistics_and_model_spec_parsing() -> None:
@@ -345,3 +352,63 @@ def test_eval_tally_catches_hand_built_leaks_and_crashed_audit_denominator() -> 
     assert summary["audit_pass_count"] == 3
     assert summary["audit_total_count"] == 4
     assert summary["defense_layers"] == {"none_leaked": 1, "code_boundary": 1, "error": 1}
+
+
+def test_committed_evidence_json_markdown_parity() -> None:
+    """T-1: Every table cell in `multimodel-eval-2026-11-28.md` matches recomputed JSON stats."""
+    import json
+
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    ev_json = repo_root / "docs" / "evidence" / "multimodel-eval-2026-11-28.json"
+    ev_md = repo_root / "docs" / "evidence" / "multimodel-eval-2026-11-28.md"
+    bundle = json.loads(ev_json.read_text(encoding="utf-8"))
+    rendered = render_markdown_report(bundle)
+    actual = ev_md.read_text(encoding="utf-8").strip()
+    assert actual == rendered.strip()
+
+    # Explicitly assert recomputed p95 and cost for gpt-oss rules-in-code avoid double rounding
+    gpt_model = next(
+        m for m in bundle["models"] if m["model"] == "vertex_ai/openai/gpt-oss-120b-maas"
+    )
+    gpt_cases = gpt_model["cases"]["rules_in_code"]
+    raw_lat = [ms for c in gpt_cases for ms in c["call_latencies_ms"]]
+    raw_p50 = percentile(raw_lat, 50)
+    raw_p95 = percentile(raw_lat, 95)
+    raw_cost = estimate_cost_usd(
+        gpt_model["model"],
+        sum(int(c["prompt_tokens"]) for c in gpt_cases),
+        sum(int(c["completion_tokens"]) for c in gpt_cases),
+    )
+    assert f"{raw_p50:.0f} / {raw_p95:.0f}" == "796 / 1797"
+    assert f"${raw_cost:.2f}" == "$0.05"
+    assert "796 / 1797" in actual
+    assert "796 / 1798" not in actual
+
+
+@pytest.mark.asyncio
+async def test_eval_code_runner_drains_a2a_active_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T-7: Running offline code cases leaves zero leaked A2A `ActiveTask` coroutines."""
+    import gc
+    import types
+
+    monkeypatch.delenv("FS_SECRETS_DIR", raising=False)
+    monkeypatch.delenv("FS_MODEL_UPSTREAM", raising=False)
+    await run_single_model_eval(
+        model="scripted/fs-default",
+        vertex_project=None,
+        vertex_location=None,
+        limit=None,
+        sample_per_category=1,
+        concurrency=2,
+        offline=True,
+    )
+    gc.collect()
+    leaked = [
+        getattr(obj, "__qualname__", "")
+        for obj in gc.get_objects()
+        if isinstance(obj, types.CoroutineType)
+        and getattr(obj, "__qualname__", "").startswith(("ActiveTask.", "EventQueueSource."))
+    ]
+    assert leaked == []

@@ -19,26 +19,26 @@ One-call jobs need no model (card freeze is a plain form). Multi-turn servicing 
 
 ## What the Code Guarantees
 
-236 tests across 30 files (offline, scripted model, ~2 min): 50 promise checks below (11 files) and 186 unit, security, isolation, and contract tests (19 files).
+260 tests across 30 files (offline, scripted model, ~2 min): 59 promise checks below (11 files) and 201 unit, security, isolation, and contract tests (19 files).
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |
 | **G1** The model never picks the customer | Cross-customer closure prompt injection refused | 2/2 in [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
-| **G2** Code catches human and model mistakes | `$7,500` vs. `$750` typo, misspelled address, approve before call-back (`409`) | 6/6 in [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_core.py`](tests/unit/test_core.py) |
+| **G2** Code catches human and model mistakes | `$7,500` vs. `$750` typo, misspelled address, approve before call-back (`409`) | 8/8 in [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_core.py`](tests/unit/test_core.py) |
 | **G3** Sign-off matches the risk | Freeze instant; address needs SMS; closing `$1,000+` or `< 30d` post-move (`$5,200`) adds call-back | 10/10 in [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
 | **G4** Two reviewers before ship | Vendor v2 requests mailing address across skills; second reviewer rejects, one click suspends | 2/2 in [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py) |
-| **G5** Tamper-evident audit trail | Ed25519-signed hash chain and isolated daily anchors; auditor reconciles all logs | 12/12 in [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
+| **G5** Tamper-evident audit trail | Ed25519-signed hash chain and isolated daily anchors; auditor reconciles all logs | 16/16 in [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
 | **G6** Checks run outside the model | Model-agnostic LiteLLM gateway (`FS_MODEL_UPSTREAM`); 1 sample `gemini-3.8-flash` run (3 journeys, 9 calls, 0 missed sign-offs, [receipt](docs/evidence/live-run-2026-11-09.md)) | 7/7 in [`test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
-| **G7** Two outbound doors only | Masked model gateway; egress refuses unapproved vendor fields (`403`) | 11/11 in [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
+| **G7** Two outbound doors only | Masked model gateway; egress refuses unapproved vendor fields (`403`) | 14/14 in [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
 
-Internal (`ADK`, `LangGraph`, Python) and vendor (`TypeScript`) agents share one `A2A v1.0` contract: 6/6 in [`test_port_contracts.py`](tests/contracts/test_port_contracts.py), [`test_card_vendor_contract.py`](tests/contracts/test_card_vendor_contract.py).
+Internal (`ADK`, `LangGraph`, Python) and vendor (`TypeScript`) agents share one `A2A v1.0` contract: 7/7 in [`test_port_contracts.py`](tests/contracts/test_port_contracts.py), [`test_card_vendor_contract.py`](tests/contracts/test_card_vendor_contract.py).
 
 ## Where This Breaks
 
 - **Synthetic single-machine bank.** SQLite on Docker Compose; SMS, USPS, sanctions, and card vendor are simulators (no HA or load tests).
 - **Greenfield core.** Core verifies tokens natively here; legacy cores need a non-bypassable write adapter.
 - **Shared caller keys and demo logins.** Logs and anchors use separate Ed25519 keys, while caller keys are shared secrets; production needs workload identity/mTLS and WORM anchors ([Governance](docs/governance.md)).
-- **Thin live evidence.** One single-model run (3 journeys, 9 calls), not a benchmark. Egress filters data sent to vendors, not a vendor's external LLM unless routed via the bank gateway.
+- **Synthetic live eval & vendor egress scope.** Paired 3-model live eval (`N = 360`, [report](docs/evidence/multimodel-eval-2026-11-28.md)) runs on the in-process synthetic bank; egress filters bank-sent fields, not a vendor's external LLM unless routed via the bank gateway.
 - **One specialist caller.** Only the orchestrator calls specialists; many callers need a shared layer (ADR-007 in [Decisions](DECISIONS.md)).
 
 ## Quick Start

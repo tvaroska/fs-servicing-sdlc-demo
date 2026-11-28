@@ -6,6 +6,7 @@ import httpx
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 
+from bank.common.clients.egress import SmsSendResponse, UspsLookupResponse
 from bank.common.ids import (
     HEADER_CONVERSATION_ID,
     HEADER_EGRESS_KEY,
@@ -20,7 +21,7 @@ from bank.egress.usps import forward_usps_address_lookup, validate_usps_query_pa
 router = APIRouter()
 
 
-@router.get("/usps/address")
+@router.get("/usps/address", response_model=UspsLookupResponse)
 async def get_usps_address(
     request: Request,
     ctx: EgressCtxDep,
@@ -28,13 +29,15 @@ async def get_usps_address(
     req_id_hdr: str | None = Header(default=None, alias=HEADER_REQUEST_ID),
     conv_id_hdr: str | None = Header(default=None, alias=HEADER_CONVERSATION_ID),
 ) -> JSONResponse:
-    effective_req_id = req_id_hdr or "req_usps"
-    effective_conv_id = conv_id_hdr or "conv_usps"
+    effective_req_id = "req_egress_unauth"
+    effective_conv_id = "conv_egress_unauth"
     try:
         revoked_hashes = await ctx.get_revoked_key_hashes()
         source_agent = ctx.engine.resolve_source_agent(
             egress_key, revoked_key_hashes=revoked_hashes
         )
+        effective_req_id = req_id_hdr or "req_usps"
+        effective_conv_id = conv_id_hdr or "conv_usps"
         ctx.engine.check_destination_allowed(source_agent, "usps:address", route="lookup")
         clean_query, field_names = validate_usps_query_params(
             dict(request.query_params), source_agent=source_agent
@@ -59,7 +62,7 @@ async def get_usps_address(
     return JSONResponse(status_code=status_code, content=body)
 
 
-@router.post("/sms/send")
+@router.post("/sms/send", response_model=SmsSendResponse)
 async def post_sms_send(
     request: Request,
     ctx: EgressCtxDep,
@@ -67,14 +70,16 @@ async def post_sms_send(
     req_id_hdr: str | None = Header(default=None, alias=HEADER_REQUEST_ID),
     conv_id_hdr: str | None = Header(default=None, alias=HEADER_CONVERSATION_ID),
 ) -> JSONResponse:
-    effective_req_id = req_id_hdr or "req_sms"
-    effective_conv_id = conv_id_hdr or "conv_sms"
+    effective_req_id = "req_egress_unauth"
+    effective_conv_id = "conv_egress_unauth"
     destination = "sms:phone_simulator"
     try:
         revoked_hashes = await ctx.get_revoked_key_hashes()
         source_agent = ctx.engine.resolve_source_agent(
             egress_key, revoked_key_hashes=revoked_hashes
         )
+        effective_req_id = req_id_hdr or "req_sms"
+        effective_conv_id = conv_id_hdr or "conv_sms"
         ctx.engine.check_destination_allowed(source_agent, destination, route="send")
         payload = await request.json()
         phone = str(payload.get("phone") or "").strip()
@@ -99,8 +104,8 @@ async def post_sms_send(
         if ctx.phone_simulator_client is not None:
             s_resp = await ctx.phone_simulator_client.post("/sms", headers=hdrs, json=outbound_json)
         else:
-            s_resp = await ctx.vendor_a2a._pool.post(
-                f"{ctx.phone_simulator_url}/sms", headers=hdrs, json=outbound_json
+            s_resp = await ctx.vendor_a2a.request_url(
+                "POST", f"{ctx.phone_simulator_url}/sms", headers=hdrs, json_body=outbound_json
             )
         resp_code = s_resp.status_code
         resp_json = s_resp.json()

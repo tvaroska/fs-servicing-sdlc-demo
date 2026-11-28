@@ -8,6 +8,12 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from bank.common.clients.control_plane import (
+    ApprovalRecordModel,
+    HandoffRecordModel,
+    StaffCallbackRecordModel,
+    StaffQueueResponseModel,
+)
 from bank.control_plane.deps import HandoffCallerService, OpsOrRiskOrCooAuth, StoreDep
 from bank.control_plane.queue import (
     create_handoff,
@@ -38,7 +44,7 @@ class HandoffCreateRequest(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
-@router.get("/queue")
+@router.get("/queue", response_model=StaffQueueResponseModel)
 async def get_queue(
     cp_store: StoreDep,
     _auth: OpsOrRiskOrCooAuth,
@@ -46,7 +52,7 @@ async def get_queue(
     return await list_staff_queue(cp_store)
 
 
-@router.post("/queue/{approval_id}/callback")
+@router.post("/queue/{approval_id}/callback", response_model=StaffCallbackRecordModel)
 async def post_queue_callback(
     approval_id: str,
     req: CallbackLogRequest,
@@ -67,7 +73,11 @@ async def post_queue_callback(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/queue/{approval_id}/decision")
+@router.post(
+    "/queue/{approval_id}/decision",
+    response_model=ApprovalRecordModel,
+    response_model_exclude_unset=True,
+)
 async def post_queue_decision(
     approval_id: str,
     req: StaffDecisionRequest,
@@ -97,7 +107,7 @@ async def post_queue_decision(
         )
 
 
-@router.post("/handoffs")
+@router.post("/handoffs", response_model=HandoffRecordModel)
 async def post_handoffs(
     req: HandoffCreateRequest,
     cp_store: StoreDep,

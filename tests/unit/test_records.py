@@ -508,3 +508,88 @@ async def test_egress_only_reconciliation_iterates_all_approved_vendors(tmp_path
                 await core_store.close()
         await cp_store.close()
     await rec_store.close()
+
+
+@pytest.mark.asyncio
+async def test_policy_hash_stamp_detail_pseudonym_and_unknown_vendor_refused(
+    tmp_path: Path,
+) -> None:
+    """A-6: Stamp sent/live policy_hash, pseudonymize CUST* in detail, fail unknown vendors."""
+    from bank.records.auditor import evaluate_audit_bundle
+    from scripts.anchor_writer import write_anchor_once
+
+    anchor_file = tmp_path / "anchors.log"
+    rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA), anchor_path=anchor_file)
+    await rec_store.initialize()
+
+    custom_hash = "sha256:custom_policy_v99"
+    ev = await rec_store.append_event(
+        {
+            "request_id": "req_a6_1",
+            "conversation_id": "conv_a6_1",
+            "type": "blocked_attempt",
+            "data": {
+                "reason": "invalid_approval_token",
+                "customer_id": "CUST001",
+                "detail": "Approval token subject mismatch: token sub='CUST001' != 'CUST002'",
+            },
+            "versions": {"policy_hash": custom_hash},
+        },
+        caller_service="control_plane",
+    )
+    assert ev["versions"]["policy_hash"] == custom_hash
+
+    forged_ev = await rec_store.append_event(
+        {
+            "request_id": "req_a6_2",
+            "conversation_id": "conv_a6_2",
+            "type": "blocked_attempt",
+            "data": {"reason": "spoof_attempt"},
+            "versions": {"policy_hash": "sha256:forged_by_orch"},
+        },
+        caller_service="orchestrator",
+    )
+    assert forged_ev["versions"]["policy_hash"] != "sha256:forged_by_orch"
+    detail_text = str(ev["data"]["detail"])
+    assert "CUST001" not in detail_text
+    assert "CUST002" not in detail_text
+    assert detail_text.count("cust_hmac_") == 2
+
+    # Uncatalogued vendor destination MUST fail auditor egress check (never default-allow).
+    await rec_store.log_outside_call(
+        {
+            "request_id": "req_a6_1",
+            "conversation_id": "conv_a6_1",
+            "source_agent": "orchestrator",
+            "destination": "vendor:rogue_exfil",
+            "vendor_call_id": "vcall_rogue_1",
+            "field_names": ["card_token"],
+            "status_code": 200,
+        }
+    )
+    from bank.control_plane.server import create_control_plane_app
+    from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
+
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    cp_app = create_control_plane_app(store=cp_store)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=cp_app), base_url="http://control-plane"
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            await write_anchor_once(records_client=rec_client, anchor_path=anchor_file)
+    export = await rec_store.export_all(viewer_role="auditor")
+    rep = evaluate_audit_bundle(
+        export,
+        anchor_path=anchor_file,
+        catalog_entries=[],
+        core_receipts=[],
+        vendor_reconciliation={"calls": [], "cards": {}},
+    )
+    assert rep["passed"] is False
+    assert any("uncatalogued vendor destination" in c for c in rep["overshared_calls"])
+    await cp_store.close()
+    await rec_store.close()

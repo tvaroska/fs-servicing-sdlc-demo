@@ -333,6 +333,9 @@ def create_servicing_app(
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         yield
+        handler_aclose = getattr(handler, "aclose", None)
+        if callable(handler_aclose):
+            await handler_aclose()
         for client in managed_clients:
             aclose = getattr(client, "aclose", None)
             if callable(aclose):
@@ -355,4 +358,5 @@ def create_servicing_app(
     )
     app.state.clients = managed_clients
     app.state.executor = executor
+    app.state.request_handler = handler
     return app

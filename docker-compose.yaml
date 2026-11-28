@@ -209,7 +209,6 @@ services:
     command: uv run --no-sync python -m specialists.address_change.server
     env_file:
       - docker/common.env
-      - docker/address-change.env
     volumes:
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
@@ -228,7 +227,6 @@ services:
     command: uv run --no-sync python -m specialists.mail_hold.server
     env_file:
       - docker/common.env
-      - docker/mail-hold.env
     volumes:
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
@@ -247,7 +245,6 @@ services:
     command: uv run --no-sync python -m specialists.open_account.server
     env_file:
       - docker/common.env
-      - docker/open-account.env
     volumes:
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
@@ -266,7 +263,6 @@ services:
     command: uv run --no-sync python -m specialists.close_account.server
     env_file:
       - docker/common.env
-      - docker/close-account.env
     volumes:
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro

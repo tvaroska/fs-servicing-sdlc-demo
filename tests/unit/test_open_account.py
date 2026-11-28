@@ -14,7 +14,7 @@ from bank.common.identity import issue_identity_token
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
-from bank.core.rules import get_customer_facts
+from bank.core.address import get_customer_facts
 from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
 from bank.records.server import create_records_app

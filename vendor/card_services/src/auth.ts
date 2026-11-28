@@ -1,8 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const DEFAULT_CREDENTIAL = "cred_card_vendor_static_001";
-
 function extractYamlValue(filePath: string, key: string): string | undefined {
   if (!fs.existsSync(filePath)) {
     return undefined;
@@ -39,7 +37,9 @@ export function loadExpectedCredential(secretsDir?: string): string {
     return fromEgressKeys;
   }
 
-  return DEFAULT_CREDENTIAL;
+  throw new Error(
+    `Missing card_vendor_credential in CARD_VENDOR_CREDENTIAL or ${baseDir}. Run python scripts/gen_keys.py.`,
+  );
 }
 
 export function verifyBankCredential(

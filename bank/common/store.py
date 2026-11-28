@@ -330,12 +330,17 @@ class InMemoryBackend:
                     msg = f"Column {table_name}.{col.name} cannot be NULL"
                     raise ValueError(msg)
                 else:
+                    if is_auto_pk and isinstance(val, int) and not isinstance(val, bool):
+                        self._counters[table_name] = max(self._counters.get(table_name, 0), val)
                     row[col.name] = copy.deepcopy(val)
             elif is_auto_pk:
                 self._counters[table_name] = self._counters.get(table_name, 0) + 1
                 row[col.name] = self._counters[table_name]
             elif col.default is not None and col.default.is_scalar:
                 row[col.name] = copy.deepcopy(getattr(col.default, "arg", None))
+            elif col.default is not None and col.default.is_callable:
+                default_fn = getattr(col.default, "arg", None)
+                row[col.name] = copy.deepcopy(default_fn(None)) if callable(default_fn) else None
             elif not col.nullable:
                 msg = f"Missing required non-nullable column {table_name}.{col.name}"
                 raise ValueError(msg)
@@ -700,6 +705,11 @@ class SqlBackend:
     ) -> int:
         table = self._get_table(table_name)
         clauses = self._where_clauses(table, where)
+        for k in values:
+            if k not in table.c:
+                raise KeyError(k)
+        if not values:
+            return await self._count_rows_on_conn(conn, table_name, where=where)
         stmt = update(table)
         if clauses:
             stmt = stmt.where(and_(*clauses))

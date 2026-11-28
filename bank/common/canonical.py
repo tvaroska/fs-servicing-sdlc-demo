@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -90,6 +91,9 @@ def hmac_customer_id(
     return f"cust_hmac_{digest[:16]}"
 
 
+_CUST_ID_EMBEDDED_RE = re.compile(r"(?<![A-Za-z0-9])CUST\d{3,}(?![A-Za-z0-9])", re.IGNORECASE)
+
+
 def pseudonymize_audit_data(
     value: Any,
     *,
@@ -119,6 +123,13 @@ def pseudonymize_audit_data(
         return [
             pseudonymize_audit_data(item, secret=secret, secrets_dir=secrets_dir) for item in value
         ]
-    if isinstance(value, str) and value.startswith("CUST") and value[4:].isdigit():
-        return hmac_customer_id(value, secret=secret, secrets_dir=secrets_dir)
+    if isinstance(value, str):
+        if _CUST_ID_EMBEDDED_RE.search(value):
+            return _CUST_ID_EMBEDDED_RE.sub(
+                lambda m: hmac_customer_id(
+                    m.group(0).upper(), secret=secret, secrets_dir=secrets_dir
+                ),
+                value,
+            )
+        return value
     return value

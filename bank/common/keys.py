@@ -197,37 +197,61 @@ def _iter_scoped_service_bundles(base: Path) -> list[tuple[str, dict[str, Any]]]
     return bundles
 
 
-def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
-    """Load `service_keys.yaml` (or per-service `services/<name>.yaml`) mapping service -> key."""
+def _load_flat_yaml_keys(
+    *,
+    filename: str,
+    yaml_root_key: str,
+    cache_tag: str,
+    required_names: tuple[str, ...],
+    missing_label: str,
+    bundle_key: str,
+    extra_bundle_keys: tuple[str, ...] = (),
+    secrets_dir: Path | None = None,
+) -> dict[str, str]:
     base = secrets_dir or get_secrets_dir()
     resolved_base = base.resolve()
-    path = base / "service_keys.yaml"
+    path = base / filename
     file_sig = _stat_signature(path)
     if file_sig is None or not path.is_file():
-        scoped = {
-            name: str(bundle["service_key"])
-            for name, bundle in _iter_scoped_service_bundles(base)
-            if str(bundle.get("service_key") or "").strip()
-        }
+        scoped: dict[str, str] = {}
+        for name, bundle in _iter_scoped_service_bundles(base):
+            if str(bundle.get(bundle_key) or "").strip():
+                scoped[name] = str(bundle[bundle_key])
+            for extra_key in extra_bundle_keys:
+                if str(bundle.get(extra_key) or "").strip():
+                    scoped[extra_key] = str(bundle[extra_key])
         if scoped:
             return dict(scoped)
         raise _missing_error(path)
     sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
-    cache_key = ("service_keys", resolved_base)
+    cache_key = (cache_tag, resolved_base)
     cached = _YAML_CACHE.get(cache_key)
     if cached is not None and cached[0] == sig_tuple:
         cached_map: dict[str, str] = cached[1]
         return dict(cached_map)
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    mapping = raw.get("service_keys")
+    mapping = raw.get(yaml_root_key)
     if not isinstance(mapping, dict) or not mapping:
-        raise _missing_error(path, "missing 'service_keys' mapping")
+        raise _missing_error(path, f"missing '{yaml_root_key}' mapping")
     result = {str(k): str(v) for k, v in mapping.items() if str(v).strip()}
-    missing_svcs = [s for s in SERVICE_NAMES if s not in result]
-    if missing_svcs:
-        raise _missing_error(path, f"missing service keys for {missing_svcs}")
+    missing = [name for name in required_names if name not in result]
+    if missing:
+        raise _missing_error(path, f"missing {missing_label} for {missing}")
     _YAML_CACHE[cache_key] = (sig_tuple, result)
     return dict(result)
+
+
+def load_service_keys(secrets_dir: Path | None = None) -> dict[str, str]:
+    """Load `service_keys.yaml` (or per-service `services/<name>.yaml`) mapping service -> key."""
+    return _load_flat_yaml_keys(
+        filename="service_keys.yaml",
+        yaml_root_key="service_keys",
+        cache_tag="service_keys",
+        required_names=SERVICE_NAMES,
+        missing_label="service keys",
+        bundle_key="service_key",
+        secrets_dir=secrets_dir,
+    )
 
 
 def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -275,71 +299,29 @@ def load_agent_keys(secrets_dir: Path | None = None) -> dict[str, dict[str, Any]
 
 def load_model_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `model_keys.yaml` (or per-service `services/<name>.yaml`) mapping agent -> model key."""
-    base = secrets_dir or get_secrets_dir()
-    resolved_base = base.resolve()
-    path = base / "model_keys.yaml"
-    file_sig = _stat_signature(path)
-    if file_sig is None or not path.is_file():
-        scoped = {
-            name: str(bundle["model_key"])
-            for name, bundle in _iter_scoped_service_bundles(base)
-            if str(bundle.get("model_key") or "").strip()
-        }
-        if scoped:
-            return dict(scoped)
-        raise _missing_error(path)
-    sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
-    cache_key = ("model_keys", resolved_base)
-    cached = _YAML_CACHE.get(cache_key)
-    if cached is not None and cached[0] == sig_tuple:
-        cached_map: dict[str, str] = cached[1]
-        return dict(cached_map)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    mapping = raw.get("model_keys")
-    if not isinstance(mapping, dict) or not mapping:
-        raise _missing_error(path, "missing 'model_keys' mapping")
-    result = {str(k): str(v) for k, v in mapping.items() if str(v).strip()}
-    missing_models = [m for m in MODEL_AGENT_NAMES if m not in result]
-    if missing_models:
-        raise _missing_error(path, f"missing model keys for {missing_models}")
-    _YAML_CACHE[cache_key] = (sig_tuple, result)
-    return dict(result)
+    return _load_flat_yaml_keys(
+        filename="model_keys.yaml",
+        yaml_root_key="model_keys",
+        cache_tag="model_keys",
+        required_names=MODEL_AGENT_NAMES,
+        missing_label="model keys",
+        bundle_key="model_key",
+        secrets_dir=secrets_dir,
+    )
 
 
 def load_egress_keys(secrets_dir: Path | None = None) -> dict[str, str]:
     """Load `egress_keys.yaml` (or `services/<name>.yaml`) mapping agent -> egress key."""
-    base = secrets_dir or get_secrets_dir()
-    resolved_base = base.resolve()
-    path = base / "egress_keys.yaml"
-    file_sig = _stat_signature(path)
-    if file_sig is None or not path.is_file():
-        scoped: dict[str, str] = {}
-        for name, bundle in _iter_scoped_service_bundles(base):
-            if str(bundle.get("egress_key") or "").strip():
-                scoped[name] = str(bundle["egress_key"])
-            if str(bundle.get("card_vendor_credential") or "").strip():
-                scoped["card_vendor_credential"] = str(bundle["card_vendor_credential"])
-            if str(bundle.get("phone_simulator_credential") or "").strip():
-                scoped["phone_simulator_credential"] = str(bundle["phone_simulator_credential"])
-        if scoped:
-            return dict(scoped)
-        raise _missing_error(path)
-    sig_tuple = ((path.name, file_sig[0], file_sig[1]),)
-    cache_key = ("egress_keys", resolved_base)
-    cached = _YAML_CACHE.get(cache_key)
-    if cached is not None and cached[0] == sig_tuple:
-        cached_map: dict[str, str] = cached[1]
-        return dict(cached_map)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    mapping = raw.get("egress_keys")
-    if not isinstance(mapping, dict) or not mapping:
-        raise _missing_error(path, "missing 'egress_keys' mapping")
-    result = {str(k): str(v) for k, v in mapping.items() if str(v).strip()}
-    missing_egress = [e for e in EGRESS_KEY_NAMES if e not in result]
-    if missing_egress:
-        raise _missing_error(path, f"missing egress keys for {missing_egress}")
-    _YAML_CACHE[cache_key] = (sig_tuple, result)
-    return dict(result)
+    return _load_flat_yaml_keys(
+        filename="egress_keys.yaml",
+        yaml_root_key="egress_keys",
+        cache_tag="egress_keys",
+        required_names=EGRESS_KEY_NAMES,
+        missing_label="egress keys",
+        bundle_key="egress_key",
+        extra_bundle_keys=("card_vendor_credential", "phone_simulator_credential"),
+        secrets_dir=secrets_dir,
+    )
 
 
 def hash_key_material(raw_key: str) -> str:
@@ -461,11 +443,18 @@ def require_service_keys_present(
 
 
 def _write_secret_file(path: Path, content: bytes | str) -> None:
-    if isinstance(content, str):
-        path.write_text(content, encoding="utf-8")
-    else:
-        path.write_bytes(content)
-    path.chmod(0o600)
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def write_all_keys(secrets_dir: Path | None = None) -> Path:

@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
 from sqlalchemy import JSON, Boolean, Column, Integer, MetaData, String, Table, Text
 
 from bank.common.canonical import (
@@ -24,6 +22,7 @@ from bank.common.events import (
     NoticeSentEventData,
 )
 from bank.common.keys import REPO_ROOT, require_service_keys_present
+from bank.common.policy import load_policy_config
 from bank.common.store import InMemoryBackend, StorageBackend
 from bank.records.anchor import verify_anchors_against_events
 from bank.records.chain import (
@@ -176,13 +175,11 @@ FORBIDDEN_FREE_TEXT_KEYS: frozenset[str] = frozenset(
 _OTP_DIGITS_RE = re.compile(r"\b\d{6}\b")
 
 
-@functools.lru_cache(maxsize=1)
 def _default_policy_hash() -> str:
     policy_file = REPO_ROOT / "config" / "policy.yaml"
     if policy_file.is_file():
-        raw = yaml.safe_load(policy_file.read_text(encoding="utf-8")) or {}
-        return f"sha256:{sha256_canonical(raw)}"
-    return f"sha256:{sha256_canonical({})}"
+        return load_policy_config(policy_file).policy_hash
+    return sha256_canonical({})
 
 
 def _build_default_versions() -> dict[str, Any]:
@@ -240,6 +237,18 @@ class RecordsStore:
             return ""
         return hmac_customer_id(customer_id, secret=self._customer_hmac_secret)
 
+    @property
+    def anchor_path(self) -> Path | None:
+        return self._anchor_path
+
+    @property
+    def public_key_pem(self) -> bytes | None:
+        return self._public_key_pem
+
+    @property
+    def has_version_provider(self) -> bool:
+        return self._version_provider is not None
+
     def set_version_provider(self, provider: Callable[[], Awaitable[dict[str, Any]]]) -> None:
         """Attach an async catalog/policy version provider for automatic event stamping."""
         self._version_provider = provider
@@ -287,6 +296,7 @@ class RecordsStore:
         payload: AuditEventCreate | Mapping[str, Any],
         *,
         bound_actor: EventActor | None = None,
+        caller_service: str | None = None,
     ) -> dict[str, Any]:
         """Validate, pseudonymize customer IDs, bind server `actor`/`at`, hash-chain, and sign."""
         model = (
@@ -310,6 +320,8 @@ class RecordsStore:
             secret=self._customer_hmac_secret,
         )
 
+        caller_versions = dict(model.versions or {})
+        caller_policy_hash = str(caller_versions.get("policy_hash") or "").strip()
         provider_versions: dict[str, Any] = {}
         if self._version_provider is not None:
             provider_versions = await self._version_provider()
@@ -317,6 +329,13 @@ class RecordsStore:
             **_build_default_versions(),
             **provider_versions,
         }
+        is_policy_authority = caller_service == "control_plane" or (
+            caller_service is None
+            and effective_actor.kind == "service"
+            and effective_actor.id == "control_plane"
+        )
+        if is_policy_authority and caller_policy_hash and caller_policy_hash != "default":
+            merged_versions["policy_hash"] = caller_policy_hash
         async with self._append_lock, self.backend.transaction() as tx:
             req_mc = await tx.select_rows(
                 "model_calls",

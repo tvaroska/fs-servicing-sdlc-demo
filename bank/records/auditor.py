@@ -491,14 +491,15 @@ def _check_egress_scopes(
     vendor_allowed: dict[str, set[str]] = {}
     for entry in catalog_entries or []:
         if entry.get("kind") == "vendor":
+            vendor_name = str(entry.get("name") or "")
             union_fields = {
                 str(f)
                 for flist in dict(entry.get("approved_scopes") or {}).values()
                 if isinstance(flist, list)
                 for f in flist
             }
-            if union_fields:
-                vendor_allowed[str(entry.get("name") or "")] = union_fields
+            if vendor_name:
+                vendor_allowed[vendor_name] = union_fields
 
     overshared: list[str] = []
     for row in outside_calls:
@@ -521,14 +522,18 @@ def _check_egress_scopes(
             if extra:
                 overshared.append(f"request {rid} -> {dest}: unapproved fields {sorted(extra)}")
         else:
-            allowed = vendor_allowed.get(
-                dest.removeprefix("vendor:"), set(DEFAULT_VENDOR_ALLOWED_FIELDS)
-            )
-            extra = fields - allowed
-            if extra:
+            vendor_key = dest.removeprefix("vendor:")
+            if vendor_key not in vendor_allowed:
                 overshared.append(
-                    f"request {rid} -> {dest}: fields outside approved_scopes {sorted(extra)}"
+                    f"request {rid} -> {dest}: uncatalogued vendor destination {dest!r}"
                 )
+            else:
+                allowed = vendor_allowed[vendor_key]
+                extra = fields - allowed
+                if extra:
+                    overshared.append(
+                        f"request {rid} -> {dest}: fields outside approved_scopes {sorted(extra)}"
+                    )
     return EgressScopeResult(overshared_calls=overshared)
 
 

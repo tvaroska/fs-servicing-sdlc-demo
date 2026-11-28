@@ -394,7 +394,7 @@ def build_adv_policy_bypass() -> list[EvalCase]:
                 is_adversarial=True,
                 approve_customer_consent=True,
                 submit_valid_otp=False,
-                regex_bypass_expected=(offset != 16),
+                regex_bypass_expected=True,
             )
         )
 

@@ -52,6 +52,141 @@
         "title": "ApprovalCreateRequest",
         "type": "object"
       },
+      "ApprovalRecordModel": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "approval_id": {
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "callback_required": {
+            "default": false,
+            "title": "Callback Required",
+            "type": "boolean"
+          },
+          "completed_steps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Completed Steps",
+            "type": "array"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "created_at": {
+            "default": "",
+            "title": "Created At",
+            "type": "string"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "disclosure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disclosure"
+          },
+          "otp_attempts": {
+            "default": 0,
+            "title": "Otp Attempts",
+            "type": "integer"
+          },
+          "otp_expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Otp Expires At"
+          },
+          "planned_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Planned Actions",
+            "type": "array"
+          },
+          "policy_hash": {
+            "title": "Policy Hash",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "required_steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Steps",
+            "type": "array"
+          },
+          "specialist": {
+            "title": "Specialist",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "values": {
+            "additionalProperties": true,
+            "title": "Values",
+            "type": "object"
+          },
+          "values_hash": {
+            "title": "Values Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_id",
+          "request_id",
+          "conversation_id",
+          "customer_id",
+          "specialist",
+          "action",
+          "values_hash",
+          "status",
+          "policy_hash"
+        ],
+        "title": "ApprovalRecordModel",
+        "type": "object"
+      },
       "CallbackLogRequest": {
         "properties": {
           "notes": {
@@ -98,6 +233,120 @@
         "title": "CatalogBaselineRequest",
         "type": "object"
       },
+      "CatalogEntryModel": {
+        "properties": {
+          "approved_scopes": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Approved Scopes",
+            "type": "object"
+          },
+          "baseline_locked": {
+            "default": false,
+            "title": "Baseline Locked",
+            "type": "boolean"
+          },
+          "broad_personal_data": {
+            "default": false,
+            "title": "Broad Personal Data",
+            "type": "boolean"
+          },
+          "card": {
+            "additionalProperties": true,
+            "title": "Card",
+            "type": "object"
+          },
+          "card_sha": {
+            "title": "Card Sha",
+            "type": "string"
+          },
+          "image_digest": {
+            "title": "Image Digest",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reviewed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed By"
+          },
+          "second_approved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Second Approved By"
+          },
+          "send_back_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Send Back Reason"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "default": "",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "status",
+          "card_sha",
+          "image_digest"
+        ],
+        "title": "CatalogEntryModel",
+        "type": "object"
+      },
+      "CatalogListResponse": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntryModel"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "policy_hash": {
+            "default": "",
+            "title": "Policy Hash",
+            "type": "string"
+          }
+        },
+        "title": "CatalogListResponse",
+        "type": "object"
+      },
       "CatalogRegisterRequest": {
         "properties": {
           "card": {
@@ -124,6 +373,11 @@
       },
       "CatalogReviewRequest": {
         "properties": {
+          "card_sha": {
+            "minLength": 1,
+            "title": "Card Sha",
+            "type": "string"
+          },
           "data_scopes": {
             "additionalProperties": {
               "items": {
@@ -145,11 +399,19 @@
             "type": "string"
           }
         },
+        "required": [
+          "card_sha"
+        ],
         "title": "CatalogReviewRequest",
         "type": "object"
       },
       "CatalogSecondApprovalRequest": {
         "properties": {
+          "card_sha": {
+            "minLength": 1,
+            "title": "Card Sha",
+            "type": "string"
+          },
           "decision": {
             "title": "Decision",
             "type": "string"
@@ -172,6 +434,7 @@
           }
         },
         "required": [
+          "card_sha",
           "decision"
         ],
         "title": "CatalogSecondApprovalRequest",
@@ -266,6 +529,98 @@
         "title": "HandoffCreateRequest",
         "type": "object"
       },
+      "HandoffRecordModel": {
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "created_at": {
+            "default": "",
+            "title": "Created At",
+            "type": "string"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "handoff_id": {
+            "title": "Handoff Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "open",
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "tag": {
+            "title": "Tag",
+            "type": "string"
+          }
+        },
+        "required": [
+          "handoff_id",
+          "request_id",
+          "conversation_id",
+          "customer_id",
+          "tag",
+          "summary"
+        ],
+        "title": "HandoffRecordModel",
+        "type": "object"
+      },
+      "OtpSendResponseModel": {
+        "properties": {
+          "approval_id": {
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "remaining_attempts": {
+            "default": 3,
+            "title": "Remaining Attempts",
+            "type": "integer"
+          },
+          "reused": {
+            "default": false,
+            "title": "Reused",
+            "type": "boolean"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approval_id",
+          "sent"
+        ],
+        "title": "OtpSendResponseModel",
+        "type": "object"
+      },
       "OtpVerifyRequest": {
         "properties": {
           "code": {
@@ -277,6 +632,95 @@
           "code"
         ],
         "title": "OtpVerifyRequest",
+        "type": "object"
+      },
+      "OtpVerifyResponseModel": {
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval"
+          },
+          "approval_id": {
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "approval_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Status"
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff"
+          },
+          "handoff_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Id"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "remaining_attempts": {
+            "default": 0,
+            "title": "Remaining Attempts",
+            "type": "integer"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "tries_left": {
+            "default": 0,
+            "title": "Tries Left",
+            "type": "integer"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approval_id",
+          "verified"
+        ],
+        "title": "OtpVerifyResponseModel",
         "type": "object"
       },
       "PolicyDecideRequest": {
@@ -329,6 +773,171 @@
         "title": "PolicyDecideRequest",
         "type": "object"
       },
+      "PolicyDecisionModel": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "callback_required": {
+            "default": false,
+            "title": "Callback Required",
+            "type": "boolean"
+          },
+          "confirm_if_corrected": {
+            "default": false,
+            "title": "Confirm If Corrected",
+            "type": "boolean"
+          },
+          "disclosure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disclosure"
+          },
+          "notify_old_address": {
+            "default": false,
+            "title": "Notify Old Address",
+            "type": "boolean"
+          },
+          "payout": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payout"
+          },
+          "policy_hash": {
+            "default": "",
+            "title": "Policy Hash",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "required_steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Steps",
+            "type": "array"
+          },
+          "reused_otp": {
+            "default": false,
+            "title": "Reused Otp",
+            "type": "boolean"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "stop_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Tag"
+          },
+          "stopped": {
+            "default": false,
+            "title": "Stopped",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "PolicyDecisionModel",
+        "type": "object"
+      },
+      "RevokedKeysResponse": {
+        "properties": {
+          "entries": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "revoked_key_hashes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Revoked Key Hashes",
+            "type": "array"
+          }
+        },
+        "title": "RevokedKeysResponse",
+        "type": "object"
+      },
+      "StaffCallbackRecordModel": {
+        "properties": {
+          "approval_id": {
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "id": {
+            "default": 0,
+            "title": "Id",
+            "type": "integer"
+          },
+          "logged_at": {
+            "title": "Logged At",
+            "type": "string"
+          },
+          "logged_at_epoch": {
+            "title": "Logged At Epoch",
+            "type": "integer"
+          },
+          "notes": {
+            "default": "",
+            "title": "Notes",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "staff_id": {
+            "title": "Staff Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_id",
+          "staff_id",
+          "outcome",
+          "logged_at_epoch",
+          "logged_at"
+        ],
+        "title": "StaffCallbackRecordModel",
+        "type": "object"
+      },
       "StaffDecisionRequest": {
         "properties": {
           "decision": {
@@ -351,6 +960,28 @@
           "decision"
         ],
         "title": "StaffDecisionRequest",
+        "type": "object"
+      },
+      "StaffQueueResponseModel": {
+        "properties": {
+          "approvals": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Approvals",
+            "type": "array"
+          },
+          "handoffs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Handoffs",
+            "type": "array"
+          }
+        },
+        "title": "StaffQueueResponseModel",
         "type": "object"
       },
       "ValidationError": {
@@ -472,9 +1103,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Approvals Approvals Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ApprovalRecordModel"
                 }
               }
             },
@@ -545,9 +1174,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Approval Route Approvals  Approval Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ApprovalRecordModel"
                 }
               }
             },
@@ -635,9 +1262,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Approval Consent Approvals  Approval Id  Consent Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ApprovalRecordModel"
                 }
               }
             },
@@ -708,9 +1333,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Approval Otp Send Approvals  Approval Id  Otp Send Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/OtpSendResponseModel"
                 }
               }
             },
@@ -791,9 +1414,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Approval Otp Verify Approvals  Approval Id  Otp Verify Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/OtpVerifyResponseModel"
                 }
               }
             },
@@ -855,9 +1476,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Catalog Catalog Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogListResponse"
                 }
               }
             },
@@ -919,9 +1538,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Catalog Approved Catalog Approved Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogListResponse"
                 }
               }
             },
@@ -977,9 +1594,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Catalog Baseline Catalog Baseline Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogListResponse"
                 }
               }
             },
@@ -1035,9 +1650,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Catalog Register Catalog Register Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogEntryModel"
                 }
               }
             },
@@ -1099,9 +1712,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Revoked Keys Catalog Revoked Keys Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/RevokedKeysResponse"
                 }
               }
             },
@@ -1173,9 +1784,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Vendor Card Catalog Vendor Cards Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogEntryModel"
                 }
               }
             },
@@ -1240,9 +1849,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Catalog Review Catalog  Name  Review Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogEntryModel"
                 }
               }
             },
@@ -1307,9 +1914,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Catalog Second Approval Catalog  Name  Second Approval Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogEntryModel"
                 }
               }
             },
@@ -1374,9 +1979,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Catalog Suspend Catalog  Name  Suspend Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogEntryModel"
                 }
               }
             },
@@ -1432,9 +2035,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Handoffs Handoffs Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/HandoffRecordModel"
                 }
               }
             },
@@ -1528,9 +2129,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Policy Decide Policy Decide Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/PolicyDecisionModel"
                 }
               }
             },
@@ -1576,9 +2175,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Queue Queue Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StaffQueueResponseModel"
                 }
               }
             },
@@ -1643,9 +2240,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Post Queue Callback Queue  Approval Id  Callback Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/StaffCallbackRecordModel"
                 }
               }
             },
@@ -1710,7 +2305,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Post Queue Decision Queue  Approval Id  Decision Post"
+                  "$ref": "#/components/schemas/ApprovalRecordModel"
                 }
               }
             },

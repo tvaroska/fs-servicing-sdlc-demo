@@ -617,6 +617,11 @@ async def running_servicing_stack(
                 control_plane_app=cp_app,
             )
         finally:
+            for app_obj in (ac_app, mh_app, oa_app, ca_app, orch_app):
+                req_handler = getattr(getattr(app_obj, "state", None), "request_handler", None)
+                aclose_handler = getattr(req_handler, "aclose", None)
+                if callable(aclose_handler):
+                    await aclose_handler()
             await conv_store.close()
             await cp_store.close()
             await core_store.close()

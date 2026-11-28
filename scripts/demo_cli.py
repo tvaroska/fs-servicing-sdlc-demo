@@ -623,6 +623,11 @@ async def run_demo_replay() -> dict[str, Any]:
                     anchor_path=anchor_path,
                     secrets_dir=secrets_dir,
                 )
+                for app_obj in (ac_app, mh_app, ca_app, orch_app):
+                    req_handler = getattr(getattr(app_obj, "state", None), "request_handler", None)
+                    aclose_handler = getattr(req_handler, "aclose", None)
+                    if callable(aclose_handler):
+                        await aclose_handler()
         finally:
             await chan_store.close()
             await cp_store.close()

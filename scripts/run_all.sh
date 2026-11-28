@@ -60,6 +60,7 @@ export FS_RECORDS_DB_URL="${FS_RECORDS_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/
 export FS_CONTROL_PLANE_DB_URL="${FS_CONTROL_PLANE_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/control_plane.db}"
 export FS_CORE_DB_URL="${FS_CORE_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/core.db}"
 export FS_CHANNEL_DB_URL="${FS_CHANNEL_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/channel.db}"
+export FS_EGRESS_DB_URL="${FS_EGRESS_DB_URL:-sqlite+aiosqlite:///$PROJECT_DIR/data/db/egress.db}"
 
 echo "Starting Records Service (port 8010)..."
 uv run python -m bank.records.server &

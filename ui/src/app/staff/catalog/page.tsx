@@ -261,7 +261,7 @@ function CatalogEntryCard({
             .filter(Boolean);
         }
       }
-      await reviewCatalogAgent(entry.name, "approve", scopesPayload);
+      await reviewCatalogAgent(entry.name, "approve", scopesPayload, entry.card_sha);
       await onUpdated();
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Review failed");
@@ -274,7 +274,12 @@ function CatalogEntryCard({
     setBusy(true);
     setLocalError("");
     try {
-      await secondApproveCatalogAgent(entry.name, decision, sendBackReason);
+      await secondApproveCatalogAgent(
+        entry.name,
+        decision,
+        sendBackReason,
+        entry.card_sha
+      );
       setSendBackReason("");
       await onUpdated();
     } catch (err) {

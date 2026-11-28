@@ -119,7 +119,7 @@ def issue_approval_token(
 def verify_approval_token(
     token: str,
     *,
-    expected_aud: str | None = None,
+    expected_aud: str,
     expected_sub: str | None = None,
     expected_act: str | None = None,
     expected_values: Mapping[str, Any] | None = None,
@@ -129,6 +129,9 @@ def verify_approval_token(
     """Verify approval token signature, expiry, audience, subject, action, values, and step."""
     if not token or not token.strip():
         msg = "Approval token is missing"
+        raise ApprovalTokenError(msg)
+    if not expected_aud or not expected_aud.strip():
+        msg = "Approval token expected audience is required"
         raise ApprovalTokenError(msg)
     key = public_key_pem or load_public_key_pem("control_plane_approval")
     try:
@@ -153,7 +156,7 @@ def verify_approval_token(
                     "iat",
                     "exp",
                 ],
-                "verify_aud": expected_aud is not None,
+                "verify_aud": True,
             },
         )
         claims = ApprovalClaims.model_validate(decoded)

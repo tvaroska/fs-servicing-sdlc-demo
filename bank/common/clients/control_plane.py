@@ -19,6 +19,7 @@ class CatalogEntryModel(BaseModel):
     image_digest: str
     approved_scopes: dict[str, list[str]] = Field(default_factory=dict)
     broad_personal_data: bool = False
+    baseline_locked: bool = False
     reviewed_by: str | None = None
     second_approved_by: str | None = None
     send_back_reason: str | None = None
@@ -27,10 +28,12 @@ class CatalogEntryModel(BaseModel):
 
 class CatalogListResponse(BaseModel):
     agents: list[CatalogEntryModel] = Field(default_factory=list)
+    policy_hash: str = ""
 
 
 class RevokedKeysResponse(BaseModel):
     revoked_key_hashes: list[str] = Field(default_factory=list)
+    entries: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PolicyDecisionModel(BaseModel):
@@ -58,6 +61,7 @@ class ApprovalRecordModel(BaseModel):
     action: str
     values: dict[str, Any] = Field(default_factory=dict)
     values_hash: str
+    planned_actions: list[str] = Field(default_factory=list)
     required_steps: list[str] = Field(default_factory=list)
     completed_steps: list[dict[str, Any]] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
@@ -105,6 +109,16 @@ class HandoffRecordModel(BaseModel):
     created_at: str = ""
 
 
+class StaffCallbackRecordModel(BaseModel):
+    id: int = 0
+    approval_id: str
+    staff_id: str
+    outcome: str
+    notes: str = ""
+    logged_at_epoch: int
+    logged_at: str
+
+
 class StaffQueueResponseModel(BaseModel):
     approvals: list[dict[str, Any]] = Field(default_factory=list)
     handoffs: list[dict[str, Any]] = Field(default_factory=list)
@@ -119,17 +133,27 @@ class ControlPlaneClient(BaseServiceClient):
     key_kind = "service"
     require_caller = False
 
+    async def list_catalog_response(
+        self,
+        *,
+        caller_service: str | None = None,
+        identity_token: str | None = None,
+    ) -> CatalogListResponse:
+        return await self.request_model(
+            "GET",
+            "/catalog",
+            CatalogListResponse,
+            headers=self._service_headers(caller_service, identity_token=identity_token),
+        )
+
     async def list_catalog(
         self,
         *,
         caller_service: str | None = None,
         identity_token: str | None = None,
     ) -> list[CatalogEntryModel]:
-        res = await self.request_model(
-            "GET",
-            "/catalog",
-            CatalogListResponse,
-            headers=self._service_headers(caller_service, identity_token=identity_token),
+        res = await self.list_catalog_response(
+            caller_service=caller_service, identity_token=identity_token
         )
         return res.agents
 

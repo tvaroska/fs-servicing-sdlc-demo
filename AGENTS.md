@@ -34,7 +34,7 @@ uv sync --extra dev --extra gateway
 
 # Lint, type-check & run full offline Python + contract test suite
 uv run ruff check --no-cache .
-uv run mypy bank specialists model_gateway scripts tests
+uv run mypy bank specialists model_gateway scripts tests vendor/phone_simulator
 PYTHONDONTWRITEBYTECODE=1 uv run pytest -p no:cacheprovider -v
 
 # Zero-Docker < 10 s side-by-side takeover replay CLI
