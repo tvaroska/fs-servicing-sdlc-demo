@@ -305,3 +305,42 @@ async def test_litellm_custom_provider_and_records_logger_callback(tmp_path: Pat
         assert tl_fail["model_calls"][0]["status"] == "failure"
 
     await rec_store.close()
+
+
+@pytest.mark.asyncio
+async def test_records_logger_clamps_max_tokens_default() -> None:
+    """`RecordsLoggerCallback` bounds missing or oversized `max_tokens` for partner upstreams."""
+    from model_gateway.records_logger import DEFAULT_MAX_TOKENS, RecordsLoggerCallback
+
+    cb = RecordsLoggerCallback()
+    missing = await cb.async_pre_call_hook(
+        {"user_id": "orchestrator"},
+        cache=None,
+        data={"model": "fs-default", "messages": [{"role": "user", "content": "hi"}]},
+        call_type="acompletion",
+    )
+    assert missing["max_tokens"] == DEFAULT_MAX_TOKENS
+
+    oversized = await cb.async_pre_call_hook(
+        {"user_id": "orchestrator"},
+        cache=None,
+        data={
+            "model": "fs-default",
+            "max_tokens": 128000,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+        call_type="acompletion",
+    )
+    assert oversized["max_tokens"] == DEFAULT_MAX_TOKENS
+
+    small = await cb.async_pre_call_hook(
+        {"user_id": "orchestrator"},
+        cache=None,
+        data={
+            "model": "fs-default",
+            "max_tokens": 512,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+        call_type="acompletion",
+    )
+    assert small["max_tokens"] == 512

@@ -16,6 +16,8 @@ from bank.common.events import ModelCallWrite
 from bank.common.ids import HEADER_LITELLM_METADATA
 from model_gateway.masking import mask_messages, mask_text
 
+DEFAULT_MAX_TOKENS = 4096
+
 _PROXY_RECORDS_CLIENT: ContextVar[RecordsClient | httpx.AsyncClient | None] = ContextVar(
     "fs_proxy_records_client", default=None
 )
@@ -309,6 +311,16 @@ class RecordsLoggerCallback(CustomLogger):
         if bool(data.get("stream")):
             msg = "Streaming (stream=true) is disabled on model gateway"
             raise ValueError(msg)
+
+        # Bound default output tokens so partner upstreams do not reject high defaults.
+        raw_max = data.get("max_tokens")
+        is_oversized_int = (
+            isinstance(raw_max, int)
+            and not isinstance(raw_max, bool)
+            and raw_max > DEFAULT_MAX_TOKENS
+        )
+        if raw_max is None or is_oversized_int:
+            data["max_tokens"] = DEFAULT_MAX_TOKENS
 
         raw_msgs = data.get("messages")
         if isinstance(raw_msgs, Sequence) and not isinstance(raw_msgs, (str, bytes, bytearray)):

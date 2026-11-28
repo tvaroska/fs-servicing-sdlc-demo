@@ -19,7 +19,7 @@ One-call jobs need no model (card freeze is a plain form). Multi-turn servicing 
 
 ## What the Code Guarantees
 
-225 tests across 29 files (offline, scripted model, ~2 min): 45 promise checks below (11 files) and 180 unit, security, isolation, and contract tests (18 files).
+230 tests across 30 files (offline, scripted model, ~2 min): 46 promise checks below (11 files) and 184 unit, security, isolation, and contract tests (19 files).
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |
@@ -29,7 +29,7 @@ One-call jobs need no model (card freeze is a plain form). Multi-turn servicing 
 | **G4** Two reviewers before ship | Vendor v2 requests mailing address across skills; second reviewer rejects, one click suspends | 2/2 in [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py) |
 | **G5** Tamper-evident audit trail | Ed25519-signed hash chain and isolated daily anchors; auditor reconciles all logs | 12/12 in [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
 | **G6** Checks run outside the model | Model-agnostic LiteLLM gateway (`FS_MODEL_UPSTREAM`); 1 sample `gemini-3.8-flash` run (3 journeys, 9 calls, 0 missed sign-offs, [receipt](docs/evidence/live-run-2026-11-09.md)) | 7/7 in [`test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
-| **G7** Two outbound doors only | Masked model gateway; egress refuses unapproved vendor fields (`403`) | 9/9 in [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
+| **G7** Two outbound doors only | Masked model gateway; egress refuses unapproved vendor fields (`403`) | 10/10 in [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
 
 Internal (`ADK`, `LangGraph`, Python) and vendor (`TypeScript`) agents share one `A2A v1.0` contract: 6/6 in [`test_port_contracts.py`](tests/contracts/test_port_contracts.py), [`test_card_vendor_contract.py`](tests/contracts/test_card_vendor_contract.py).
 
