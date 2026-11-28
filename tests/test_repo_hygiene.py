@@ -449,7 +449,7 @@ def test_tools_service_secrets_and_compose_e2e_no_localhost() -> None:
 
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     demo_guide = (REPO_ROOT / "docs" / "demo-guide.md").read_text(encoding="utf-8")
-    assert "--profile tools run --rm tools" in readme
+    assert "docs/demo-guide.md" in readme
     assert "--profile tools run --rm tools" in demo_guide
 
 

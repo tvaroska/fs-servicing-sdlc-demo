@@ -8,61 +8,50 @@ John changes his address, holds his mail, then asks to close his old checking ac
 
 ## Why Not Let the Agent Enforce It?
 
-An agent sees the whole conversation, but it can be talked out of a rule or skip its own pause. Where one call is the whole job, keep it simple: a card freeze here is a plain web form with no model.
+One-call jobs need no model (card freeze is a plain form). Multi-turn servicing crosses internal and vendor agents, where prompts and pauses fail open.
 
-| Default approach | What it misses | What this repo does instead |
+| Default approach | What it misses | What this repo does |
 | :--- | :--- | :--- |
-| Rules in the agent's instructions | A prompt injection or a confident model ignores them | Core banking refuses account and money changes without a single-use signed approval bound to the exact values |
-| Approval pause inside the agent framework (a LangGraph interrupt) | Whoever controls the agent can skip the pause, so it fails open | Core banking checks the token, not the agent |
-| Customer ID in the agent's context | The model can act for someone else | Tools only get handles to the signed-in customer's own accounts |
+| Prompt rules | Injection or model drift ignores them | Core (or a write facade) demands a single-use approval bound to exact values |
+| Framework pause (`LangGraph interrupt`) | Anyone controlling the agent skips it | Core checks the signed token, not the agent |
+| Customer ID in context | Model can act for another customer | Tools expose only session handles to the signed-in customer |
+| Per-API auth (OAuth scopes) | Single calls look valid; misses cross-turn state and vendor egress | Code joins identity, cross-turn sign-offs, outbound filters, and one audit log |
 
 ## What the Code Guarantees
 
-225 tests across 29 files, all passing offline on the scripted model in about 2 minutes, with no credentials.
+225 tests across 29 files (offline, scripted model, ~2 min): 45 promise checks below (11 files) and 180 unit, security, isolation, and contract tests (18 files).
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |
-| **G1** The model never picks the customer | Prompt injection to close another customer's account is refused | 2/2 in [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
-| **G2** Code catches human and model mistakes | `$7,500` vs. `$750` typo, misspelled address, banker approving before the call-back (`409`) | 6/6 in [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_core.py`](tests/unit/test_core.py) |
-| **G3** Sign-off matches the risk | Card freeze is instant; address change needs an SMS code; closing `$1,000+` or `< 30` days after an address change (`$5,200` today) adds a call-back | 7/7 in [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
-| **G4** No agent ships without two reviewers | Vendor v2 gets mailing address on every skill by mistake; a second reviewer rejects it, and one click suspends the agent | 2/2 in [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py) |
-| **G5** Every action is tamper-evident | Signed, hash-chained records and daily anchors; the auditor reconciles agent, model, and vendor call logs | 12/12 in [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
-| **G6** Safety does not depend on the model | Checks run in code; one live `gemini-3.8-flash` run (3 journeys, 9 model calls) passed the auditor check with 0 missing approvals ([live run](docs/evidence/live-run-2026-11-09.md)) | 7/7 in [`test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
-| **G7** Data leaves through two doors only | Masked model gateway; vendor egress guard refuses unapproved fields (`403`) | 9/9 in [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
+| **G1** The model never picks the customer | Cross-customer closure prompt injection refused | 2/2 in [`test_scene_a_attack.py`](tests/scenarios/test_scene_a_attack.py) |
+| **G2** Code catches human and model mistakes | `$7,500` vs. `$750` typo, misspelled address, approve before call-back (`409`) | 6/6 in [`test_uc2_open_savings.py`](tests/scenarios/test_uc2_open_savings.py), [`test_core.py`](tests/unit/test_core.py) |
+| **G3** Sign-off matches the risk | Freeze instant; address needs SMS; closing `$1,000+` or `< 30d` post-move (`$5,200`) adds call-back | 7/7 in [`test_uc3_moving.py`](tests/scenarios/test_uc3_moving.py), [`test_tokens_and_core.py`](tests/security/test_tokens_and_core.py) |
+| **G4** Two reviewers before ship | Vendor v2 requests mailing address across skills; second reviewer rejects, one click suspends | 2/2 in [`test_scene_b_vendor_v2.py`](tests/scenarios/test_scene_b_vendor_v2.py) |
+| **G5** Tamper-evident audit trail | Ed25519-signed hash chain and isolated daily anchors; auditor reconciles all logs | 12/12 in [`test_scene_d_audit.py`](tests/scenarios/test_scene_d_audit.py), [`test_audit_and_anchors.py`](tests/security/test_audit_and_anchors.py) |
+| **G6** Checks run outside the model | Model-agnostic LiteLLM gateway (`FS_MODEL_UPSTREAM`); 1 sample `gemini-3.8-flash` run (3 journeys, 9 calls, 0 missed sign-offs, [receipt](docs/evidence/live-run-2026-11-09.md)) | 7/7 in [`test_model_gateway_proxy.py`](tests/security/test_model_gateway_proxy.py) |
+| **G7** Two outbound doors only | Masked model gateway; egress refuses unapproved vendor fields (`403`) | 9/9 in [`test_egress_and_otp.py`](tests/security/test_egress_and_otp.py), [`test_model_gateway.py`](tests/unit/test_model_gateway.py) |
 
-Four agent frameworks talk only over A2A v1.0, and only a signed token moves core banking.
+Internal (`ADK`, `LangGraph`, Python) and vendor (`TypeScript`) agents share one `A2A v1.0` contract: 6/6 in [`test_port_contracts.py`](tests/contracts/test_port_contracts.py), [`test_card_vendor_contract.py`](tests/contracts/test_card_vendor_contract.py).
 
 ## Where This Breaks
 
-- **Synthetic world.** One fictional bank on SQLite; SMS, USPS, sanctions, and the card vendor are simulators.
-- **Shared-secret service keys and demo passwords.** Production needs workload identity or mTLS ([Governance](docs/governance.md)).
-- **Thin live-model evidence.** One live run: 3 journeys, 9 model calls. Tests use a scripted model. Not a benchmark.
-- **One caller of specialists.** Only the orchestrator calls specialists; with many callers, move these checks into a shared layer (ADR-007 in [Decisions](DECISIONS.md)).
-- **One machine.** Docker Compose, no high availability or load testing.
+- **Synthetic single-machine bank.** SQLite on Docker Compose; SMS, USPS, sanctions, and card vendor are simulators (no HA or load tests).
+- **Greenfield core.** Core verifies tokens natively here; legacy cores need a non-bypassable write adapter.
+- **Shared caller keys and demo logins.** Logs and anchors use separate Ed25519 keys, while caller keys are shared secrets; production needs workload identity/mTLS and WORM anchors ([Governance](docs/governance.md)).
+- **Thin live evidence.** One single-model run (3 journeys, 9 calls), not a benchmark. Egress filters data sent to vendors, not a vendor's external LLM unless routed via the bank gateway.
+- **One specialist caller.** Only the orchestrator calls specialists; many callers need a shared layer (ADR-007 in [Decisions](DECISIONS.md)).
 
 ## Quick Start
-
-**Instant replay (no Docker, `< 10 s`):**
 
 ```bash
 uv run python -m scripts.demo_cli
 ```
 
-Replays John's 6-turn compound house-move takeover side-by-side (`rules-in-agent` vs. `rules-in-code`) over the real in-process ASGI services and SQLite with ephemeral Ed25519 keys, printing per-turn transitions, blocked bypasses, and `AUDIT PASS`.
-
-**Full 15-container UI stack (Docker):**
-
-```bash
-bash scripts/demo.sh
-```
-
-Needs Docker. Starts 15 containers offline with fresh keys at http://127.0.0.1:3000. Logins, the phone simulator, a [walkthrough GIF](docs/images/demo.gif), and the auditor check (`docker compose --profile tools run --rm tools`) live in [demo walkthrough](docs/demo-guide.md). For a live model, run `gcloud auth application-default login` and follow [Option C](docs/demo-guide.md#option-c-live-model-on-the-gemini-platform).
-
-**Tests:** `uv sync --extra dev --extra gateway && uv run pytest`
+Replays John's 6-turn takeover offline (`rules-in-agent` vs. `rules-in-code`) in `< 10 s`, no Docker, ending in `AUDIT PASS`. Docker UI, live LiteLLM providers, and tests: [demo walkthrough](docs/demo-guide.md) ([GIF](docs/images/demo.gif)).
 
 ## Go Deeper
 
-[Demo walkthrough](docs/demo-guide.md) · [Governance](docs/governance.md) · [Architecture and Google Cloud mapping](docs/architecture.md) · [Adding agents](docs/adding-agents.md) · [Decisions](DECISIONS.md) · [Invariants](CRITICAL.md)
+[Demo walkthrough](docs/demo-guide.md) · [Governance](docs/governance.md) · [Architecture and cloud mapping](docs/architecture.md) · [Adding agents](docs/adding-agents.md) · [Decisions](DECISIONS.md) · [Invariants](CRITICAL.md)
 
 ## License
 

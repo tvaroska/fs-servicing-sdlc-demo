@@ -4,18 +4,24 @@ The ordered list of upcoming work. There is no `TODO.md`. Hard invariants live i
 
 ## Where we are
 
-Passes A through F, Wave 2 `R1`/`R2`, and `Milestone 1` (`v0.3.0`, `R3`, `P0.1`–`P0.7`) are shipped on `main` (`225` Python tests across `29` files, `2` TypeScript vendor tests, `3` Next.js BFF route tests, zero `standards_debt.json` gaps, `< 10 s` zero-Docker `scripts/demo_cli.py`, and frozen `specs/` snapshots). `L1` and `L2` remain locked (`I-Score 62 B`, `4/6` `Stop & Read`) while `L3` stays unlocked pending a final showcase re-check before flipping repository visibility to Public.
+Passes A through F, Wave 2 `R1`/`R2`, and `Milestone 1` (`v0.3.0`, `R3`, `P0.1`–`P0.7`) are shipped on `main` (`225` Python tests across `29` files, `2` TypeScript vendor tests, `3` Next.js BFF route tests, zero `standards_debt.json` gaps, `< 10 s` zero-Docker `scripts/demo_cli.py`, and frozen `specs/` snapshots). `L1` and `L2` remain locked while `L3` stays unlocked (2026-11-28 `/showcase-panel` on `730w` `README.md`: `R1-L3 6.5/10`, `I-Score 62/100 B`, `3/6` `Stop & Read`, `0/4` `1:1 Proof`, Wave 1B `6/6` `YES Q1` projecting `65 B` after `P-L3(a)` prose fixes and `71 A` with `Milestone 2` empirical receipts) before re-running Wave 2 (`L4`) and flipping repository visibility to Public.
 
 ## Milestones at a glance
 
 | # | Milestone | Priority | Done when |
-| :--- | :--- | :--- | :--- |
+| :--- | :--- | :---: | :--- |
+| **M2** | **`Class 3` Multi-Model Live Eval & Boundary Receipts** | `P1` | `N >= 100` multi-model `rules-in-agent` vs. `rules-in-code` receipts published in `docs/evidence/`, deepened `G1`/`G4`/A2A negative tests green, and `/showcase-panel` clears `>= 4/6` `Stop & Read` + Wave 2 (`L4`). |
+
+## Milestone 2 (`P1`): `Class 3` Multi-Model Live Eval & Boundary Receipts
+
+- [ ] **M2.1 (`Class 3` `N >= 100` multi-model live evaluation benchmark):** Build and run an evaluation harness executing `>= 100` adversarial multi-turn takeover and benign servicing conversations across `>= 2` model families via `model-gateway` / LiteLLM (`gemini-3.8-flash` plus at least one non-Google or open-weight provider), comparing `rules-in-agent` vs. `rules-in-code` on unauthorized core-write rate, benign false-hold/completion rate, 95% confidence intervals, latency percentiles, and token cost in `docs/evidence/`.
+- [ ] **M2.2 (Deepen `G1`, `G4` & 4-stack `A2A v1.0` negative receipts):** Expand `G1` (`2/2`) and `G4` (`2/2`) beyond 2-case smoke checks (cross-customer prompt injection variants, value-tampered/stale approval tokens, mid-session vendor revocation) and verify 4-stack (`ADK`, `LangGraph`, Python, TypeScript) A2A fail-closed boundary receipts linked from `README.md`.
+- [ ] **M2.3 (Post-receipt `/showcase-panel` & Public-flip gate):** Re-run `/showcase-panel fs-servicing` (Wave 1 `L3` + Wave 2 `L4` deep audit) against `M2.1`/`M2.2` receipts (and decide whether to unlock `L2` `architecture_card.svg` to cut `44w -> <= 35w` and separate `Outbound data` from the `Core banking` arrow), review locking `L3` in `REPOSITORIES.md`, and flip GitHub visibility to Public.
 
 ## Unscheduled backlog
 
 Items below have no target release and use plain bullets rather than `- [ ]` checkboxes so `work_sync.py` counts only scheduled milestone checkboxes above. Promote an item into a milestone (`- [ ]`) when scheduling it.
 
-- **`Class 3` (`A`-tier) multi-turn live evaluation benchmark (`N >= 100`):** Run `>= 100` adversarial multi-turn takeover and benign servicing conversations against live Gemini models alongside a deterministic `rules-in-agent` vs. `rules-in-code` replay baseline, reporting blocked-takeover rate, benign false-hold rate, latency percentiles, and token cost in `docs/evidence/`.
 - **Detached Ed25519-signed JSON audit bundle (`scripts/auditor_check.py --bundle-out`):** Emit a machine-verifiable signed JSON compliance bundle alongside `--json` and `--html` scorecards for external archival.
 
 ## Shipped

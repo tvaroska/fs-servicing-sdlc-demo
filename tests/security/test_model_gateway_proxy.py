@@ -407,9 +407,10 @@ def test_model_gateway_zero_import_side_effects_and_no_gcloud_dir() -> None:
             assert forbidden_a not in text and forbidden_b not in text
 
     assert "FS_MODEL_PROVIDER" not in (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "gcloud auth application-default login" in (REPO_ROOT / "README.md").read_text(
-        encoding="utf-8"
-    )
+    assert "docs/demo-guide.md" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "gcloud auth application-default login" in (
+        REPO_ROOT / "docs" / "demo-guide.md"
+    ).read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
