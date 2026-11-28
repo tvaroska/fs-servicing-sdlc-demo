@@ -5,7 +5,9 @@ export PATH="/workspace/.ci-bin:$PATH"
 node --version
 
 uv sync --locked --extra dev --extra gateway
-uvx --from "ast-grep-cli>=0.35" ast-grep scan --rule /workspace/specs/ast.rules.yaml
+mkdir -p /workspace/.ci-bin
+UV_TOOL_BIN_DIR=/workspace/.ci-bin uv tool install --force "ast-grep-cli>=0.35"
+ast-grep scan --rule /workspace/specs/ast.rules.yaml
 /workspace/.venv/bin/ruff check --no-cache .
 /workspace/.venv/bin/mypy bank specialists model_gateway vendor/phone_simulator scripts tests
 
@@ -18,5 +20,10 @@ if echo "$CONTRACT_OUT" | grep -qi "skipped"; then
   exit 1
 fi
 
-/workspace/.venv/bin/pytest -p no:cacheprovider -v
+FULL_OUT=$(/workspace/.venv/bin/pytest -p no:cacheprovider -v -rs)
+echo "$FULL_OUT"
+if echo "$FULL_OUT" | grep -E "[0-9]+ skipped"; then
+  echo "ERROR: Full pytest suite reported skipped tests in CI!"
+  exit 1
+fi
 rm -rf /workspace/.ci-bin /workspace/.venv

@@ -168,6 +168,30 @@ class ConversationStore:
         )
         return dict(updated or {})
 
+    async def claim_pending_approval(
+        self,
+        conversation_id: str,
+        approval_id: str,
+        *,
+        now: int | None = None,
+    ) -> bool:
+        """Atomically claim `pending_approval_id` once so concurrent resumes cannot double-run."""
+        now_ts = int(now if now is not None else time.time())
+        async with self.backend.transaction() as tx:
+            row = await tx.select_one("conversations", where={"conversation_id": conversation_id})
+            if row is None or str(row.get("pending_approval_id") or "") != approval_id:
+                return False
+            await tx.update_rows(
+                "conversations",
+                where={"conversation_id": conversation_id},
+                values={
+                    "pending_approval_id": None,
+                    "updated_at_epoch": now_ts,
+                    "updated_at": utc_now_iso(),
+                },
+            )
+            return True
+
     async def append_update(
         self,
         conversation_id: str,

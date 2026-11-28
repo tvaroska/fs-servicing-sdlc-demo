@@ -32,6 +32,7 @@ from bank.records.chain import (
     compute_event_hash,
     compute_notice_body_hash,
     compute_prompt_hash,
+    compute_side_table_summaries,
     compute_table_row_hash,
     sign_event_hash,
     verify_event_chain,
@@ -440,6 +441,10 @@ class RecordsStore:
         from bank.common.ids import new_notice_id
 
         notice_id = str(payload.get("notice_id") or new_notice_id())
+        if payload.get("notice_id"):
+            existing = await self.backend.select_one("notices", where={"notice_id": notice_id})
+            if existing is not None:
+                return dict(existing)
         request_id = str(payload.get("request_id") or "req_system")
         raw_customer_id = str(payload.get("customer_id") or "")
         pseudo_customer = self._pseudonymize_customer(raw_customer_id)
@@ -494,19 +499,27 @@ class RecordsStore:
         return rows
 
     async def get_chain_head(self) -> dict[str, Any]:
-        """Return the current signed chain head `(seq, hash, sig)` without writing anchors."""
-        events = await self.backend.select_rows("events", order_by="seq")
+        """Return signed chain head `(seq, hash, sig)` plus signed side-table anchor summaries."""
+        async with self._append_lock:
+            events = await self.backend.select_rows("events", order_by="seq")
+            table_rows_map = {
+                table_name: await self.backend.select_rows(table_name, order_by="id")
+                for table_name in TABLE_SIGNED_FIELDS
+            }
+        table_summaries = compute_side_table_summaries(table_rows_map)
         if events:
             latest = events[-1]
             return {
                 "seq": int(latest["seq"]),
                 "hash": str(latest["hash"]),
                 "sig": str(latest["sig"]),
+                "table_summaries": table_summaries,
             }
         return {
             "seq": 0,
             "hash": GENESIS_HASH,
             "sig": sign_event_hash(GENESIS_HASH, private_key_pem=self._private_key_pem),
+            "table_summaries": table_summaries,
         }
 
     async def verify_all(self) -> dict[str, Any]:
@@ -515,10 +528,12 @@ class RecordsStore:
         chain_res = verify_event_chain(events, public_key_pem=self._public_key_pem)
 
         table_errors: dict[str, list[str]] = {}
+        table_rows_map: dict[str, list[dict[str, Any]]] = {}
         all_errors: list[str] = list(chain_res.get("errors") or [])
         checked_rows = len(events)
         for table_name in TABLE_SIGNED_FIELDS:
             rows = await self.backend.select_rows(table_name, order_by="id")
+            table_rows_map[table_name] = rows
             checked_rows += len(rows)
             errs = verify_signed_table_rows(
                 table_name,
@@ -531,6 +546,7 @@ class RecordsStore:
 
         anchor_res = verify_anchors_against_events(
             events,
+            table_rows_map=table_rows_map,
             anchor_path=self._anchor_path,
             public_key_pem=self._public_key_pem,
             now=self.now_utc(),

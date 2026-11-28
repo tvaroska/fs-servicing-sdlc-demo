@@ -31,7 +31,7 @@ from bank.common.keys import (
     hash_key_material,
     require_service_keys_present,
 )
-from bank.common.store import InMemoryBackend, StorageBackend
+from bank.common.store import InMemoryBackend, StorageBackend, StorageTransaction
 
 CORE_METADATA = MetaData()
 REVOKED_CACHE_TTL_SECONDS = 2.0
@@ -118,6 +118,18 @@ IDEMPOTENCY_STEPS_TABLE = Table(
     Column("receipt", JSON, nullable=False),
     Column("created_at", String(64), nullable=False),
     UniqueConstraint("jti", "step", name="uq_idempotency_jti_step"),
+)
+
+OUTBOX_EVENTS_TABLE = Table(
+    "outbox_events",
+    CORE_METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("kind", String(32), nullable=False),  # "notice" | "receipt_event"
+    Column("dedupe_key", String(128), nullable=False, unique=True),
+    Column("request_id", String(64), nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("delivered_at", String(64), nullable=True),
+    Column("created_at", String(64), nullable=False),
 )
 
 
@@ -271,3 +283,53 @@ class CoreStore:
             NoticeWrite.model_validate(dict(notice_payload)),
             caller_service="core",
         )
+
+    @staticmethod
+    async def enqueue_outbox_in_tx(
+        tx: StorageTransaction,
+        *,
+        kind: str,
+        dedupe_key: str,
+        request_id: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        """Persist a post-commit audit/notice item inside the mutating DB transaction."""
+        existing = await tx.select_one("outbox_events", where={"dedupe_key": dedupe_key})
+        if existing is not None:
+            return
+        await tx.insert_row(
+            "outbox_events",
+            {
+                "kind": kind,
+                "dedupe_key": dedupe_key,
+                "request_id": request_id,
+                "payload": dict(payload),
+                "delivered_at": None,
+                "created_at": utc_now_iso(),
+            },
+        )
+
+    async def flush_outbox(self) -> int:
+        """Deliver pending transactional outbox notices and receipt events to Records."""
+        pending = await self.backend.select_rows(
+            "outbox_events", where={"delivered_at": None}, order_by="id"
+        )
+        delivered = 0
+        for row in pending:
+            kind = str(row.get("kind") or "")
+            payload = dict(row.get("payload") or {})
+            if kind == "notice":
+                await self.send_notice(payload)
+            elif kind == "receipt_event":
+                await self.record_event(
+                    request_id=str(row.get("request_id") or "req_core"),
+                    event_type="receipt",
+                    data=payload,
+                )
+            await self.backend.update_rows(
+                "outbox_events",
+                where={"id": row["id"]},
+                values={"delivered_at": utc_now_iso()},
+            )
+            delivered += 1
+        return delivered

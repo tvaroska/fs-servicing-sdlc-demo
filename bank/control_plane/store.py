@@ -93,6 +93,16 @@ PLAN_OTP_WINDOWS_TABLE = Table(
     Column("step_record", JSON, nullable=False),
 )
 
+CUSTOMER_OTP_LOCKOUTS_TABLE = Table(
+    "customer_otp_lockouts",
+    CONTROL_PLANE_METADATA,
+    Column("customer_id", String(64), primary_key=True),
+    Column("failed_attempts", Integer, nullable=False, default=0),
+    Column("locked", Boolean, nullable=False, default=False),
+    Column("locked_at", String(64), nullable=True),
+    Column("updated_at", String(64), nullable=False),
+)
+
 CALLBACKS_TABLE = Table(
     "staff_callbacks",
     CONTROL_PLANE_METADATA,

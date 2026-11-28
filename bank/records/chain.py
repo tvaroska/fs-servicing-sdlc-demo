@@ -168,6 +168,35 @@ def verify_event_signature(
     return True
 
 
+def compute_side_table_summary(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    max_id: int | None = None,
+) -> dict[str, Any]:
+    """Compute count, max row ID, and canonical hash digest for a signed ledger side table."""
+    selected = [
+        row for row in rows if max_id is None or int(row.get("id") or 0) <= max_id
+    ]
+    selected.sort(key=lambda r: int(r.get("id") or 0))
+    return {
+        "count": len(selected),
+        "max_id": max((int(r.get("id") or 0) for r in selected), default=0),
+        "digest": sha256_canonical(
+            [[int(r.get("id") or 0), str(r.get("row_hash") or "")] for r in selected]
+        ),
+    }
+
+
+def compute_side_table_summaries(
+    table_rows_map: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Compute deterministic anchor summaries across every signed ledger side table."""
+    return {
+        table_name: compute_side_table_summary(table_rows_map.get(table_name, []))
+        for table_name in TABLE_SIGNED_FIELDS
+    }
+
+
 def verify_signed_table_rows(
     table_name: str,
     rows: Sequence[Mapping[str, Any]],
@@ -175,10 +204,12 @@ def verify_signed_table_rows(
     public_key_pem: bytes | None = None,
     allow_redacted_prompts: bool = False,
 ) -> list[str]:
-    """Verify `row_hash` and Ed25519 `sig` across every row of a signed ledger table."""
+    """Verify sequential IDs, `row_hash`, and Ed25519 `sig` across every row of a signed table."""
     errors: list[str] = []
-    for row in rows:
+    for idx, row in enumerate(rows, start=1):
         row_id = row.get("id")
+        if row_id != idx:
+            errors.append(f"{table_name} index {idx} has non-sequential id={row_id!r}")
         stored_hash = str(row.get("row_hash") or "")
         sig = str(row.get("sig") or "")
         if not stored_hash or not sig:

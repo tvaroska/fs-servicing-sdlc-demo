@@ -118,6 +118,14 @@ class OrchestratorExecutor(AgentExecutor):
             auto_create_session=True,
         )
         self._plans: dict[str, ExecutionPlan] = {}
+        self._conv_locks: dict[str, asyncio.Lock] = {}
+
+    def _conversation_lock(self, conversation_id: str) -> asyncio.Lock:
+        lock = self._conv_locks.get(conversation_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._conv_locks[conversation_id] = lock
+        return lock
 
     def _sort_planned_calls(self, calls: list[PlannedCall]) -> list[PlannedCall]:
         order_index = {name: idx for idx, name in enumerate(self.policy.plan_order)}
@@ -722,14 +730,15 @@ class OrchestratorExecutor(AgentExecutor):
         if not user_text and payload is not None and payload.message:
             user_text = payload.message.strip()
 
-        res = await self._route_authenticated_turn(
-            payload=payload,
-            user_text=user_text,
-            conversation_id=conversation_id,
-            customer_id=id_claims.sub,
-            identity_token=identity_token,
-            request_id=request_id,
-        )
+        async with self._conversation_lock(conversation_id):
+            res = await self._route_authenticated_turn(
+                payload=payload,
+                user_text=user_text,
+                conversation_id=conversation_id,
+                customer_id=id_claims.sub,
+                identity_token=identity_token,
+                request_id=request_id,
+            )
         await self._emit(updater, res)
 
     @staticmethod

@@ -696,9 +696,10 @@ class SpecialistDispatcher:
         conversation_id: str,
     ) -> StepOutcome:
         err_msg = "; ".join(exec_res.errors) if exec_res.errors else "Execution failed."
-        if exec_res.code == "card_cancel_failed_partial" or (exec_res.facts or {}).get(
-            "handoff_required"
-        ):
+        if exec_res.code in {
+            "card_cancel_failed_partial",
+            "close_failed_uncompensated",
+        } or (exec_res.facts or {}).get("handoff_required"):
             customer_id = safe_customer_sub(identity_token)
             handoff_res = (
                 await self.open_policy_stop_handoff(
@@ -712,13 +713,19 @@ class SpecialistDispatcher:
                 if customer_id != "unknown"
                 else None
             )
+            cust_msg = (
+                "We couldn't finish closing your account and could not automatically reverse "
+                "the transfer. A banking specialist has been notified to complete this for you."
+                if exec_res.code == "close_failed_uncompensated"
+                else err_msg
+            )
             return StepOutcome(
                 phase="stopped",
                 skill=skill,
                 agent_name=agent_name,
                 specialist_task_id=task_id,
                 code=exec_res.code,
-                message=err_msg,
+                message=cust_msg,
                 receipt=exec_res.receipt,
                 handoff=handoff_res,
                 result=exec_res,

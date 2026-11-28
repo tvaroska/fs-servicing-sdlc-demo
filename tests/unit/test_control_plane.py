@@ -718,3 +718,52 @@ async def test_baseline_replay_guard_and_idempotency(cp_env: dict) -> None:
     by_name = {a["name"]: a for a in cat}
     assert by_name["mail_hold"]["status"] == "suspended"
     assert by_name["card_services"]["second_approved_by"] == "coo"
+
+
+@pytest.mark.asyncio
+async def test_approval_subject_mismatch_and_same_person_second_approval_rejected(
+    cp_env: dict,
+) -> None:
+    """T-4 (`approval.py:164`, `catalog.py:615`): Reject wrong-sub token and self four-eyes."""
+    from bank.common.approval import ApprovalTokenError, issue_approval_token
+    from tests.contracts.test_card_vendor_contract import build_python_signed_vendor_card
+
+    tok = issue_approval_token(
+        aud="address_change",
+        sub="CUST001",
+        act="address_change",
+        values={"street": "1 Main St"},
+        steps=[{"type": "consent", "at": "2026-11-28T00:00:00Z"}],
+        policy_hash="pol_1",
+        request_id="req_t4_sub",
+    )
+    with pytest.raises(ApprovalTokenError, match="subject mismatch"):
+        verify_approval_token(
+            tok,
+            expected_aud="address_change",
+            expected_sub="CUST002",
+            expected_act="address_change",
+        )
+
+    client: httpx.AsyncClient = cp_env["client"]
+    dana_hdr = {HEADER_IDENTITY: issue_identity_token("dana", "risk")}
+    dana_coo_hdr = {HEADER_IDENTITY: issue_identity_token("dana", "coo")}
+    up = await client.post(
+        "/catalog/vendor-cards",
+        headers=dana_hdr,
+        json={"card": build_python_signed_vendor_card("1")},
+    )
+    assert up.status_code == 200
+    rev = await client.post(
+        "/catalog/card_services/review",
+        headers=dana_hdr,
+        json={"decision": "approve", "data_scopes": {"freeze_card": ["card_token"]}},
+    )
+    assert rev.status_code == 200
+    same_person = await client.post(
+        "/catalog/card_services/second-approval",
+        headers=dana_coo_hdr,
+        json={"decision": "approve"},
+    )
+    assert same_person.status_code == 400
+    assert "different person" in same_person.text.lower()

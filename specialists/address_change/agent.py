@@ -110,6 +110,13 @@ def build_address_change_agent(
         st: Any = callback_context.state
         st["service_result"] = None
         vals = dict(st.get("values") or {})
+        meta = dict(st.get("meta") or {})
+        req_id = str(meta.get("request_id") or "")
+        if st.get("mode") == "prepare" and not st.get("awaiting_followup"):
+            if req_id and st.get("active_request_id") != req_id:
+                st["followup_answered"] = False
+                st["checked_address"] = None
+                st["active_request_id"] = req_id
 
         user_reply = str(vals.get("user_text") or "").strip()
         if st.get("awaiting_followup") and user_reply:

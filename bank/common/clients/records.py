@@ -28,6 +28,7 @@ class ChainHeadResponse(BaseModel):
     seq: int
     hash: str
     sig: str
+    table_summaries: dict[str, dict[str, Any]] | None = None
 
 
 class VerifyLedgerResponse(BaseModel):
@@ -37,6 +38,8 @@ class VerifyLedgerResponse(BaseModel):
     table_errors: dict[str, list[str]] = Field(default_factory=dict)
     anchors_valid: bool = True
     anchors_checked: int = 0
+    last_anchored_seq: int = 0
+    unanchored_events_count: int = 0
     anchor_error: str | None = None
 
 
@@ -80,6 +83,8 @@ class AuditorReportResponse(BaseModel):
     tampered_seq: int | None = None
     anchors_valid: bool
     anchors_checked: int
+    last_anchored_seq: int = 0
+    unanchored_events_count: int = 0
     anchor_error: str | None = None
     logs_agree: bool
     log_discrepancies: list[str] = Field(default_factory=list)

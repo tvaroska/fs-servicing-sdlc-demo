@@ -16,9 +16,11 @@ from bank.common.events import (
     OtpFailedEventData,
     OtpLockedEventData,
     OtpSentEventData,
+    OtpVerifiedEventData,
 )
 from bank.common.ids import new_handoff_id
 from bank.common.keys import REPO_ROOT, load_otp_hmac_key
+from bank.common.store import StorageTransaction
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
 
 DEFAULT_CUSTOMERS_PATH = REPO_ROOT / "config" / "customers.yaml"
@@ -127,6 +129,63 @@ def _remaining_planned_actions(row: dict[str, Any]) -> list[str]:
     return [a for a in planned[idx + 1 :] if a != current_action]
 
 
+async def _get_customer_lockout_tx(
+    tx: StorageTransaction,
+    customer_id: str,
+) -> dict[str, Any] | None:
+    return await tx.select_one("customer_otp_lockouts", where={"customer_id": customer_id})
+
+
+async def _reset_customer_otp_failures_tx(
+    tx: StorageTransaction,
+    customer_id: str,
+) -> None:
+    existing = await _get_customer_lockout_tx(tx, customer_id)
+    if existing is not None:
+        await tx.update_rows(
+            "customer_otp_lockouts",
+            where={"customer_id": customer_id},
+            values={"failed_attempts": 0, "updated_at": utc_now_iso()},
+        )
+
+
+async def _increment_customer_otp_failure_tx(
+    tx: StorageTransaction,
+    customer_id: str,
+    *,
+    max_attempts: int,
+) -> tuple[int, bool]:
+    now_iso = utc_now_iso()
+    existing = await _get_customer_lockout_tx(tx, customer_id)
+    if existing is None:
+        failed = 1
+        locked = failed >= max_attempts
+        await tx.insert_row(
+            "customer_otp_lockouts",
+            {
+                "customer_id": customer_id,
+                "failed_attempts": failed,
+                "locked": locked,
+                "locked_at": now_iso if locked else None,
+                "updated_at": now_iso,
+            },
+        )
+        return failed, locked
+    failed = int(existing.get("failed_attempts") or 0) + 1
+    locked = bool(existing.get("locked")) or failed >= max_attempts
+    await tx.update_rows(
+        "customer_otp_lockouts",
+        where={"customer_id": customer_id},
+        values={
+            "failed_attempts": failed,
+            "locked": locked,
+            "locked_at": existing.get("locked_at") or (now_iso if locked else None),
+            "updated_at": now_iso,
+        },
+    )
+    return failed, locked
+
+
 async def send_approval_otp(
     store: ControlPlaneStore,
     approval_id: str,
@@ -169,8 +228,12 @@ async def send_approval_otp(
         if fresh is None:
             msg = f"Approval {approval_id!r} not found"
             raise KeyError(msg)
-        if fresh["status"] == "locked":
+        cust_lock = await _get_customer_lockout_tx(tx, str(fresh["customer_id"]))
+        if fresh["status"] == "locked" or (cust_lock is not None and cust_lock.get("locked")):
             msg = "Approval is locked due to maximum failed OTP attempts"
+            raise ValueError(msg)
+        if fresh["status"] != "pending":
+            msg = f"Approval is {fresh['status']}"
             raise ValueError(msg)
         await tx.update_rows(
             "approvals",
@@ -180,7 +243,8 @@ async def send_approval_otp(
                 "otp_expires_at": now + ttl,
             },
         )
-        rem = max(0, max_attempts - int(fresh.get("otp_attempts") or 0))
+        cust_failed = int((cust_lock or {}).get("failed_attempts") or 0)
+        rem = max(0, max_attempts - max(int(fresh.get("otp_attempts") or 0), cust_failed))
 
     contact = _lookup_customer_contact(str(row["customer_id"]), store.customers_path)
     phone_str = str(contact["phone"])
@@ -218,33 +282,24 @@ async def send_approval_otp(
     }
 
 
-async def verify_approval_otp(
+async def _verify_otp_in_tx(
     store: ControlPlaneStore,
-    approval_id: str,
-    code: str,
     *,
+    approval_id: str,
     customer_id: str,
-    identity_token: str | None = None,
-    now_epoch: int | None = None,
-) -> dict[str, Any]:
-    """Verify a customer-submitted OTP with ownership check and atomic 3-attempt lockout."""
-    max_attempts = int(store.policy.otp_config.get("attempts", 3))
-    window_minutes = int(store.policy.otp_config.get("valid_for_plan_minutes", 10))
-    now = now_epoch if now_epoch is not None else int(time.time())
-    submitted = str(code or "").strip()
-    submitted_hmac = compute_otp_hmac(approval_id, submitted)
+    submitted_hmac: str,
+    now: int,
+    max_attempts: int,
+    window_minutes: int,
+) -> tuple[str, int, int, dict[str, Any] | None, dict[str, Any], str]:
+    from bank.control_plane.approvals import is_approval_expired
 
     outcome_kind = ""
     attempts = 0
     tries_left = 0
     handoff_row: dict[str, Any] | None = None
     row_snapshot: dict[str, Any] = {}
-
-    from bank.control_plane.approvals import (
-        _finalize_approval_if_ready,
-        is_approval_expired,
-        sanitize_approval_row,
-    )
+    conflict_msg = ""
 
     async with store.backend.transaction() as tx:
         row = await tx.select_one("approvals", where={"approval_id": approval_id})
@@ -256,7 +311,8 @@ async def verify_approval_otp(
             raise PermissionError(msg)
 
         row_snapshot = dict(row)
-        if row["status"] == "locked":
+        cust_lock = await _get_customer_lockout_tx(tx, customer_id)
+        if row["status"] == "locked" or (cust_lock is not None and cust_lock.get("locked")):
             outcome_kind = "already_locked"
         elif row["status"] == "expired" or (
             row["status"] == "pending" and is_approval_expired(row, now_epoch=now)
@@ -265,77 +321,134 @@ async def verify_approval_otp(
                 await tx.update_rows(
                     "approvals", where={"approval_id": approval_id}, values={"status": "expired"}
                 )
-            tries_left = 0
+            outcome_kind = "expired"
+        elif row["status"] != "pending":
+            outcome_kind = "conflict"
+            conflict_msg = f"Approval is {row['status']}"
+        elif any(s.get("type") == "otp" for s in (row.get("completed_steps") or [])):
+            outcome_kind = "conflict"
+            conflict_msg = "Verification code has already been used for this approval"
+        elif row.get("otp_expires_at") is not None and now > int(row["otp_expires_at"]):
+            cust_failed = int((cust_lock or {}).get("failed_attempts") or 0)
+            tries_left = max(0, max_attempts - max(int(row.get("otp_attempts") or 0), cust_failed))
             outcome_kind = "expired"
         else:
-            expires_at = row.get("otp_expires_at")
-            if expires_at is not None and now > int(expires_at):
-                tries_left = max(0, max_attempts - int(row.get("otp_attempts") or 0))
-                outcome_kind = "expired"
+            expected_hmac = str(row.get("otp_hmac") or "")
+            if expected_hmac and secrets.compare_digest(submitted_hmac, expected_hmac):
+                at_iso = utc_now_iso()
+                completed = list(row.get("completed_steps") or [])
+                step_rec = {"type": "otp", "at": at_iso}
+                completed.append(step_rec)
+                await tx.update_rows(
+                    "approvals",
+                    where={"approval_id": approval_id},
+                    values={
+                        "completed_steps": completed,
+                        "otp_hmac": None,
+                        "otp_expires_at": None,
+                    },
+                )
+                await _reset_customer_otp_failures_tx(tx, customer_id)
+                allowed_actions = _remaining_planned_actions(row)
+                if allowed_actions:
+                    await tx.insert_row(
+                        "plan_otp_windows",
+                        {
+                            "customer_id": row["customer_id"],
+                            "conversation_id": row["conversation_id"],
+                            "request_id": row["request_id"],
+                            "allowed_actions": allowed_actions,
+                            "verified_at_epoch": now,
+                            "expires_at_epoch": now + window_minutes * 60,
+                            "step_record": step_rec,
+                        },
+                    )
+                tries_left = max_attempts
+                outcome_kind = "verified"
             else:
-                expected_hmac = str(row.get("otp_hmac") or "")
-                if expected_hmac and secrets.compare_digest(submitted_hmac, expected_hmac):
-                    at_iso = utc_now_iso()
-                    completed = list(row.get("completed_steps") or [])
-                    step_rec = {"type": "otp", "at": at_iso}
-                    if not any(s.get("type") == "otp" for s in completed):
-                        completed.append(step_rec)
+                row_attempts = int(row.get("otp_attempts") or 0) + 1
+                cust_failed, cust_locked = await _increment_customer_otp_failure_tx(
+                    tx, customer_id, max_attempts=max_attempts
+                )
+                attempts = max(row_attempts, cust_failed)
+                tries_left = max(0, max_attempts - attempts)
+                if not cust_locked and attempts < max_attempts:
                     await tx.update_rows(
                         "approvals",
                         where={"approval_id": approval_id},
-                        values={"completed_steps": completed},
+                        values={"otp_attempts": row_attempts},
                     )
-                    allowed_actions = _remaining_planned_actions(row)
-                    if allowed_actions:
-                        await tx.insert_row(
-                            "plan_otp_windows",
-                            {
-                                "customer_id": row["customer_id"],
-                                "conversation_id": row["conversation_id"],
-                                "request_id": row["request_id"],
-                                "allowed_actions": allowed_actions,
-                                "verified_at_epoch": now,
-                                "expires_at_epoch": now + window_minutes * 60,
-                                "step_record": step_rec,
-                            },
-                        )
-                    tries_left = max_attempts - int(row.get("otp_attempts") or 0)
-                    outcome_kind = "verified"
+                    outcome_kind = "retry"
                 else:
-                    attempts = int(row.get("otp_attempts") or 0) + 1
-                    tries_left = max(0, max_attempts - attempts)
-                    if attempts < max_attempts:
-                        await tx.update_rows(
-                            "approvals",
-                            where={"approval_id": approval_id},
-                            values={"otp_attempts": attempts},
-                        )
-                        outcome_kind = "retry"
-                    else:
-                        await tx.update_rows(
-                            "approvals",
-                            where={"approval_id": approval_id},
-                            values={"otp_attempts": attempts, "status": "locked"},
-                        )
-                        handoff_id = new_handoff_id()
-                        handoff_row = await tx.insert_row(
-                            "handoffs",
-                            {
-                                "handoff_id": handoff_id,
-                                "request_id": row["request_id"],
-                                "conversation_id": row["conversation_id"],
-                                "customer_id": row["customer_id"],
-                                "tag": "possible_takeover",
-                                "summary": f"3 failed OTP attempts on {row['action']}",
-                                "details": {
-                                    "approval_id": approval_id,
-                                    "action": row["action"],
-                                },
-                                "status": "open",
-                                "created_at": utc_now_iso(),
+                    await tx.update_rows(
+                        "approvals",
+                        where={"approval_id": approval_id},
+                        values={
+                            "otp_attempts": row_attempts,
+                            "status": "locked",
+                            "otp_hmac": None,
+                            "otp_expires_at": None,
+                        },
+                    )
+                    handoff_id = new_handoff_id()
+                    handoff_row = await tx.insert_row(
+                        "handoffs",
+                        {
+                            "handoff_id": handoff_id,
+                            "request_id": row["request_id"],
+                            "conversation_id": row["conversation_id"],
+                            "customer_id": row["customer_id"],
+                            "tag": "possible_takeover",
+                            "summary": f"3 failed OTP attempts on {row['action']}",
+                            "details": {
+                                "approval_id": approval_id,
+                                "action": row["action"],
                             },
-                        )
-                        outcome_kind = "locked_now"
+                            "status": "open",
+                            "created_at": utc_now_iso(),
+                        },
+                    )
+                    outcome_kind = "locked_now"
+
+    return outcome_kind, attempts, tries_left, handoff_row, row_snapshot, conflict_msg
+
+
+async def verify_approval_otp(
+    store: ControlPlaneStore,
+    approval_id: str,
+    code: str,
+    *,
+    customer_id: str,
+    identity_token: str | None = None,
+    now_epoch: int | None = None,
+) -> dict[str, Any]:
+    """Verify a customer-submitted OTP with single-use clear and customer-level 3-try lockout."""
+    max_attempts = int(store.policy.otp_config.get("attempts", 3))
+    window_minutes = int(store.policy.otp_config.get("valid_for_plan_minutes", 10))
+    now = now_epoch if now_epoch is not None else int(time.time())
+    submitted = str(code or "").strip()
+    submitted_hmac = compute_otp_hmac(approval_id, submitted)
+
+    from bank.control_plane.approvals import _finalize_approval_if_ready, sanitize_approval_row
+
+    (
+        outcome_kind,
+        attempts,
+        tries_left,
+        handoff_row,
+        row_snapshot,
+        conflict_msg,
+    ) = await _verify_otp_in_tx(
+        store,
+        approval_id=approval_id,
+        customer_id=customer_id,
+        submitted_hmac=submitted_hmac,
+        now=now,
+        max_attempts=max_attempts,
+        window_minutes=window_minutes,
+    )
+    if outcome_kind == "conflict":
+        raise ValueError(conflict_msg)
 
     if outcome_kind == "already_locked":
         return {
@@ -362,6 +475,18 @@ async def verify_approval_otp(
         }
 
     if outcome_kind == "verified":
+        await store.record_event(
+            request_id=str(row_snapshot["request_id"]),
+            conversation_id=str(row_snapshot["conversation_id"]),
+            event_type="otp_verified",
+            actor_kind="customer",
+            actor_id=customer_id,
+            identity_token=identity_token,
+            data=OtpVerifiedEventData(
+                approval_id=approval_id,
+                action=str(row_snapshot["action"]),
+            ),
+        )
         finalized = await _finalize_approval_if_ready(
             store, approval_id, identity_token=identity_token, now_epoch=now
         )

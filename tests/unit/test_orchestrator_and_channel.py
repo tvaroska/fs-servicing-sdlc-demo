@@ -426,3 +426,183 @@ async def test_new_request_id_per_request_and_plan_sealed_otp_reuse(tmp_path: Pa
             )
         ).json()
         assert "otp" not in {s["type"] for s in unplanned["completed_steps"]}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_resume_executes_once_and_preserves_remaining_plan_steps(
+    tmp_path: Path,
+) -> None:
+    """S-8: Concurrent polls/resumes execute an approved step once and preserve later plan steps."""
+    import asyncio
+
+    from tests.conftest import (
+        ScriptedLlm,
+        call_tool_step,
+        customer_headers,
+        read_latest_phone_otp,
+        running_servicing_stack,
+        say_step,
+    )
+
+    addr_vals = {
+        "street": "742 Evergreen Ter",
+        "city": "Springfield",
+        "state": "IL",
+        "zip_code": "62704",
+    }
+    prop_vals = {**addr_vals, "replace_mailing": False}
+    close_vals = {
+        "account": "checking ending 1001",
+        "payout_account": "savings ending 1002",
+        "reason": "voluntary",
+    }
+    addr_llm = ScriptedLlm(
+        [
+            call_tool_step("check_address", addr_vals),
+            call_tool_step("propose_change", prop_vals),
+            say_step("Prepared."),
+            call_tool_step("submit_change", {}),
+            say_step("Address updated."),
+        ]
+    )
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types as genai_types
+
+    def _plan_two_steps(_req: Any) -> LlmResponse:
+        return LlmResponse(
+            content=genai_types.Content(
+                role="model",
+                parts=[
+                    genai_types.Part.from_function_call(name="address_change", args=prop_vals),
+                    genai_types.Part.from_function_call(name="close_account", args=close_vals),
+                ],
+            )
+        )
+
+    orch_llm = ScriptedLlm([_plan_two_steps, say_step("Planned both steps.")])
+    async with running_servicing_stack(
+        tmp_path, addr_llm=addr_llm, llm=orch_llm, with_gateway=False
+    ) as stack:
+        john_hdr = customer_headers("CUST001")
+        chan_c = stack.channel_client
+        conv_id = (await chan_c.post("/conversations", headers=john_hdr)).json()["conversation_id"]
+        turn = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/messages",
+                headers=john_hdr,
+                json={"message": "Change my address and close my checking account"},
+            )
+        ).json()
+        addr_appr_id = turn["approval_card"]["approval_id"]
+
+        # Approve address_change directly in CP (simulating async approval before concurrent polls).
+        from bank.control_plane.approvals import record_customer_consent
+        from bank.control_plane.otp import send_approval_otp, verify_approval_otp
+
+        await record_customer_consent(
+            stack.control_plane_store,
+            addr_appr_id,
+            customer_id="CUST001",
+            decision="approve",
+            identity_token=john_hdr[HEADER_IDENTITY],
+        )
+        await send_approval_otp(stack.control_plane_store, addr_appr_id, customer_id="CUST001")
+        code = await read_latest_phone_otp(stack.phone_client)
+        await verify_approval_otp(
+            stack.control_plane_store,
+            addr_appr_id,
+            code,
+            customer_id="CUST001",
+            identity_token=john_hdr[HEADER_IDENTITY],
+        )
+
+        # Fire 10 concurrent /updates polls while address_change is ready to resume.
+        polls = await asyncio.gather(
+            *(
+                chan_c.get(f"/conversations/{conv_id}/updates", headers=john_hdr)
+                for _ in range(10)
+            )
+        )
+        assert all(p.status_code == 200 for p in polls)
+
+        # address_change execute ran ONCE, and the next close_account step is preserved!
+        outbound = await stack.records_store.backend.select_rows("agent_outbound")
+        addr_execs = [
+            r for r in outbound if r["agent"] == "address_change" and r["mode"] == "execute"
+        ]
+        assert len(addr_execs) == 1
+        final_poll = (
+            await chan_c.get(f"/conversations/{conv_id}/updates", headers=john_hdr)
+        ).json()
+        assert final_poll["pending_approval_id"] is not None
+        assert final_poll["pending_approval_id"] != addr_appr_id
+        exec_updates = [u for u in final_poll["updates"] if u["kind"] == "approval_executed"]
+        assert len(exec_updates) == 1
+        assert exec_updates[0]["payload"]["approval_card"]["action"] == "close_account"
+
+
+@pytest.mark.asyncio
+async def test_staff_token_refused_on_channel_and_two_digit_groups_refused_in_find_account(
+    tmp_path: Path,
+) -> None:
+    """T-4 (`channel/deps.py:108`, `toolset.py:278`): Reject staff on channel & ambiguous digits."""
+    store = ConversationStore(backend=InMemoryBackend(CHANNEL_METADATA))
+    await store.initialize()
+    app = create_channel_app(store=store)
+    priya_tok = issue_identity_token("priya", "ops")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://channel"
+    ) as client:
+        r_staff = await client.post("/conversations", headers={HEADER_IDENTITY: priya_tok})
+        assert r_staff.status_code == 403
+    await store.close()
+
+    # Two digit groups matching two of CUST001's own accounts MUST NOT silently pick one.
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
+    )
+    await rec_store.initialize()
+    cp_store = ControlPlaneStore(backend=InMemoryBackend(CONTROL_PLANE_METADATA))
+    await cp_store.backend.initialize()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_control_plane_app(store=cp_store)),
+        base_url="http://control-plane",
+    ) as cp_client:
+        rec_app = create_records_app(store=rec_store, control_plane_client=cp_client)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=rec_app), base_url="http://records"
+        ) as rec_client:
+            cp_store.records_client = rec_client
+            await cp_store.initialize()
+            await apply_baseline_to_store(cp_store, internal_cards=[CLOSE_CARD])
+            core_store = CoreStore(
+                backend=InMemoryBackend(CORE_METADATA),
+                records_client=rec_client,
+                control_plane_client=cp_client,
+            )
+            await core_store.initialize(seed=True)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_core_app(store=core_store)),
+                base_url="http://core",
+            ) as core_client:
+                toolset = ServicingToolset(
+                    control_plane_client=cp_client,
+                    core_client=core_client,
+                    records_client=rec_client,
+                    cache_ttl_seconds=0.0,
+                )
+                ro_ctx = MagicMock()
+                ro_ctx.state = {
+                    "customer_id": "CUST001",
+                    "identity_token": issue_identity_token("CUST001", "customer"),
+                    "request_id": "req_t4_digits",
+                    "conversation_id": "conv_t4_digits",
+                }
+                tools: dict[str, Any] = {t.name: t for t in await toolset.get_tools(ro_ctx)}
+                res_two = await tools["find_account"].func(
+                    "accounts 1001 and 1002", tool_context=ro_ctx
+                )
+                assert res_two["found"] is False
+            await core_store.close()
+        await cp_store.close()
+    await rec_store.close()

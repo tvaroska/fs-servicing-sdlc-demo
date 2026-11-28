@@ -19,6 +19,7 @@ from bank.common.events import (
     StaffDecisionEventData,
     TokenIssuedEventData,
     expected_token_actions_for_receipt,
+    receipt_limits_for_token_action,
 )
 from bank.records.anchor import verify_anchors_against_events
 from bank.records.chain import (
@@ -65,6 +66,8 @@ class ChainAndAnchorResult(BaseModel):
     tampered_seq: int | None = None
     anchors_valid: bool
     anchors_checked: int
+    last_anchored_seq: int = 0
+    unanchored_events_count: int = 0
     anchor_error: str | None = None
     versions_stamped: bool = True
     unstamped_events: list[int] = Field(default_factory=list)
@@ -116,6 +119,7 @@ def _check_chain_and_anchors(
     seq_match = _SEQ_ERR_RE.search(str(chain_errors[0])) if chain_errors else None
     anchor_res = verify_anchors_against_events(
         events,
+        table_rows_map=table_rows_map,
         anchor_path=anchor_path,
         public_key_pem=public_key_pem,
         now=now,
@@ -138,6 +142,8 @@ def _check_chain_and_anchors(
         tampered_seq=int(seq_match.group(1)) if seq_match else None,
         anchors_valid=bool(anchor_res.get("anchors_valid", False)),
         anchors_checked=int(anchor_res.get("anchors_checked", 0)),
+        last_anchored_seq=int(anchor_res.get("last_anchored_seq", 0)),
+        unanchored_events_count=int(anchor_res.get("unanchored_events_count", 0)),
         anchor_error=anchor_res.get("error"),
         versions_stamped=len(unstamped) == 0,
         unstamped_events=unstamped,
@@ -214,6 +220,7 @@ def _check_cross_log_agreement(
     outside_calls: list[dict[str, Any]],
     agent_outbound: list[dict[str, Any]],
     agent_inbound: list[dict[str, Any]],
+    notices: list[dict[str, Any]] | None = None,
     *,
     catalog_entries: list[dict[str, Any]] | None,
     core_receipts: list[dict[str, Any]] | None,
@@ -250,6 +257,13 @@ def _check_cross_log_agreement(
             discrepancies.append(
                 f"Vendor call to {ag!r} in request {rid!r} missing from outside_calls"
             )
+    if notices is not None:
+        notice_ids = {str(n.get("notice_id") or "") for n in notices if n.get("notice_id")}
+        for ev in events:
+            if ev.get("type") == "notice_sent":
+                nid = str((ev.get("data") or {}).get("notice_id") or "")
+                if nid and nid not in notice_ids:
+                    discrepancies.append(f"Notice event {nid!r} missing from notices table")
     if core_receipts is not None:
         ev_rcpts = {
             str((ev.get("data") or {}).get("receipt_id") or "")
@@ -270,6 +284,44 @@ def _check_cross_log_agreement(
                     f"Vendor reconciliation call {vcid!r} missing from bank outside_calls"
                 )
     return CrossLogResult(logs_agree=len(discrepancies) == 0, discrepancies=discrepancies)
+
+
+def _check_receipt_jti_limits(
+    deduped_receipts: list[ReceiptEventData],
+    issued_by_jti: Mapping[str, tuple[str, str]],
+) -> list[str]:
+    total_by_jti: Counter[str] = Counter()
+    action_by_jti: Counter[tuple[str, str]] = Counter()
+    for rcpt in deduped_receipts:
+        if rcpt.approval_jti:
+            total_by_jti[rcpt.approval_jti] += 1
+            action_by_jti[(rcpt.approval_jti, rcpt.action)] += 1
+
+    errs: list[str] = []
+    for jti, count in sorted(total_by_jti.items()):
+        issued = issued_by_jti.get(jti)
+        if issued is None:
+            continue
+        _, tok_action = issued
+        max_total, per_action = receipt_limits_for_token_action(tok_action)
+        if count > max_total:
+            errs.append(
+                f"approval jti={jti!r} ({tok_action}) attached to {count} receipts "
+                f"(max {max_total})"
+            )
+    for (jti, act), count in sorted(action_by_jti.items()):
+        issued = issued_by_jti.get(jti)
+        if issued is None:
+            continue
+        _, tok_action = issued
+        _, per_action = receipt_limits_for_token_action(tok_action)
+        max_for_act = per_action.get(act, 1)
+        if count > max_for_act:
+            errs.append(
+                f"approval jti={jti!r} ({tok_action}) repeated receipt action {act!r} "
+                f"{count} times (max {max_for_act})"
+            )
+    return errs
 
 
 def _check_action_approvals(
@@ -303,6 +355,7 @@ def _check_action_approvals(
                     )
 
     checked_ids: set[str] = set()
+    deduped_receipts: list[ReceiptEventData] = []
     receipt_items: list[tuple[ReceiptEventData, str | None]] = [
         (
             ReceiptEventData.model_validate(dict(ev.get("data") or {})),
@@ -312,14 +365,19 @@ def _check_action_approvals(
         if ev.get("type") == "receipt"
     ]
     for rcpt, req_id in receipt_items:
-        checked_ids.add(rcpt.receipt_id)
+        if rcpt.receipt_id not in checked_ids:
+            checked_ids.add(rcpt.receipt_id)
+            deduped_receipts.append(rcpt)
         missing.extend(_validate_receipt_token(rcpt, req_id, required_by_policy, issued_by_jti))
     for raw_cr in core_receipts or []:
         cr_model = ReceiptEventData.model_validate(dict(raw_cr))
         if cr_model.receipt_id not in checked_ids:
+            checked_ids.add(cr_model.receipt_id)
+            deduped_receipts.append(cr_model)
             missing.extend(
                 _validate_receipt_token(cr_model, None, required_by_policy, issued_by_jti)
             )
+    missing.extend(_check_receipt_jti_limits(deduped_receipts, issued_by_jti))
     return missing
 
 
@@ -667,6 +725,7 @@ def evaluate_audit_bundle(
         outside_calls,
         agent_outbound,
         agent_inbound,
+        table_rows_map.get("notices"),
         catalog_entries=catalog_entries,
         core_receipts=core_receipts,
         vendor_reconciliation=vendor_reconciliation,
@@ -703,6 +762,8 @@ def evaluate_audit_bundle(
         "tampered_seq": chain_chk.tampered_seq,
         "anchors_valid": chain_chk.anchors_valid,
         "anchors_checked": chain_chk.anchors_checked,
+        "last_anchored_seq": chain_chk.last_anchored_seq,
+        "unanchored_events_count": chain_chk.unanchored_events_count,
         "anchor_error": chain_chk.anchor_error,
         "logs_agree": cross_chk.logs_agree,
         "log_discrepancies": cross_chk.discrepancies,

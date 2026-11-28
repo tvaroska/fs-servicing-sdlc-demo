@@ -62,10 +62,15 @@ async def create_mail_hold(
             approval_jti=None,
         )
         await tx.insert_row("receipts", receipt)
+        await store.enqueue_outbox_in_tx(
+            tx,
+            kind="receipt_event",
+            dedupe_key=f"receipt:{receipt['receipt_id']}",
+            request_id=request_id,
+            payload=ReceiptEventData.model_validate(receipt).model_dump(
+                mode="json", exclude_none=True
+            ),
+        )
 
-    await store.record_event(
-        request_id=request_id,
-        event_type="receipt",
-        data=ReceiptEventData.model_validate(receipt),
-    )
+    await store.flush_outbox()
     return receipt

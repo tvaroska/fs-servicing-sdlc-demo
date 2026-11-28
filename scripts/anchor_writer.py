@@ -51,6 +51,7 @@ async def write_anchor_once(
             head_hash=head.hash,
             sig=head.sig,
             at=anchored_at,
+            table_summaries=head.table_summaries,
             anchor_path=get_anchor_log_path(anchor_path),
             anchor_private_key_pem=writer_priv,
             secrets_dir=secrets_dir,

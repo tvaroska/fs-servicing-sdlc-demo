@@ -647,3 +647,295 @@ async def test_sanctions_screens_core_name_stops_on_missing_files_and_hides_reas
             "/queue", headers=staff_headers("priya", "ops")
         )
         assert q_resp.status_code == 200 and "sanctions" in q_resp.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_side_table_rows_anchored_and_unanchored_count_reported(tmp_path: Path) -> None:
+    """A-4: Side-table counts/digests are anchored and deleting rows or leaving unanchored shows."""
+    from bank.records.scorecard_html import render_auditor_html
+
+    rec_db = tmp_path / "records.db"
+    anchor_file = tmp_path / "anchors.log"
+    rec_store = RecordsStore(
+        backend=SqlBackend(RECORDS_METADATA, f"sqlite+aiosqlite:///{rec_db}"),
+        anchor_path=anchor_file,
+    )
+    await rec_store.initialize()
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
+    async with asgi_client(rec_app, "http://records") as rec_client:
+        await rec_store.append_event(
+            {
+                "request_id": "req_a4_1",
+                "conversation_id": "conv_a4_1",
+                "type": "request_started",
+                "data": {"channel": "web"},
+            }
+        )
+        await rec_store.log_outside_call(
+            {
+                "request_id": "req_a4_1",
+                "conversation_id": "conv_a4_1",
+                "source_agent": "egress",
+                "destination": "usps:address",
+                "vendor_call_id": "vcall_a4_1",
+                "field_names": ["street"],
+                "status_code": 200,
+            }
+        )
+        await rec_store.add_notice(
+            {
+                "request_id": "req_a4_1",
+                "customer_id": "CUST001",
+                "channel": "mail",
+                "destination": "123 Old St",
+                "subject": "Address change alert",
+                "body": "Your address was updated.",
+            }
+        )
+        await write_anchor_once(records_client=rec_client, anchor_path=anchor_file)
+        export_ok = await rec_store.export_all(viewer_role="auditor")
+        rep_ok = evaluate_audit_bundle(
+            export_ok,
+            anchor_path=anchor_file,
+            catalog_entries=[],
+            core_receipts=[],
+            vendor_reconciliation={"calls": []},
+        )
+        assert rep_ok["passed"] is True
+        assert rep_ok["unanchored_events_count"] == 1
+        assert "1 unanchored" in render_auditor_html(rep_ok)
+
+        # Delete anchored outside_calls row -> anchor verification MUST fail.
+        with sqlite3.connect(rec_db) as conn:
+            conn.execute("DELETE FROM outside_calls WHERE id = 1")
+            conn.commit()
+        export_del_oc = await rec_store.export_all(viewer_role="auditor")
+        rep_del_oc = evaluate_audit_bundle(
+            export_del_oc,
+            anchor_path=anchor_file,
+            catalog_entries=[],
+            core_receipts=[],
+            vendor_reconciliation={"calls": []},
+        )
+        assert rep_del_oc["anchors_valid"] is False
+        assert rep_del_oc["passed"] is False
+
+        # Delete anchored notices row -> both anchor and cross-log notice check MUST fail.
+        with sqlite3.connect(rec_db) as conn:
+            conn.execute("DELETE FROM notices WHERE id = 1")
+            conn.commit()
+        export_del_n = await rec_store.export_all(viewer_role="auditor")
+        rep_del_n = evaluate_audit_bundle(
+            export_del_n,
+            anchor_path=anchor_file,
+            catalog_entries=[],
+            core_receipts=[],
+            vendor_reconciliation={"calls": []},
+        )
+        assert rep_del_n["logs_agree"] is False
+        assert any("missing from notices table" in d for d in rep_del_n["log_discrepancies"])
+    await rec_store.close()
+
+
+@pytest.mark.asyncio
+async def test_receipts_per_jti_cap_blocks_repeated_receipts(tmp_path: Path) -> None:
+    """A-4: Auditor fails when one approval `jti` is reused across multiple receipts."""
+    anchor_file = tmp_path / "anchors.log"
+    rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA), anchor_path=anchor_file)
+    await rec_store.initialize()
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
+    async with asgi_client(rec_app, "http://records") as rec_client:
+        await rec_store.append_event(
+            {
+                "request_id": "req_a4_jti",
+                "type": "token_issued",
+                "data": {"approval_id": "appr_1", "jti": "jti_reused", "action": "address_change"},
+            }
+        )
+        for idx in range(3):
+            await rec_store.append_event(
+                {
+                    "request_id": "req_a4_jti",
+                    "type": "receipt",
+                    "data": {
+                        "receipt_id": f"rcpt_dup_{idx}",
+                        "action": "address_change",
+                        "approval_jti": "jti_reused",
+                    },
+                }
+            )
+        await write_anchor_once(records_client=rec_client, anchor_path=anchor_file)
+        export_data = await rec_store.export_all(viewer_role="auditor")
+        report = evaluate_audit_bundle(
+            export_data,
+            anchor_path=anchor_file,
+            catalog_entries=[],
+            core_receipts=[],
+            vendor_reconciliation={"calls": []},
+        )
+        assert report["passed"] is False
+        assert report["missing_approvals_count"] >= 1
+        assert any("jti_reused" in msg for msg in report["missing_approvals"])
+    await rec_store.close()
+
+
+@pytest.mark.asyncio
+async def test_receipt_event_retry_outbox_recovers_after_records_outage(tmp_path: Path) -> None:
+    """A-4: Core transactional outbox re-emits lost notice and receipt event on idempotent retry."""
+    from bank.common.approval import issue_approval_token
+    from bank.common.clients import ServiceClientError
+    from bank.common.ids import (
+        HEADER_AGENT_KEY,
+        HEADER_APPROVAL,
+        HEADER_IDEMPOTENCY_STEP,
+        HEADER_REQUEST_ID,
+    )
+    from bank.core.store import CoreStore
+    from tests.conftest import agent_key
+
+    rec_store = RecordsStore(
+        backend=InMemoryBackend(RECORDS_METADATA), anchor_path=tmp_path / "anchors.log"
+    )
+    await rec_store.initialize()
+    real_rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
+    fail_records = {"enabled": True}
+
+    async def _flaky_records_asgi(scope: Any, receive: Any, send: Any) -> None:
+        if (
+            fail_records["enabled"]
+            and scope.get("type") == "http"
+            and scope.get("method") == "POST"
+            and str(scope.get("path") or "") in {"/notices", "/events"}
+        ):
+            await JSONResponse(status_code=503, content={"detail": "records outage"})(
+                scope, receive, send
+            )
+            return
+        await real_rec_app(scope, receive, send)
+
+    async with asgi_client(_flaky_records_asgi, "http://records") as flaky_rec:
+        cp_store = ControlPlaneStore(
+            backend=InMemoryBackend(CONTROL_PLANE_METADATA), records_client=flaky_rec
+        )
+        await cp_store.initialize()
+        async with asgi_client(create_control_plane_app(store=cp_store), "http://cp") as cp_http:
+            core_store = CoreStore(
+                backend=InMemoryBackend(CORE_METADATA),
+                records_client=flaky_rec,
+                control_plane_client=cp_http,
+            )
+            await core_store.initialize(seed=True)
+            from bank.core.server import create_core_app
+
+            async with asgi_client(create_core_app(store=core_store), "http://core") as core_http:
+                vals = {
+                    "street": "742 Evergreen Ter",
+                    "city": "Springfield",
+                    "state": "IL",
+                    "zip_code": "62704",
+                    "replace_mailing": False,
+                }
+                tok = issue_approval_token(
+                    aud="address_change",
+                    sub="CUST001",
+                    act="address_change",
+                    values=vals,
+                    steps=[
+                        {"type": "consent", "at": "2026-11-28T00:00:00Z"},
+                        {"type": "otp", "at": "2026-11-28T00:00:01Z"},
+                    ],
+                    policy_hash="pol_outbox",
+                    request_id="req_outbox_1",
+                    jti="jti_outbox_1",
+                )
+                hdrs = {
+                    **customer_headers("CUST001"),
+                    HEADER_AGENT_KEY: agent_key("address_change"),
+                    HEADER_APPROVAL: tok,
+                    HEADER_IDEMPOTENCY_STEP: "address_change",
+                    HEADER_REQUEST_ID: "req_outbox_1",
+                }
+
+                # First attempt commits Core address + outbox rows, then fails flushing to Records.
+                with pytest.raises(ServiceClientError):
+                    await core_http.post("/customers/CUST001/address", headers=hdrs, json=vals)
+                pending = await core_store.backend.select_rows(
+                    "outbox_events", where={"delivered_at": None}
+                )
+                assert len(pending) == 2
+
+                # Records recovers -> idempotent retry flushes both notice & receipt event once.
+                fail_records["enabled"] = False
+                r_retry = await core_http.post(
+                    "/customers/CUST001/address", headers=hdrs, json=vals
+                )
+                assert r_retry.status_code == 200
+                assert (
+                    await core_store.backend.select_rows(
+                        "outbox_events", where={"delivered_at": None}
+                    )
+                    == []
+                )
+                notices = await rec_store.list_notices(customer_id="CUST001")
+                assert len(notices) == 1
+                tl = await rec_store.get_request_timeline("req_outbox_1", viewer_role="auditor")
+                assert sum(1 for e in tl["events"] if e["type"] == "receipt") == 1
+
+                # Third retry does not duplicate notice or receipt event.
+                r_retry2 = await core_http.post(
+                    "/customers/CUST001/address", headers=hdrs, json=vals
+                )
+                assert r_retry2.status_code == 200
+                assert len(await rec_store.list_notices(customer_id="CUST001")) == 1
+                tl2 = await rec_store.get_request_timeline("req_outbox_1", viewer_role="auditor")
+                assert sum(1 for e in tl2["events"] if e["type"] == "receipt") == 1
+            await core_store.close()
+        await cp_store.close()
+    await rec_store.close()
+
+
+@pytest.mark.asyncio
+async def test_forged_signature_and_rewritten_chain_and_forged_anchor_rejected(
+    tmp_path: Path,
+) -> None:
+    """T-4 (`chain.py:246`, `anchor.py:138,154`): Reject bad sig, rewritten chain, bad anchor."""
+    from bank.records.chain import compute_event_hash, verify_event_chain
+
+    anchor_file = tmp_path / "anchors.log"
+    rec_store = RecordsStore(backend=InMemoryBackend(RECORDS_METADATA), anchor_path=anchor_file)
+    await rec_store.initialize()
+    rec_app = create_records_app(store=rec_store, control_plane_client=make_sync_cp_client())
+    async with asgi_client(rec_app, "http://records") as rec_client:
+        ev = await rec_store.append_event(
+            {
+                "request_id": "req_t4_chain",
+                "type": "request_started",
+                "data": {"channel": "web"},
+            }
+        )
+        await write_anchor_once(records_client=rec_client, anchor_path=anchor_file)
+
+        # 1. Valid hash/prev_hash/seq with forged Ed25519 signature (`chain.py:246`).
+        forged_ev = {**ev, "sig": "A" * 86}
+        chain_chk = verify_event_chain([forged_ev])
+        assert chain_chk["valid"] is False
+        assert any("Ed25519 signature" in err for err in chain_chk["errors"])
+
+        # 2. Re-signed rewritten chain against old valid anchor (`anchor.py:154`).
+        rewritten = {**ev, "data": {"channel": "tampered_rewritten"}}
+        rewritten["hash"] = compute_event_hash(rewritten)
+        rewritten["sig"] = sign_event_hash(rewritten["hash"])
+        assert verify_event_chain([rewritten])["valid"] is True
+        res_rewritten = verify_anchors_against_events([rewritten], anchor_path=anchor_file)
+        assert res_rewritten["anchors_valid"] is False
+        assert "Anchor mismatch" in str(res_rewritten["error"])
+
+        # 3. Forged anchor_writer signature (`anchor.py:138`).
+        forged_anchor_file = tmp_path / "forged_anchors.log"
+        orig_line = json.loads(anchor_file.read_text(encoding="utf-8").strip())
+        orig_line["anchor_sig"] = "B" * 86
+        forged_anchor_file.write_text(json.dumps(orig_line) + "\n", encoding="utf-8")
+        res_forged_anchor = verify_anchors_against_events([ev], anchor_path=forged_anchor_file)
+        assert res_forged_anchor["anchors_valid"] is False
+        assert "anchor_writer Ed25519" in str(res_forged_anchor["error"])
+    await rec_store.close()

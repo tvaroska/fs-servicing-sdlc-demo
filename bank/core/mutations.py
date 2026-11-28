@@ -136,6 +136,7 @@ async def _execute_mutation_tx(
     vals_hash: str,
     expected_action: str,
     customer_id: str,
+    request_id: str,
     mutate_in_tx: MutationCallback,
 ) -> tuple[dict[str, Any], MutationOutcome | None, bool]:
     async with store.backend.transaction() as tx:
@@ -160,6 +161,26 @@ async def _execute_mutation_tx(
             explicit=explicit,
             vals_hash=outcome.vals_hash or vals_hash,
             receipt=receipt,
+        )
+        receipt_id = str(receipt["receipt_id"])
+        if outcome.notice is not None:
+            notice_payload = dict(outcome.notice)
+            notice_payload.setdefault("notice_id", f"ntc_{receipt_id}")
+            await store.enqueue_outbox_in_tx(
+                tx,
+                kind="notice",
+                dedupe_key=f"notice:{receipt_id}",
+                request_id=request_id,
+                payload=notice_payload,
+            )
+        await store.enqueue_outbox_in_tx(
+            tx,
+            kind="receipt_event",
+            dedupe_key=f"receipt:{receipt_id}",
+            request_id=request_id,
+            payload=ReceiptEventData.model_validate(receipt).model_dump(
+                mode="json", exclude_none=True
+            ),
         )
         return receipt, outcome, False
 
@@ -207,7 +228,7 @@ async def run_gated_mutation(
     )
 
     try:
-        receipt, outcome, was_cached = await _execute_mutation_tx(
+        receipt, _, _ = await _execute_mutation_tx(
             store,
             claims=claims,
             step_key=step_key,
@@ -215,6 +236,7 @@ async def run_gated_mutation(
             vals_hash=vals_hash,
             expected_action=expected_action,
             customer_id=customer_id,
+            request_id=request_id,
             mutate_in_tx=mutate_in_tx,
         )
     except (CoreAuthError, CoreRuleError) as exc:
@@ -232,12 +254,5 @@ async def run_gated_mutation(
             )
         raise
 
-    if not was_cached:
-        if outcome is not None and outcome.notice is not None:
-            await store.send_notice(outcome.notice)
-        await store.record_event(
-            request_id=request_id,
-            event_type="receipt",
-            data=ReceiptEventData.model_validate(receipt),
-        )
+    await store.flush_outbox()
     return receipt

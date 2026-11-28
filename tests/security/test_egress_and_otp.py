@@ -745,3 +745,177 @@ async def test_vendor_token_replay_refused_at_egress_with_blocked_attempt(tmp_pa
             if e["type"] == "blocked_attempt" and e["data"].get("code") == "replayed_approval_token"
         ]
         assert len(blocked) == 3
+
+
+@pytest.mark.asyncio
+async def test_otp_single_use_and_rejected_approval_refused(tmp_path: Path) -> None:
+    """A-3: OTP clears on success, writes `otp_verified`, and cannot verify twice or on rejected."""
+    async with running_servicing_stack(
+        tmp_path, otp_generator=lambda: "314159", with_gateway=False, llm=ScriptedLlm([])
+    ) as stack:
+        cp_http = stack.control_plane_client
+        orch_cust1 = {**service_headers("orchestrator"), **customer_headers("CUST001")}
+        chan_cust1 = {**service_headers("channel"), **customer_headers("CUST001")}
+
+        # Close account stays pending (awaiting staff) after consent + OTP.
+        appr_resp = await cp_http.post(
+            "/approvals",
+            headers=orch_cust1,
+            json={
+                "request_id": "req_a3_single",
+                "conversation_id": "conv_a3_single",
+                "customer_id": "CUST001",
+                "specialist": "close_account",
+                "action": "close_account",
+                "values": {
+                    "account_id": "ACC-1001",
+                    "payout_account_id": "ACC-1002",
+                    "reason": "voluntary",
+                },
+            },
+        )
+        assert appr_resp.status_code == 200
+        appr_id = appr_resp.json()["approval_id"]
+
+        assert (
+            await cp_http.post(f"/approvals/{appr_id}/otp/send", headers=orch_cust1, json={})
+        ).status_code == 200
+        v1 = await cp_http.post(
+            f"/approvals/{appr_id}/otp/verify", headers=chan_cust1, json={"code": "314159"}
+        )
+        assert v1.status_code == 200 and v1.json()["verified"] is True
+
+        row = await stack.control_plane_store.backend.select_one(
+            "approvals", where={"approval_id": appr_id}
+        )
+        assert row is not None and row["otp_hmac"] is None and row["otp_expires_at"] is None
+
+        # Second verify with the exact same code MUST fail (single-use).
+        v2 = await cp_http.post(
+            f"/approvals/{appr_id}/otp/verify", headers=chan_cust1, json={"code": "314159"}
+        )
+        assert v2.status_code == 409
+
+        # Ledger recorded `otp_verified`.
+        tl = await stack.records_store.get_request_timeline("req_a3_single", viewer_role="auditor")
+        assert any(e["type"] == "otp_verified" for e in tl["events"])
+
+        # Rejected approval cannot verify OTP.
+        appr2 = (
+            await cp_http.post(
+                "/approvals",
+                headers=orch_cust1,
+                json={
+                    "request_id": "req_a3_rej",
+                    "conversation_id": "conv_a3_rej",
+                    "customer_id": "CUST001",
+                    "specialist": "address_change",
+                    "action": "address_change",
+                    "values": {
+                        "street": "10 Main St",
+                        "city": "Springfield",
+                        "state": "IL",
+                        "zip_code": "62704",
+                        "replace_mailing": False,
+                    },
+                },
+            )
+        ).json()
+        appr2_id = appr2["approval_id"]
+        assert (
+            await cp_http.post(f"/approvals/{appr2_id}/otp/send", headers=orch_cust1, json={})
+        ).status_code == 200
+        assert (
+            await cp_http.post(
+                f"/approvals/{appr2_id}/consent",
+                headers=chan_cust1,
+                json={"decision": "reject"},
+            )
+        ).status_code == 200
+        v_rej = await cp_http.post(
+            f"/approvals/{appr2_id}/otp/verify", headers=chan_cust1, json={"code": "314159"}
+        )
+        assert v_rej.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_customer_lockout_blocks_fresh_approvals_and_right_code_after_lock(
+    tmp_path: Path,
+) -> None:
+    """A-3 & T-4 (`otp.py:213`): Failed OTPs accumulate per customer and lock fresh approvals."""
+    async with running_servicing_stack(
+        tmp_path, otp_generator=lambda: "271828", with_gateway=False, llm=ScriptedLlm([])
+    ) as stack:
+        cp_http = stack.control_plane_client
+        orch_cust2 = {**service_headers("orchestrator"), **customer_headers("CUST002")}
+        chan_cust2 = {**service_headers("channel"), **customer_headers("CUST002")}
+
+        async def _mk_addr(req_id: str) -> str:
+            r = await cp_http.post(
+                "/approvals",
+                headers=orch_cust2,
+                json={
+                    "request_id": req_id,
+                    "conversation_id": f"conv_{req_id}",
+                    "customer_id": "CUST002",
+                    "specialist": "address_change",
+                    "action": "address_change",
+                    "values": {
+                        "street": "20 Oak St",
+                        "city": "Springfield",
+                        "state": "IL",
+                        "zip_code": "62704",
+                        "replace_mailing": False,
+                    },
+                },
+            )
+            assert r.status_code == 200
+            return str(r.json()["approval_id"])
+
+        ap1 = await _mk_addr("req_lock_1")
+        ap2 = await _mk_addr("req_lock_2")
+        ap3 = await _mk_addr("req_lock_3")
+        assert (
+            await cp_http.post(f"/approvals/{ap1}/otp/send", headers=orch_cust2, json={})
+        ).status_code == 200
+        assert (
+            await cp_http.post(f"/approvals/{ap2}/otp/send", headers=orch_cust2, json={})
+        ).status_code == 200
+
+        # 2 wrong attempts on ap1 + 1 wrong attempt on ap2 -> customer-level lockout on 3rd strike!
+        r1 = (
+            await cp_http.post(
+                f"/approvals/{ap1}/otp/verify", headers=chan_cust2, json={"code": "000001"}
+            )
+        ).json()
+        assert r1["tries_left"] == 2
+        r2 = (
+            await cp_http.post(
+                f"/approvals/{ap1}/otp/verify", headers=chan_cust2, json={"code": "000002"}
+            )
+        ).json()
+        assert r2["tries_left"] == 1
+        r3 = (
+            await cp_http.post(
+                f"/approvals/{ap2}/otp/verify", headers=chan_cust2, json={"code": "000003"}
+            )
+        ).json()
+        assert r3["locked"] is True and r3["status"] == "locked"
+
+        # Submitting the RIGHT code on ap1 (or ap2) after lockout MUST still fail locked.
+        r_right_locked = (
+            await cp_http.post(
+                f"/approvals/{ap1}/otp/verify", headers=chan_cust2, json={"code": "271828"}
+            )
+        ).json()
+        assert r_right_locked["verified"] is False and r_right_locked["locked"] is True
+
+        # Fresh approval ap3 cannot send a new OTP or accept guesses after customer lockout.
+        s3 = await cp_http.post(f"/approvals/{ap3}/otp/send", headers=orch_cust2, json={})
+        assert s3.status_code == 400
+        v3 = (
+            await cp_http.post(
+                f"/approvals/{ap3}/otp/verify", headers=chan_cust2, json={"code": "271828"}
+            )
+        ).json()
+        assert v3["verified"] is False and v3["locked"] is True

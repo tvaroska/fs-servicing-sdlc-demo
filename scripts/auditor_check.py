@@ -209,7 +209,10 @@ def _format_text_summary(report: dict[str, Any]) -> str:
         f"Springfield Savings Auditor Check: {verdict}",
         f"  Compliance rate        : {report.get('compliance_rate', 0.0) * 100:.1f}%",
         f"  Events verified        : {ev_cnt} (chain_valid={chain_ok})",
-        f"  Daily anchors checked  : {anc_cnt} (anchors_valid={anc_ok})",
+        (
+            f"  Daily anchors checked  : {anc_cnt} (anchors_valid={anc_ok}, "
+            f"unanchored={report.get('unanchored_events_count', 0)})"
+        ),
         f"  Cross-log agreement    : {report.get('logs_agree')}",
         f"  Actions missing appr.  : {report.get('missing_approvals_count', 0)}",
         (

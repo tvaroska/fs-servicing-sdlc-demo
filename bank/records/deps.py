@@ -45,6 +45,7 @@ SERVICE_ALLOWED_EVENT_TYPES: dict[str, frozenset[str]] = {
             "approval_requested",
             "consent_given",
             "otp_sent",
+            "otp_verified",
             "otp_failed",
             "otp_locked",
             "staff_callback_logged",

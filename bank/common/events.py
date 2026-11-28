@@ -19,6 +19,7 @@ AuditEventType = Literal[
     "approval_requested",
     "consent_given",
     "otp_sent",
+    "otp_verified",
     "otp_failed",
     "otp_locked",
     "staff_callback_logged",
@@ -52,6 +53,22 @@ RECEIPT_ACTION_TO_TOKEN_ACTIONS: dict[str, frozenset[str]] = {
     "mail_hold": frozenset(),
     "freeze_card": frozenset(),
 }
+
+RECEIPT_LIMITS_BY_TOKEN_ACTION: dict[str, tuple[int, dict[str, int]]] = {
+    "address_change": (1, {"address_change": 1}),
+    "open_account": (2, {"transfer": 1, "open_account": 1}),
+    "close_account": (4, {"transfer": 2, "close_account": 1, "cancel_card": 1}),
+    "replace_card": (1, {"replace_card": 1}),
+    "freeze_card": (1, {"freeze_card": 1}),
+    "mail_hold": (1, {"mail_hold": 1}),
+}
+
+
+def receipt_limits_for_token_action(token_action: str) -> tuple[int, Mapping[str, int]]:
+    """Return `(max_total_receipts, max_per_receipt_action)` permitted for one `jti`."""
+    if token_action in RECEIPT_LIMITS_BY_TOKEN_ACTION:
+        return RECEIPT_LIMITS_BY_TOKEN_ACTION[token_action]
+    return 1, {token_action: 1}
 
 
 def expected_token_actions_for_receipt(receipt_action: str) -> frozenset[str]:
@@ -106,6 +123,11 @@ class ConsentGivenEventData(BaseModel):
 
 
 class OtpSentEventData(BaseModel):
+    approval_id: str
+    action: str
+
+
+class OtpVerifiedEventData(BaseModel):
     approval_id: str
     action: str
 

@@ -100,25 +100,33 @@ async def resume_if_approval_ready(
     if appr is None or appr.get("status") != "approved":
         return None
 
+    conv_id = str(conv["conversation_id"])
+    if not await conv_store.claim_pending_approval(conv_id, approval_id):
+        return None
+
     req_id = str(appr.get("request_id") or conv["latest_request_id"])
-    orch_res = await orch_client.send_message(
-        conversation_id=str(conv["conversation_id"]),
-        identity_token=agent_identity_token or identity_token,
-        request_id=req_id,
-        data={"event": "approval_ready", "approval_id": approval_id},
-        task_id=conv.get("active_task_id"),
-    )
+    try:
+        orch_res = await orch_client.send_message(
+            conversation_id=conv_id,
+            identity_token=agent_identity_token or identity_token,
+            request_id=req_id,
+            data={"event": "approval_ready", "approval_id": approval_id},
+            task_id=conv.get("active_task_id"),
+        )
+    except Exception:
+        await conv_store.touch_conversation(conv_id, pending_approval_id=approval_id)
+        raise
     next_appr = orch_res.get("approval_card")
     next_appr_id = str(next_appr["approval_id"]) if isinstance(next_appr, dict) else None
     next_active_task = orch_res["task_id"] if orch_res.get("status") == "input_required" else None
     await conv_store.touch_conversation(
-        str(conv["conversation_id"]),
+        conv_id,
         active_task_id=next_active_task,
         latest_request_id=req_id,
         pending_approval_id=next_appr_id,
     )
     await conv_store.append_update(
-        str(conv["conversation_id"]),
+        conv_id,
         kind="approval_executed",
         payload=orch_res,
     )

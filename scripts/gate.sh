@@ -26,4 +26,17 @@ done
 if [[ ${#MYPY_TARGETS[@]} -gt 0 ]]; then
   .venv/bin/mypy --cache-dir=/tmp/top3-mypy-fs-servicing "${MYPY_TARGETS[@]}"
 fi
+if [[ $# -eq 0 ]]; then
+  if [[ -d "vendor/card_services/node_modules" ]]; then
+    (cd vendor/card_services && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run)
+  fi
+  if [[ -d "ui/node_modules" ]]; then
+    (
+      cd ui
+      ./node_modules/.bin/eslint
+      ./node_modules/.bin/tsc --noEmit
+      node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/api-routes.test.ts
+    )
+  fi
+fi
 .venv/bin/python -m pytest -p no:cacheprovider -v "$@"

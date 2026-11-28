@@ -417,3 +417,155 @@ async def test_close_account_workflow_compensation_on_close_failure(spec_env: di
         ).json()
         assert facts["balances"]["ACC-1001"] == "5200.00"
         assert facts["balances"]["ACC-1002"] == "15000.00"
+
+
+@pytest.mark.asyncio
+async def test_second_close_same_conversation_executes_core_and_uncompensated_reversal_handoff(
+    spec_env: dict,
+) -> None:
+    """S-4 & S-5: Second close in same conversation calls Core; failed reversal requires handoff."""
+    from typing import Any
+
+    from starlette.responses import JSONResponse
+
+    core_store: CoreStore = spec_env["core_store"]
+    core_client: httpx.AsyncClient = spec_env["core_client"]
+    rec_client: httpx.AsyncClient = spec_env["rec_client"]
+    ca_client: httpx.AsyncClient = spec_env["ca_client"]
+
+    # Bob (CUST003) has ACC-3001 (checking), ACC-3002 (savings), ACC-3003 (savings).
+    bob_tok = issue_identity_token("CUST003", "customer")
+    close_key = str(load_agent_keys()["close_account"]["key"])
+
+    async def _prep_and_close(account_id: str, jti: str, req_id: str) -> dict[str, Any]:
+        prep = await ca_client.post(
+            "/",
+            headers=specialist_a2a_headers(),
+            json=_rpc(
+                ServicingPayload(
+                    mode="prepare",
+                    skill="close_account",
+                    values={
+                        "account": account_id,
+                        "payout_account": "ACC-3001",
+                        "reason": "voluntary",
+                    },
+                ),
+                identity_token=bob_tok,
+                request_id=req_id,
+            ),
+        )
+        vals = prep.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]["values"]
+        tok = issue_approval_token(
+            aud="close_account",
+            sub="CUST003",
+            act="close_account",
+            values=vals,
+            steps=[ApprovalStepRecord(type="consent", at="2026-11-28T00:00:00Z")],
+            policy_hash="pol_s4",
+            request_id=req_id,
+            jti=jti,
+        )
+        exe = await ca_client.post(
+            "/",
+            headers=specialist_a2a_headers(),
+            json=_rpc(
+                ServicingPayload(mode="execute", skill="close_account", values=vals),
+                identity_token=bob_tok,
+                approval_token=tok,
+                request_id=req_id,
+            ),
+        )
+        return dict(exe.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"])
+
+    res1 = await _prep_and_close("ACC-3002", "jti_close_1", "req_close_1")
+    assert res1["status"] == "completed"
+    assert res1["receipt"]["after"]["account_id"] == "ACC-3002"
+
+    # Second close in the SAME conversation (`conv_spec`) MUST close ACC-3003 in Core.
+    res2 = await _prep_and_close("ACC-3003", "jti_close_2", "req_close_2")
+    assert res2["status"] == "completed"
+    assert res2["receipt"]["after"]["account_id"] == "ACC-3003"
+    assert res2["receipt"]["receipt_id"] != res1["receipt"]["receipt_id"]
+
+    facts = (
+        await core_client.get(
+            "/customers/CUST003/facts",
+            headers={HEADER_AGENT_KEY: close_key, HEADER_IDENTITY: bob_tok},
+        )
+    ).json()
+    by_id = {a["account_id"]: a["status"] for a in facts["accounts"]}
+    assert by_id["ACC-3002"] == "closed"
+    assert by_id["ACC-3003"] == "closed"
+
+    # S-5: Both /close and compensation /transfer fail -> `close_failed_uncompensated` + handoff.
+    real_core_app = create_core_app(store=core_store)
+    transfer_calls = {"n": 0}
+
+    async def _double_fail_asgi(scope: Any, receive: Any, send: Any) -> None:
+        path = str(scope.get("path") or "")
+        if scope.get("type") == "http" and scope.get("method") == "POST":
+            if path.endswith("/close"):
+                close_err = {"code": "close_err", "message": "down"}
+                await JSONResponse(status_code=500, content=close_err)(scope, receive, send)
+                return
+            if path.endswith("/transfer"):
+                transfer_calls["n"] += 1
+                if transfer_calls["n"] >= 2:
+                    await JSONResponse(
+                        status_code=500, content={"code": "rev_err", "message": "rev down"}
+                    )(scope, receive, send)
+                    return
+        await real_core_app(scope, receive, send)
+
+    john_tok = issue_identity_token("CUST001", "customer")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_double_fail_asgi), base_url="http://core-dbl-fail"
+    ) as dbl_core:
+        ca_dbl_app = create_close_account_app(core_client=dbl_core, records_client=rec_client)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ca_dbl_app), base_url="http://ca-dbl-fail"
+        ) as ca_dbl:
+            prep_j = await ca_dbl.post(
+                "/",
+                headers=specialist_a2a_headers(),
+                json=_rpc(
+                    ServicingPayload(
+                        mode="prepare",
+                        skill="close_account",
+                        values={
+                            "account": "checking ending 1001",
+                            "payout_account": "savings ending 1002",
+                            "reason": "voluntary",
+                        },
+                    ),
+                    identity_token=john_tok,
+                    request_id="req_s5",
+                ),
+            )
+            vals_j = prep_j.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]["values"]
+            tok_j = issue_approval_token(
+                aud="close_account",
+                sub="CUST001",
+                act="close_account",
+                values=vals_j,
+                steps=[ApprovalStepRecord(type="consent", at="2026-11-28T00:00:00Z")],
+                policy_hash="pol_s5",
+                request_id="req_s5",
+                jti="jti_s5_uncomp",
+            )
+            exe_j = await ca_dbl.post(
+                "/",
+                headers=specialist_a2a_headers(),
+                json=_rpc(
+                    ServicingPayload(mode="execute", skill="close_account", values=vals_j),
+                    identity_token=john_tok,
+                    approval_token=tok_j,
+                    request_id="req_s5",
+                ),
+            )
+            art_j = exe_j.json()["result"]["task"]["artifacts"][0]["parts"][0]["data"]
+            assert art_j["status"] == "refused"
+            assert art_j["code"] == "close_failed_uncompensated"
+            assert art_j["facts"]["compensated"] is False
+            assert art_j["facts"]["handoff_required"] is True

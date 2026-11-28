@@ -46,6 +46,73 @@ def _match_account(
     return None
 
 
+def _get_jti_run(ctx: Context) -> dict[str, Any]:
+    jti = str(ctx.state.get("current_jti") or "")
+    runs = dict(ctx.state.get("runs_by_jti") or {})
+    return dict(runs.get(jti) or {})
+
+
+def _save_jti_run(ctx: Context, run: dict[str, Any]) -> None:
+    jti = str(ctx.state.get("current_jti") or "")
+    runs = dict(ctx.state.get("runs_by_jti") or {})
+    runs[jti] = dict(run)
+    ctx.state["runs_by_jti"] = runs
+
+
+async def _compensate_failed_close(
+    core_typed: CoreClient,
+    *,
+    run: dict[str, Any],
+    approved_values: dict[str, Any],
+    identity_tok: str,
+    appr_tok: str,
+    request_id: str,
+    failure_msg: str,
+) -> dict[str, Any]:
+    comp_receipt: dict[str, Any] | None = None
+    comp_attempted = False
+    comp_err_msg = ""
+    amount_dec = Decimal(str(approved_values["amount"]))
+    if run.get("transfer_done") and amount_dec > Decimal("0.00"):
+        comp_attempted = True
+        try:
+            comp_model = await core_typed.transfer_between_accounts(
+                str(approved_values["payout_account_id"]),
+                to_account_id=str(approved_values["account_id"]),
+                amount=str(approved_values["amount"]),
+                reason=str(approved_values["reason"]),
+                identity_token=identity_tok,
+                approval_token=appr_tok,
+                idempotency_step="compensate_transfer",
+                request_id=request_id,
+                agent_name="close_account",
+            )
+            comp_receipt = comp_model.model_dump(mode="json")
+        except ServiceClientError as comp_exc:
+            comp_receipt = None
+            comp_err_msg = comp_exc.message
+    uncompensated = comp_attempted and comp_receipt is None
+    return ServiceResult(
+        status="refused",
+        code="close_failed_uncompensated" if uncompensated else "close_failed_compensated",
+        errors=(
+            [
+                f"Account close failed ({failure_msg}) and transfer reversal failed "
+                f"({comp_err_msg}); specialist reconciliation required."
+            ]
+            if uncompensated
+            else [failure_msg]
+        ),
+        receipt=run.get("transfer_receipt") if uncompensated else None,
+        facts={
+            "compensated": not uncompensated and comp_receipt is not None,
+            "compensation_receipt": comp_receipt,
+            "handoff_required": uncompensated,
+            "failed_step": "compensate_transfer" if uncompensated else "close_account",
+        },
+    ).model_dump(mode="json", exclude_none=True)
+
+
 def build_close_account_workflow(
     *,
     core_client: CoreClient | httpx.AsyncClient | None = None,
@@ -217,7 +284,7 @@ def build_close_account_workflow(
 
         appr_tok = str(meta.get("approval_token") or "")
         try:
-            verify_approval_token(
+            appr_claims = verify_approval_token(
                 appr_tok,
                 expected_aud="close_account",
                 expected_sub=customer_id,
@@ -235,6 +302,7 @@ def build_close_account_workflow(
             ctx.state["workflow_halted"] = True
             return res
 
+        ctx.state["current_jti"] = appr_claims.jti
         ctx.state["approved_values"] = canonical_values
         ctx.state["approval_token"] = appr_tok
         ctx.state["debit_card_token"] = debit_card_token
@@ -243,13 +311,15 @@ def build_close_account_workflow(
     async def step_transfer(ctx: Context) -> dict[str, Any]:
         if ctx.state.get("workflow_halted"):
             return {"skipped": True}
-        if ctx.state.get("transfer_done"):
+        run = _get_jti_run(ctx)
+        if run.get("transfer_done"):
             return {"transfer_done": True}
 
         approved_values = dict(ctx.state["approved_values"])
         amount_dec = Decimal(str(approved_values["amount"]))
         if amount_dec <= Decimal("0.00"):
-            ctx.state["transfer_done"] = True
+            run["transfer_done"] = True
+            _save_jti_run(ctx, run)
             return {"transfer_done": True}
 
         meta = dict(ctx.state.get("meta") or {})
@@ -275,14 +345,16 @@ def build_close_account_workflow(
             ctx.state["workflow_halted"] = True
             return res
 
-        ctx.state["transfer_done"] = True
-        ctx.state["transfer_receipt"] = rcpt_model.model_dump(mode="json")
+        run["transfer_done"] = True
+        run["transfer_receipt"] = rcpt_model.model_dump(mode="json")
+        _save_jti_run(ctx, run)
         return {"transfer_done": True}
 
     async def step_close(ctx: Context) -> dict[str, Any]:
         if ctx.state.get("workflow_halted"):
             return {"skipped": True}
-        if ctx.state.get("close_done"):
+        run = _get_jti_run(ctx)
+        if run.get("close_done"):
             return {"close_done": True}
 
         approved_values = dict(ctx.state["approved_values"])
@@ -304,40 +376,23 @@ def build_close_account_workflow(
                 request_id=request_id,
                 agent_name="close_account",
             )
-            ctx.state["close_done"] = True
-            ctx.state["close_receipt"] = rcpt_model.model_dump(mode="json")
+            run["close_done"] = True
+            run["close_receipt"] = rcpt_model.model_dump(mode="json")
+            _save_jti_run(ctx, run)
         except (ServiceClientError, RuntimeError) as exc:
             close_failed = True
             failure_msg = exc.message if isinstance(exc, ServiceClientError) else str(exc)
 
         if close_failed:
-            comp_receipt: dict[str, Any] | None = None
-            amount_dec = Decimal(str(approved_values["amount"]))
-            if ctx.state.get("transfer_done") and amount_dec > Decimal("0.00"):
-                try:
-                    comp_model = await core_typed.transfer_between_accounts(
-                        str(approved_values["payout_account_id"]),
-                        to_account_id=str(approved_values["account_id"]),
-                        amount=str(approved_values["amount"]),
-                        reason=str(approved_values["reason"]),
-                        identity_token=identity_tok,
-                        approval_token=appr_tok,
-                        idempotency_step="compensate_transfer",
-                        request_id=request_id,
-                        agent_name="close_account",
-                    )
-                    comp_receipt = comp_model.model_dump(mode="json")
-                except ServiceClientError:
-                    comp_receipt = None
-            res = ServiceResult(
-                status="refused",
-                code="close_failed_compensated",
-                errors=[failure_msg],
-                facts={
-                    "compensated": comp_receipt is not None,
-                    "compensation_receipt": comp_receipt,
-                },
-            ).model_dump(mode="json", exclude_none=True)
+            res = await _compensate_failed_close(
+                core_typed,
+                run=run,
+                approved_values=approved_values,
+                identity_tok=identity_tok,
+                appr_tok=appr_tok,
+                request_id=request_id,
+                failure_msg=failure_msg,
+            )
             ctx.state["service_result"] = res
             ctx.state["workflow_halted"] = True
             return res
@@ -348,9 +403,10 @@ def build_close_account_workflow(
         if ctx.state.get("workflow_halted"):
             return {"skipped": True}
 
+        run = _get_jti_run(ctx)
         approved_values = dict(ctx.state["approved_values"])
         debit_card_token = ctx.state.get("debit_card_token")
-        if debit_card_token and not ctx.state.get("card_cancel_done"):
+        if debit_card_token and not run.get("card_cancel_done"):
             meta = dict(ctx.state.get("meta") or {})
             try:
                 card_rcpt = await core_typed.cancel_card(
@@ -361,11 +417,12 @@ def build_close_account_workflow(
                     request_id=str(meta.get("request_id") or "req_close"),
                     agent_name="close_account",
                 )
-                ctx.state["card_cancel_done"] = True
-                ctx.state["card_cancel_receipt"] = card_rcpt.model_dump(mode="json")
+                run["card_cancel_done"] = True
+                run["card_cancel_receipt"] = card_rcpt.model_dump(mode="json")
+                _save_jti_run(ctx, run)
             except ServiceClientError as exc:
-                close_rcpt = dict(ctx.state.get("close_receipt") or {})
-                transfer_rcpt = ctx.state.get("transfer_receipt")
+                close_rcpt = dict(run.get("close_receipt") or {})
+                transfer_rcpt = run.get("transfer_receipt")
                 partial_res = ServiceResult(
                     status="refused",
                     code="card_cancel_failed_partial",
@@ -391,9 +448,9 @@ def build_close_account_workflow(
                 ctx.state["workflow_halted"] = True
                 return partial_res
 
-        close_receipt = dict(ctx.state.get("close_receipt") or {})
-        transfer_receipt = ctx.state.get("transfer_receipt")
-        card_receipt = ctx.state.get("card_cancel_receipt")
+        close_receipt = dict(run.get("close_receipt") or {})
+        transfer_receipt = run.get("transfer_receipt")
+        card_receipt = run.get("card_cancel_receipt")
         combined_receipt = {
             **close_receipt,
             "transfer_receipt": transfer_receipt,
@@ -407,7 +464,7 @@ def build_close_account_workflow(
                 "transferred_amount": approved_values["amount"],
                 "payout_account_id": approved_values["payout_account_id"],
                 "debit_card_cancelled": (
-                    debit_card_token if ctx.state.get("card_cancel_done") else None
+                    debit_card_token if run.get("card_cancel_done") else None
                 ),
             },
             display={
