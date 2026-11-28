@@ -18,7 +18,11 @@ from bank.common.events import (
 )
 from bank.common.ids import new_handoff_id
 from bank.common.keys import REPO_ROOT
-from bank.control_plane.approvals import _finalize_approval_if_ready, sanitize_approval_row
+from bank.control_plane.approvals import (
+    _finalize_approval_if_ready,
+    is_approval_expired,
+    sanitize_approval_row,
+)
 from bank.control_plane.store import ControlPlaneStore, utc_now_iso
 
 CALLBACK_WINDOW_SECONDS = 30 * 60
@@ -157,11 +161,17 @@ async def record_staff_decision(
     if appr is None:
         msg = f"Approval {approval_id!r} not found"
         raise KeyError(msg)
-    if appr["status"] == "locked":
-        msg = "Approval is locked"
+    if appr["status"] in {"locked", "rejected", "expired"}:
+        msg = f"Approval is {appr['status']}"
         raise ValueError(msg)
 
     now = now_epoch if now_epoch is not None else int(time.time())
+    if appr["status"] == "pending" and is_approval_expired(appr, now_epoch=now):
+        await store.backend.update_rows(
+            "approvals", where={"approval_id": approval_id}, values={"status": "expired"}
+        )
+        msg = "Approval has expired"
+        raise ValueError(msg)
     callback_outcome: str | None = None
     if decision == "approve" and appr.get("callback_required"):
         callbacks = await store.backend.select_rows(
@@ -248,7 +258,9 @@ async def record_staff_decision(
             callback=callback_outcome,
         ),
     )
-    finalized = await _finalize_approval_if_ready(store, approval_id)
+    finalized = await _finalize_approval_if_ready(
+        store, approval_id, identity_token=identity_token, now_epoch=now
+    )
     return sanitize_approval_row(finalized, include_token=False)
 
 

@@ -157,6 +157,13 @@ async def _apply_open_funding_in_tx(
         pf_rcpt = dict(prior_fund.get("receipt") or {})
         pf_before = dict(pf_rcpt.get("before") or {})
         pf_after = dict(pf_rcpt.get("after") or {})
+        prior_src = str(pf_after.get("from_account_id") or "")
+        if not prior_src or (resolved_funding_id and prior_src != resolved_funding_id):
+            raise CoreRuleError(
+                "funding_account_required",
+                "Prior fund receipt does not match the requested funding account",
+                status_code=400,
+            )
         return (
             {
                 "funding_account_id": pf_before.get("from_account_id"),
@@ -168,7 +175,11 @@ async def _apply_open_funding_in_tx(
             },
         )
     if not resolved_funding_id:
-        return {}, {}
+        raise CoreRuleError(
+            "funding_account_required",
+            "Opening an account requires a verified funding account debit",
+            status_code=400,
+        )
     source_bal, new_bal = await _debit_open_source_in_tx(
         tx, account_id=resolved_funding_id, deposit=deposit
     )
@@ -190,32 +201,45 @@ async def open_new_account(
     agent_name: str,
     request_id: str = "req_core",
 ) -> dict[str, Any]:
-    """Open a checking or savings account, reading prior `(jti, 'fund')` state from Core itself."""
+    """Open a checking or savings account, requiring an owned funding debit or prior `fund` step."""
     deposit = _validate_open_deposit(account_type, initial_deposit)
-    resolved_funding_id: str | None = None
-    if funding_account_id:
-        source_outside = await require_owned_account(
-            store,
-            customer_id=customer_id,
-            account_ref=funding_account_id,
-            reason_code="funding_account_not_on_file",
-            message=(
-                f"Funding account {funding_account_id!r} is not an open account owned "
-                f"by {customer_id}"
-            ),
+    clean_funding = str(funding_account_id or "").strip()
+    if not clean_funding:
+        await store.record_event(
             request_id=request_id,
-            blocked_fields=BlockedAttemptEventData(
-                reason="funding_account_not_on_file",
+            event_type="blocked_attempt",
+            data=BlockedAttemptEventData(
+                reason="funding_account_required",
                 customer_id=customer_id,
-                funding_account_id=funding_account_id,
+                action="open_account",
             ),
         )
-        resolved_funding_id = str(source_outside["account_id"])
+        raise CoreRuleError(
+            "funding_account_required",
+            "Opening an account requires an owned funding_account_id",
+            status_code=400,
+        )
+    source_outside = await require_owned_account(
+        store,
+        customer_id=customer_id,
+        account_ref=clean_funding,
+        reason_code="funding_account_not_on_file",
+        message=(
+            f"Funding account {clean_funding!r} is not an open account owned by {customer_id}"
+        ),
+        request_id=request_id,
+        blocked_fields=BlockedAttemptEventData(
+            reason="funding_account_not_on_file",
+            customer_id=customer_id,
+            funding_account_id=clean_funding,
+        ),
+    )
+    resolved_funding_id = str(source_outside["account_id"])
 
     executed_values: dict[str, Any] = {
         "account_type": account_type,
         "initial_deposit": str(deposit),
-        **({"funding_account_id": resolved_funding_id} if resolved_funding_id else {}),
+        "funding_account_id": resolved_funding_id,
     }
 
     async def _mutate(

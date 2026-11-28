@@ -11,7 +11,11 @@ from google.adk.workflow import START, FunctionNode, Workflow
 
 from bank.common.approval import ApprovalTokenError, verify_approval_token
 from bank.common.clients import CoreClient, ServiceClientError
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.money import MoneyError, format_money, parse_money
 from bank.common.servicing import ServiceResult
 
@@ -61,7 +65,11 @@ def build_close_account_workflow(
         identity_token = str(meta.get("identity_token") or "")
 
         try:
-            id_claims = verify_identity_token(identity_token, expected_role="customer")
+            id_claims = verify_identity_token(
+                identity_token,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             res = ServiceResult(
                 status="refused",

@@ -53,6 +53,7 @@ OpsOrRiskOrCooAuth = Annotated[
 RegistrarService = Annotated[str, Depends(_cp_service({"registrar", "control_plane"}))]
 PolicyCallerService = Annotated[str, Depends(_cp_service({"orchestrator", "control_plane"}))]
 ApprovalCreatorService = Annotated[str, Depends(_cp_service({"orchestrator"}))]
+ChannelCallerService = Annotated[str, Depends(_cp_service({"channel"}))]
 HandoffCallerService = Annotated[
     str, Depends(_cp_service({"orchestrator", "channel", "control_plane"}))
 ]

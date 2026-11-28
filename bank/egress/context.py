@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import Column, MetaData, PrimaryKeyConstraint, String, Table
 
 from bank.common.approval import ApprovalTokenError, verify_approval_token
 from bank.common.clients import (
@@ -21,12 +24,33 @@ from bank.common.clients import (
     ServiceClientError,
 )
 from bank.common.events import AuditEventCreate, BlockedAttemptEventData, OutsideCallWrite
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.keys import load_public_key_pem
 from bank.common.policy import load_policy_config
+from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.egress.rules import EgressRuleEngine, EgressViolationError
 
 REVOKED_CACHE_TTL_SECONDS = 2.0
+
+EGRESS_METADATA = MetaData()
+
+VENDOR_USED_TOKENS_TABLE = Table(
+    "vendor_used_tokens",
+    EGRESS_METADATA,
+    Column("jti", String(64), nullable=False),
+    Column("skill", String(64), nullable=False),
+    Column("values_hash", String(64), nullable=False),
+    Column("used_at", String(64), nullable=False),
+    PrimaryKeyConstraint("jti", "skill"),
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 class EgressContext:
@@ -48,8 +72,18 @@ class EgressContext:
         phone_simulator_url: str | None = None,
         config_path: Path | None = None,
         secrets_dir: Path | None = None,
+        backend: StorageBackend | None = None,
     ) -> None:
         self.secrets_dir = secrets_dir
+        db_url = os.getenv("FS_EGRESS_DB_URL")
+        if backend is not None:
+            self.backend: StorageBackend = backend
+        elif db_url:
+            self.backend = SqlBackend(EGRESS_METADATA, db_url)
+        else:
+            self.backend = InMemoryBackend(EGRESS_METADATA)
+        self._backend_initialized = False
+        self._init_lock = asyncio.Lock()
         self.engine = EgressRuleEngine(config_path=config_path, secrets_dir=secrets_dir)
         self.policy_config = load_policy_config()
         self.cp_typed = ControlPlaneClient.coerce(
@@ -86,12 +120,19 @@ class EgressContext:
         self._revoked_expires_at = 0.0
         self._revoked_hashes: set[str] = set()
 
+    async def initialize(self) -> None:
+        async with self._init_lock:
+            if not self._backend_initialized:
+                await self.backend.initialize()
+                self._backend_initialized = True
+
     async def aclose(self) -> None:
         await self.vendor_a2a.aclose()
         await self.cp_typed.aclose()
         await self.rec_typed.aclose()
         if self.core_typed is not None:
             await self.core_typed.aclose()
+        await self.backend.close()
 
     async def get_revoked_key_hashes(self) -> set[str]:
         now = time.monotonic()
@@ -123,7 +164,7 @@ class EgressContext:
                 return entry.model_dump(mode="json")
         return None
 
-    def verify_vendor_execute_token(
+    async def consume_vendor_execute_token(
         self,
         *,
         vendor_name: str,
@@ -152,7 +193,11 @@ class EgressContext:
                 destination=destination,
             )
         try:
-            exec_claims = verify_identity_token(effective_identity, expected_role="customer")
+            exec_claims = verify_identity_token(
+                effective_identity,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             raise EgressViolationError(
                 "invalid_customer_identity",
@@ -168,12 +213,13 @@ class EgressContext:
                 destination=destination,
             )
         try:
-            verify_approval_token(
+            appr_claims = verify_approval_token(
                 approval_token,
                 expected_aud=vendor_name,
                 expected_sub=exec_claims.sub,
                 expected_act=skill,
                 expected_values=filtered_values,
+                expected_step=skill,
                 public_key_pem=load_public_key_pem("control_plane_approval", self.secrets_dir),
             )
         except ApprovalTokenError as exc:
@@ -183,6 +229,30 @@ class EgressContext:
                 source_agent=source_agent,
                 destination=destination,
             ) from exc
+
+        await self.initialize()
+        async with self.backend.transaction() as tx:
+            existing = await tx.select_one(
+                "vendor_used_tokens",
+                where={"jti": appr_claims.jti, "skill": skill},
+            )
+            if existing is not None:
+                raise EgressViolationError(
+                    "replayed_approval_token",
+                    f"Approval token {appr_claims.jti!r} has already been consumed for {skill!r}",
+                    status_code=409,
+                    source_agent=source_agent,
+                    destination=destination,
+                )
+            await tx.insert_row(
+                "vendor_used_tokens",
+                {
+                    "jti": appr_claims.jti,
+                    "skill": skill,
+                    "values_hash": appr_claims.vals,
+                    "used_at": _utc_now_iso(),
+                },
+            )
 
     async def verify_customer_card_ownership(
         self,
@@ -201,7 +271,11 @@ class EgressContext:
                 destination=destination,
             )
         try:
-            claims = verify_identity_token(identity_token, expected_role="customer")
+            claims = verify_identity_token(
+                identity_token,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             raise EgressViolationError(
                 "invalid_customer_identity",

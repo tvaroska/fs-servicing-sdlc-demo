@@ -141,7 +141,7 @@ class ConversationStore:
         self,
         conversation_id: str,
         *,
-        active_task_id: str | None = None,
+        active_task_id: str | None = "__unchanged__",
         latest_request_id: str | None = None,
         pending_approval_id: str | None = "__unchanged__",
         now: int | None = None,
@@ -151,7 +151,7 @@ class ConversationStore:
             "updated_at_epoch": now_ts,
             "updated_at": utc_now_iso(),
         }
-        if active_task_id is not None:
+        if active_task_id != "__unchanged__":
             values["active_task_id"] = active_task_id
         if latest_request_id is not None:
             values["latest_request_id"] = latest_request_id

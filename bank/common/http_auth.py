@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import Header, HTTPException, Request
 
 from bank.common.identity import (
+    IDENTITY_AUDIENCE,
     IdentityClaims,
     IdentityRoleError,
     IdentityTokenError,
@@ -39,13 +40,18 @@ def verify_identity_or_raise(
     identity_header: str | None,
     *,
     expected_role: Role | set[Role] | None = None,
+    expected_audience: str | set[str] | frozenset[str] = IDENTITY_AUDIENCE,
     missing_detail: str = "Missing x-fs-identity header",
 ) -> IdentityClaims:
     """Verify `x-fs-identity` and map invalid tokens to `401` and wrong roles to `403`."""
     if not identity_header or not identity_header.strip():
         raise HTTPException(status_code=401, detail=missing_detail)
     try:
-        return verify_identity_token(identity_header, expected_role=expected_role)
+        return verify_identity_token(
+            identity_header,
+            expected_role=expected_role,
+            expected_audience=expected_audience,
+        )
     except IdentityRoleError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except IdentityTokenError as exc:
@@ -54,13 +60,19 @@ def verify_identity_or_raise(
 
 def make_role_dependency(
     allowed_roles: set[Role] | None = None,
+    *,
+    expected_audience: str | set[str] | frozenset[str] = IDENTITY_AUDIENCE,
 ) -> Callable[..., tuple[IdentityClaims, str]]:
     """Build a FastAPI dependency enforcing `x-fs-identity` (and optional `allowed_roles`)."""
 
     def dependency(
         identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
     ) -> tuple[IdentityClaims, str]:
-        claims = verify_identity_or_raise(identity_header, expected_role=allowed_roles)
+        claims = verify_identity_or_raise(
+            identity_header,
+            expected_role=allowed_roles,
+            expected_audience=expected_audience,
+        )
         return claims, str(identity_header)
 
     return dependency

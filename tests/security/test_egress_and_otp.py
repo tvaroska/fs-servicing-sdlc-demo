@@ -120,19 +120,21 @@ async def test_control_plane_auth_otp_ownership_hmac_and_redaction(tmp_path: Pat
         assert len(str(stored_row.get("otp_hmac") or "")) == 64
 
         v_url = f"/approvals/{approval_id}/otp/verify"
+        chan_hdr = service_headers("channel")
         assert (
             await cp_client.post(
-                v_url, headers=customer_headers("CUST002"), json={"code": "654321"}
+                v_url, headers={**chan_hdr, **customer_headers("CUST002")}, json={"code": "654321"}
             )
         ).status_code == 403
 
         c_resp = await cp_client.post(
-            f"/approvals/{approval_id}/consent", headers=customer_headers("CUST001")
+            f"/approvals/{approval_id}/consent",
+            headers={**chan_hdr, **customer_headers("CUST001")},
         )
         assert c_resp.status_code == 200 and "token" not in c_resp.json()
 
         v_resp = await cp_client.post(
-            v_url, headers=customer_headers("CUST001"), json={"code": "654321"}
+            v_url, headers={**chan_hdr, **customer_headers("CUST001")}, json={"code": "654321"}
         )
         assert v_resp.status_code == 200 and v_resp.json()["verified"] is True
         assert "token" not in v_resp.json()
@@ -288,9 +290,15 @@ async def test_records_evidence_purge_redacted_otp_per_request_sanctions_and_fun
         )
 
         cust1_hdr = customer_headers("CUST001")
+        chan_cust1 = {**service_headers("channel"), **cust1_hdr}
         orch_cust1 = {**service_headers("orchestrator"), **cust1_hdr}
 
-        async def _post_appr(req_id: str, action: str, vals: dict[str, Any]) -> Any:
+        async def _post_appr(
+            req_id: str,
+            action: str,
+            vals: dict[str, Any],
+            planned_actions: list[str] | None = None,
+        ) -> Any:
             return await cp_http.post(
                 "/approvals",
                 headers=orch_cust1,
@@ -302,6 +310,7 @@ async def test_records_evidence_purge_redacted_otp_per_request_sanctions_and_fun
                     "specialist": action,
                     "values": vals,
                     "facts": {},
+                    "planned_actions": planned_actions or [],
                 },
             )
 
@@ -309,14 +318,15 @@ async def test_records_evidence_purge_redacted_otp_per_request_sanctions_and_fun
             "req_otp_w1",
             "address_change",
             {"street": "10 Main St", "city": "Springfield", "state": "IL"},
+            planned_actions=["address_change", "close_account"],
         )
         ap1_id = ap1.json()["approval_id"]
         await cp_http.post(
-            f"/approvals/{ap1_id}/consent", headers=cust1_hdr, json={"decision": "approve"}
+            f"/approvals/{ap1_id}/consent", headers=chan_cust1, json={"decision": "approve"}
         )
         await cp_http.post(
             f"/approvals/{ap1_id}/otp/send",
-            headers={**service_headers("channel"), **cust1_hdr},
+            headers=chan_cust1,
             json={},
         )
         rec_notices = await rec_store.list_notices(customer_id="CUST001")
@@ -324,7 +334,7 @@ async def test_records_evidence_purge_redacted_otp_per_request_sanctions_and_fun
         assert "code sent to phone ending 0101" in rec_notices[-1]["body"].lower()
 
         v_ok = await cp_http.post(
-            f"/approvals/{ap1_id}/otp/verify", headers=cust1_hdr, json={"code": "789012"}
+            f"/approvals/{ap1_id}/otp/verify", headers=chan_cust1, json={"code": "789012"}
         )
         assert v_ok.status_code == 200 and v_ok.json()["approval_status"] == "approved"
 
@@ -642,3 +652,96 @@ async def test_partial_card_cancel_handoff_uses_valid_tag_end_to_end(tmp_path: P
         assert resumed["status"] == "stopped" and resumed["handoff"]["tag"] == "handoff"
         q_resp = (await stack.control_plane_client.get("/queue", headers=priya_hdr)).json()
         assert any(h["handoff_id"] == resumed["handoff"]["handoff_id"] for h in q_resp["handoffs"])
+
+
+@pytest.mark.asyncio
+async def test_vendor_token_replay_refused_at_egress_with_blocked_attempt(tmp_path: Path) -> None:
+    """S-3: Egress consumes each vendor approval token `(jti, skill)` once and blocks replays."""
+    import asyncio
+
+    from bank.common.ids import META_APPROVAL
+
+    vendor_app, _, vendor_executes = create_recorded_card_vendor_app(version="2.0.0")
+    async with (
+        asgi_client(vendor_app, "http://card-vendor") as vendor_client,
+        running_servicing_stack(
+            tmp_path,
+            apply_baseline=False,
+            vendor_clients={"card_services": vendor_client},
+            with_gateway=False,
+            llm=ScriptedLlm([]),
+        ) as stack,
+    ):
+        cp_store = stack.control_plane_store
+        await upload_vendor_card(
+            cp_store,
+            card=build_python_signed_vendor_card("2"),
+            staff_id="dana",
+            request_id="req_s3_up",
+        )
+        await review_catalog_agent(
+            cp_store,
+            name="card_services",
+            reviewer_id="dana",
+            decision="approve",
+            data_scopes={
+                "freeze_card": ["card_token"],
+                "replace_card": ["card_token", "mailing_address"],
+            },
+        )
+        await second_approve_catalog_agent(
+            cp_store, name="card_services", approver_id="coo", decision="approve"
+        )
+
+        john_tok = issue_identity_token("CUST001", "customer")
+        replace_vals = {
+            "card_token": "tok_cc_4821",
+            "mailing_address": "742 Evergreen Ter, Springfield, IL 62704",
+        }
+        appr_tok = issue_approval_token(
+            aud="card_services",
+            sub="CUST001",
+            act="replace_card",
+            values=replace_vals,
+            steps=[
+                {"type": "consent", "at": "2026-11-28T00:00:00Z"},
+                {"type": "otp", "at": "2026-11-28T00:00:05Z"},
+            ],
+            policy_hash=cp_store.policy.policy_hash,
+            request_id="req_s3_replay",
+            jti="appr_s3_single_use",
+        )
+        eg_hdrs = {
+            HEADER_EGRESS_KEY: load_egress_keys()["orchestrator"],
+            HEADER_IDENTITY: john_tok,
+            HEADER_REQUEST_ID: "req_s3_replay",
+            HEADER_CONVERSATION_ID: "conv_s3_replay",
+        }
+        rpc = a2a_send_rpc(
+            {"mode": "execute", "skill": "replace_card", "values": replace_vals},
+            {META_IDENTITY: john_tok, META_APPROVAL: appr_tok},
+        )
+
+        # Three concurrent attempts with the same approval token execute only once.
+        r1, r2, r3 = await asyncio.gather(
+            stack.egress_client.post("/vendor/card_services/a2a", headers=eg_hdrs, json=rpc),
+            stack.egress_client.post("/vendor/card_services/a2a", headers=eg_hdrs, json=rpc),
+            stack.egress_client.post("/vendor/card_services/a2a", headers=eg_hdrs, json=rpc),
+        )
+        statuses = sorted([r1.status_code, r2.status_code, r3.status_code])
+        assert statuses == [200, 409, 409]
+        assert len(vendor_executes) == 1
+
+        # Sequential replay after completion is also refused with `replayed_approval_token`.
+        r4 = await stack.egress_client.post("/vendor/card_services/a2a", headers=eg_hdrs, json=rpc)
+        assert r4.status_code == 409
+        assert r4.json()["code"] == "replayed_approval_token"
+        assert len(vendor_executes) == 1
+
+        tl = await stack.records_store.get_request_timeline("req_s3_replay", viewer_role="auditor")
+        blocked = [
+            e
+            for e in tl["events"]
+            if e["type"] == "blocked_attempt" and e["data"].get("code") == "replayed_approval_token"
+        ]
+        assert len(blocked) == 3

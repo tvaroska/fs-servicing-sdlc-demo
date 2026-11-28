@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
 
 from bank.channel.conversations import ConversationError
@@ -15,11 +15,12 @@ from bank.channel.deps import (
     OrchClientDep,
     conversation_error_response,
     fetch_cp_approval,
+    resolve_agent_identity_token,
     resume_if_approval_ready,
     upstream_error_response,
 )
 from bank.common.clients import ServiceClientError
-from bank.common.ids import new_request_id
+from bank.common.ids import HEADER_AGENT_IDENTITY, new_request_id
 from bank.common.templates import format_otp_lockout, format_otp_retry
 
 router = APIRouter()
@@ -37,6 +38,7 @@ class MessagePostRequest(BaseModel):
 class ConsentPostRequest(BaseModel):
     approval_id: str
     decision: Literal["approve", "reject"] = "approve"
+    values_hash: str | None = None
 
 
 class OtpPostRequest(BaseModel):
@@ -65,18 +67,25 @@ async def post_conversation_message(
     conv_store: ConvStoreDep,
     orch_client: OrchClientDep,
     auth: CustomerAuth,
+    agent_identity_header: str | None = Header(default=None, alias=HEADER_AGENT_IDENTITY),
 ) -> Any:
     claims, token_str = auth
+    agent_token = resolve_agent_identity_token(
+        agent_identity_header, customer_claims=claims, fallback_token=token_str
+    )
     try:
         conv = await conv_store.get_conversation_for_customer(conversation_id, claims.sub)
     except ConversationError as exc:
         return conversation_error_response(exc)
 
-    has_active_plan = bool(conv.get("active_task_id"))
-    request_id = str(conv["latest_request_id"]) if has_active_plan else new_request_id()
+    is_form = bool(req.mode == "form" or req.workflow_type or req.skill)
+    reuse_active_request = (
+        not is_form and bool(conv.get("active_task_id")) and not conv.get("pending_approval_id")
+    )
+    request_id = str(conv["latest_request_id"]) if reuse_active_request else new_request_id()
 
     data_payload: dict[str, Any] | None = None
-    if req.mode == "form" or req.workflow_type or req.skill:
+    if is_form:
         raw_form = {
             k: str(v) if type(v) is int else v
             for k, v in (req.form_data or req.values or {}).items()
@@ -90,18 +99,19 @@ async def post_conversation_message(
 
     orch_res = await orch_client.send_message(
         conversation_id=conversation_id,
-        identity_token=token_str,
+        identity_token=agent_token,
         request_id=request_id,
         text=req.message,
         data=data_payload,
-        task_id=conv.get("active_task_id"),
+        task_id=conv.get("active_task_id") if reuse_active_request else None,
     )
     appr_card = orch_res.get("approval_card")
     pending_appr_id = str(appr_card["approval_id"]) if isinstance(appr_card, dict) else None
+    next_active_task = orch_res["task_id"] if orch_res.get("status") == "input_required" else None
 
     await conv_store.touch_conversation(
         conversation_id,
-        active_task_id=orch_res["task_id"],
+        active_task_id=next_active_task,
         latest_request_id=request_id,
         pending_approval_id=pending_appr_id,
     )
@@ -125,8 +135,12 @@ async def get_conversation_updates(
     orch_client: OrchClientDep,
     cp_typed: CpClientDep,
     auth: CustomerAuth,
+    agent_identity_header: str | None = Header(default=None, alias=HEADER_AGENT_IDENTITY),
 ) -> Any:
     claims, token_str = auth
+    agent_token = resolve_agent_identity_token(
+        agent_identity_header, customer_claims=claims, fallback_token=token_str
+    )
     try:
         conv = await conv_store.get_conversation_for_customer(conversation_id, claims.sub)
     except ConversationError as exc:
@@ -141,6 +155,7 @@ async def get_conversation_updates(
             conv=conv,
             approval_id=str(pending_id),
             identity_token=token_str,
+            agent_identity_token=agent_token,
         )
         conv = await conv_store.get_conversation_for_customer(conversation_id, claims.sub)
 
@@ -161,8 +176,12 @@ async def post_conversation_consent(
     orch_client: OrchClientDep,
     cp_typed: CpClientDep,
     auth: CustomerAuth,
+    agent_identity_header: str | None = Header(default=None, alias=HEADER_AGENT_IDENTITY),
 ) -> Any:
     claims, token_str = auth
+    agent_token = resolve_agent_identity_token(
+        agent_identity_header, customer_claims=claims, fallback_token=token_str
+    )
     try:
         conv = await conv_store.get_conversation_for_customer(conversation_id, claims.sub)
     except ConversationError as exc:
@@ -173,6 +192,7 @@ async def post_conversation_consent(
             req.approval_id,
             identity_token=token_str,
             decision=req.decision,
+            values_hash=req.values_hash,
         )
         appr = appr_model.model_dump(mode="json", exclude_none=True)
     except ServiceClientError as exc:
@@ -186,6 +206,7 @@ async def post_conversation_consent(
             conv=conv,
             approval_id=req.approval_id,
             identity_token=token_str,
+            agent_identity_token=agent_token,
         )
         if appr.get("status") == "approved"
         else None
@@ -205,8 +226,12 @@ async def post_conversation_otp(
     orch_client: OrchClientDep,
     cp_typed: CpClientDep,
     auth: CustomerAuth,
+    agent_identity_header: str | None = Header(default=None, alias=HEADER_AGENT_IDENTITY),
 ) -> Any:
     claims, token_str = auth
+    agent_token = resolve_agent_identity_token(
+        agent_identity_header, customer_claims=claims, fallback_token=token_str
+    )
     try:
         conv = await conv_store.get_conversation_for_customer(conversation_id, claims.sub)
     except ConversationError as exc:
@@ -241,14 +266,14 @@ async def post_conversation_otp(
         req_id = str(appr_locked.get("request_id") or conv.get("latest_request_id") or "")
         orch_locked = await orch_client.send_message(
             conversation_id=conversation_id,
-            identity_token=token_str,
+            identity_token=agent_token,
             request_id=req_id,
             data={"event": "approval_locked", "approval_id": req.approval_id},
             task_id=conv.get("active_task_id"),
         )
         await conv_store.touch_conversation(
             conversation_id,
-            active_task_id=orch_locked.get("task_id") or conv.get("active_task_id"),
+            active_task_id=None,
             latest_request_id=req_id,
             pending_approval_id=None,
         )
@@ -280,6 +305,7 @@ async def post_conversation_otp(
             conv=conv,
             approval_id=req.approval_id,
             identity_token=token_str,
+            agent_identity_token=agent_token,
         )
         if (appr.get("status") == "approved" or otp_res.get("approval_status") == "approved")
         else None

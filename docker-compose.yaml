@@ -144,11 +144,14 @@ services:
     command: uv run --no-sync python -m bank.egress.server
     env_file:
       - docker/common.env
+    environment:
+      - FS_EGRESS_DB_URL=sqlite+aiosqlite:////app/data/db/egress.db
     volumes:
       - ./secrets/egress_keys.yaml:/app/secrets/egress_keys.yaml:ro
       - ./secrets/services/egress.yaml:/app/secrets/services/egress.yaml:ro
       - ./secrets/web_identity.ed25519.pub:/app/secrets/web_identity.ed25519.pub:ro
       - ./secrets/control_plane_approval.ed25519.pub:/app/secrets/control_plane_approval.ed25519.pub:ro
+      - ./data/db/egress:/app/data/db
     networks:
       - internet
       - core

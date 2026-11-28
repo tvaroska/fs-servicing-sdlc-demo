@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from bank.common.clients import ControlPlaneClient, CoreClient, RecordsClient
 from bank.common.http_auth import lazy_app_getattr
 from bank.common.keys import require_service_keys_present
+from bank.common.store import StorageBackend
 from bank.egress.context import EgressContext
 from bank.egress.routes_external import router as external_router
 from bank.egress.routes_vendor import router as vendor_router
@@ -34,6 +35,7 @@ def create_egress_app(
     phone_simulator_url: str | None = None,
     config_path: Path | None = None,
     secrets_dir: Path | None = None,
+    backend: StorageBackend | None = None,
 ) -> FastAPI:
     """Create the Egress Guard FastAPI application (`:8030`)."""
     ctx = EgressContext(
@@ -50,6 +52,7 @@ def create_egress_app(
         phone_simulator_url=phone_simulator_url,
         config_path=config_path,
         secrets_dir=secrets_dir,
+        backend=backend,
     )
 
     @asynccontextmanager
@@ -57,6 +60,7 @@ def create_egress_app(
         require_service_keys_present(
             secrets_dir=secrets_dir, need_service_keys=True, need_egress_keys=True
         )
+        await ctx.initialize()
         yield
         await ctx.aclose()
 

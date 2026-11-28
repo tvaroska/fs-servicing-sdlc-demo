@@ -13,7 +13,12 @@ from bank.common.approval import (
 )
 from bank.common.events import BlockedAttemptEventData
 from bank.common.http_auth import match_constant_time_key
-from bank.common.identity import IdentityClaims, IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityClaims,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.keys import load_agent_keys
 from bank.common.store import StorageTransaction
 from bank.core.store import CoreStore, RevocationLookupError, utc_now_iso
@@ -104,6 +109,7 @@ async def verify_customer_scope(
     *,
     agent_name: str = "unknown",
     request_id: str = "req_core",
+    allow_control_plane_staff: bool = False,
 ) -> IdentityClaims:
     """Verify the customer's Ed25519 identity JWS and enforce `sub == expected_customer_id`."""
     if not identity_token or not identity_token.strip():
@@ -118,8 +124,17 @@ async def verify_customer_scope(
             status_code=401,
         )
 
+    allowed_roles: set[Any] = (
+        {"customer", "ops", "risk", "coo"}
+        if allow_control_plane_staff and agent_name == "control_plane"
+        else {"customer"}
+    )
     try:
-        claims = verify_identity_token(identity_token, expected_role="customer")
+        claims = verify_identity_token(
+            identity_token,
+            expected_role=allowed_roles,
+            expected_audience=AGENT_OR_BANK_AUDIENCES,
+        )
     except IdentityTokenError as exc:
         await store.record_event(
             request_id=request_id,
@@ -128,7 +143,11 @@ async def verify_customer_scope(
         )
         raise CoreAuthError("invalid_identity_token", str(exc), status_code=401) from exc
 
-    if expected_customer_id is not None and claims.sub != expected_customer_id:
+    if (
+        claims.role == "customer"
+        and expected_customer_id is not None
+        and claims.sub != expected_customer_id
+    ):
         await store.record_event(
             request_id=request_id,
             event_type="blocked_attempt",

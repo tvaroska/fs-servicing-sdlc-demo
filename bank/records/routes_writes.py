@@ -19,6 +19,7 @@ from bank.common.events import (
     OutsideCallWrite,
 )
 from bank.common.http_auth import verify_identity_or_raise
+from bank.common.identity import AGENT_OR_BANK_AUDIENCES
 from bank.common.ids import HEADER_IDENTITY
 from bank.records.deps import (
     EVENT_WRITER_SERVICES,
@@ -61,7 +62,9 @@ async def post_event(
             )
         bound_actor = EventActor(kind="service", id="deployer")
     elif identity_header:
-        id_claims = verify_identity_or_raise(identity_header)
+        id_claims = verify_identity_or_raise(
+            identity_header, expected_audience=AGENT_OR_BANK_AUDIENCES
+        )
         actor_kind: Literal["customer", "staff"] = (
             "customer" if id_claims.role == "customer" else "staff"
         )

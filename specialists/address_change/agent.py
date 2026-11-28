@@ -24,7 +24,11 @@ from bank.common.clients import (
     RecordsClient,
     ServiceClientError,
 )
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.servicing import ServiceResult
 from specialists.address_change.address_check import (
     AddressVerifier,
@@ -238,7 +242,9 @@ def build_address_change_agent(
         id_tok = str(meta.get("identity_token") or "")
         if id_tok:
             try:
-                claims = verify_identity_token(id_tok)
+                claims = verify_identity_token(
+                    id_tok, expected_audience=AGENT_OR_BANK_AUDIENCES
+                )
                 proposals[f"cust:{claims.sub}"] = dict(proposed_values)
             except IdentityTokenError:
                 pass
@@ -274,7 +280,11 @@ def build_address_change_agent(
 
         identity_token = str(meta.get("identity_token") or "")
         try:
-            id_claims = verify_identity_token(identity_token, expected_role="customer")
+            id_claims = verify_identity_token(
+                identity_token,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             refused = ServiceResult(
                 status="refused",

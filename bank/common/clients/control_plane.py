@@ -8,7 +8,6 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from bank.common.clients.base import BaseServiceClient
-from bank.common.ids import HEADER_IDENTITY
 
 
 class CatalogEntryModel(BaseModel):
@@ -237,23 +236,27 @@ class ControlPlaneClient(BaseServiceClient):
         action: str,
         values: Mapping[str, Any],
         facts: Mapping[str, Any] | None = None,
+        planned_actions: list[str] | None = None,
         identity_token: str | None = None,
         caller_service: str | None = None,
     ) -> ApprovalRecordModel:
+        body: dict[str, Any] = {
+            "request_id": request_id,
+            "conversation_id": conversation_id,
+            "customer_id": customer_id,
+            "specialist": specialist,
+            "action": action,
+            "values": dict(values),
+            "facts": dict(facts or {}),
+        }
+        if planned_actions:
+            body["planned_actions"] = list(planned_actions)
         return await self.request_model(
             "POST",
             "/approvals",
             ApprovalRecordModel,
             headers=self._service_headers(caller_service, identity_token=identity_token),
-            json_body={
-                "request_id": request_id,
-                "conversation_id": conversation_id,
-                "customer_id": customer_id,
-                "specialist": specialist,
-                "action": action,
-                "values": dict(values),
-                "facts": dict(facts or {}),
-            },
+            json_body=body,
         )
 
     async def get_approval(
@@ -276,13 +279,18 @@ class ControlPlaneClient(BaseServiceClient):
         *,
         identity_token: str,
         decision: str = "approve",
+        values_hash: str | None = None,
+        caller_service: str | None = None,
     ) -> ApprovalRecordModel:
+        body: dict[str, Any] = {"decision": decision}
+        if values_hash is not None:
+            body["values_hash"] = values_hash
         return await self.request_model(
             "POST",
             f"/approvals/{approval_id}/consent",
             ApprovalRecordModel,
-            headers={HEADER_IDENTITY: identity_token},
-            json_body={"decision": decision},
+            headers=self._service_headers(caller_service, identity_token=identity_token),
+            json_body=body,
         )
 
     async def send_otp(
@@ -306,12 +314,13 @@ class ControlPlaneClient(BaseServiceClient):
         *,
         code: str,
         identity_token: str,
+        caller_service: str | None = None,
     ) -> OtpVerifyResponseModel:
         return await self.request_model(
             "POST",
             f"/approvals/{approval_id}/otp/verify",
             OtpVerifyResponseModel,
-            headers={HEADER_IDENTITY: identity_token},
+            headers=self._service_headers(caller_service, identity_token=identity_token),
             json_body={"code": code},
         )
 

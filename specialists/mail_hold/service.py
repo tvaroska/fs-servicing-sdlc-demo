@@ -8,7 +8,11 @@ from typing import Any
 import httpx
 
 from bank.common.clients import CoreClient, ServiceClientError
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.servicing import ServiceResult, ServicingPayload
 
 
@@ -121,7 +125,11 @@ async def handle_mail_hold(
 
     identity_token = str(meta.get("identity_token") or "")
     try:
-        claims = verify_identity_token(identity_token, expected_role="customer")
+        claims = verify_identity_token(
+            identity_token,
+            expected_role="customer",
+            expected_audience=AGENT_OR_BANK_AUDIENCES,
+        )
     except IdentityTokenError as exc:
         return ServiceResult(
             status="refused",

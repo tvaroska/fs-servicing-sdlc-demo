@@ -1,7 +1,9 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
+  AGENT_IDENTITY_AUDIENCE,
   getChannelBackendUrl,
+  HEADER_AGENT_IDENTITY,
   HEADER_IDENTITY,
   IDENTITY_COOKIE,
   signIdentityToken,
@@ -24,7 +26,8 @@ async function proxyChannelRequest(
   const reqUrl = new URL(request.url);
   const targetUrl = `${getChannelBackendUrl()}/${subpath}${reqUrl.search}`;
 
-  // Mint a fresh short-lived JWS identity token per upstream request
+  // Mint a fresh short-lived JWS identity token per upstream request plus an
+  // audience-bound agent token so downstream agents never hold a consent-valid token.
   const freshToken = await signIdentityToken(
     verified.principal.sub,
     verified.principal.role,
@@ -35,6 +38,15 @@ async function proxyChannelRequest(
   const headers: Record<string, string> = {
     [HEADER_IDENTITY]: freshToken,
   };
+  if (verified.principal.role === "customer") {
+    headers[HEADER_AGENT_IDENTITY] = await signIdentityToken(
+      verified.principal.sub,
+      verified.principal.role,
+      120,
+      verified.sid,
+      AGENT_IDENTITY_AUDIENCE
+    );
+  }
 
   let bodyText: string | undefined;
   if (request.method !== "GET" && request.method !== "HEAD") {

@@ -51,7 +51,7 @@ REQUIRED_DOCS_WITH_CAPS: dict[str, int] = {
     "docs/architecture.md": 25_000,
     "docs/demo-guide.md": 25_000,
     "docs/adding-agents.md": 25_000,
-    "docs/roadmap.md": 15_000,
+    "docs/roadmap.md": 25_000,
     "CRITICAL.md": 5_000,
     "DECISIONS.md": 25_000,
     "AGENTS.md": 24_000,

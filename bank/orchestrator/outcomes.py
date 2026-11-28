@@ -2,14 +2,31 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
 from bank.common.approval import verify_approval_token
 from bank.common.clients.control_plane import ApprovalRecordModel
+from bank.common.keys import REPO_ROOT
 from bank.common.servicing import ServiceResult
 from bank.orchestrator.models import ApprovalCardView, StepOutcome
 from bank.orchestrator.templates import format_insufficient_funds_prompt
+
+_DISCLOSURE_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _load_trusted_disclosure(disclosure_id: str | None) -> dict[str, Any]:
+    """Load bank-owned disclosure markdown by policy ID; never forward specialist display dicts."""
+    if not disclosure_id or not _DISCLOSURE_SLUG_RE.fullmatch(disclosure_id):
+        return {}
+    path = REPO_ROOT / "config" / "disclosures" / f"{disclosure_id}.md"
+    if not path.is_file():
+        return {}
+    return {
+        "disclosure_id": disclosure_id,
+        "disclosure": path.read_text(encoding="utf-8").strip(),
+    }
 
 VENDOR_UNAVAILABLE_CODES: frozenset[str] = frozenset(
     {
@@ -53,7 +70,7 @@ def build_approval_card_outcome(
         reasons=approval.reasons,
         disclosure=approval.disclosure,
         callback_required=approval.callback_required,
-        display=prep_res.display or prepared_values,
+        display=_load_trusted_disclosure(approval.disclosure),
         facts=prep_res.facts or {},
     )
     return StepOutcome(

@@ -9,7 +9,9 @@ import type { Customer, StaffMember, UserRole } from "./types";
 export const IDENTITY_COOKIE = "fs_identity";
 export const IDENTITY_ISSUER = "springfield-web";
 export const IDENTITY_AUDIENCE = "springfield-bank";
+export const AGENT_IDENTITY_AUDIENCE = "springfield-agents";
 export const HEADER_IDENTITY = "x-fs-identity";
+export const HEADER_AGENT_IDENTITY = "x-fs-agent-identity";
 
 export interface SessionPrincipal {
   sub: string;
@@ -197,7 +199,8 @@ export async function signIdentityToken(
   sub: string,
   role: UserRole,
   ttlSeconds = 900,
-  sid?: string
+  sid?: string,
+  audience: string = IDENTITY_AUDIENCE
 ): Promise<string> {
   const privPath = path.join(getSecretsDir(), "web_identity.ed25519");
   const pem = fs.readFileSync(privPath, "utf-8");
@@ -210,7 +213,7 @@ export async function signIdentityToken(
   return new SignJWT({ role, sid: sessionId })
     .setProtectedHeader({ alg: "EdDSA", typ: "JWT" })
     .setIssuer(IDENTITY_ISSUER)
-    .setAudience(IDENTITY_AUDIENCE)
+    .setAudience(audience)
     .setSubject(sub)
     .setJti(jti)
     .setIssuedAt(now)

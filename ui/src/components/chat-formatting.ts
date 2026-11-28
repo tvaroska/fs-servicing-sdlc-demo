@@ -49,9 +49,18 @@ const FIELD_LABELS: Record<string, string> = {
   transfer_amount: "Transfer amount",
 };
 
+const HANDLE_FIELDS = new Set([
+  "account",
+  "account_id",
+  "payout_account",
+  "payout_account_id",
+  "funding_account",
+  "funding_account_id",
+  "card_token",
+]);
+
 export function buildCustomerHandleLabels(
-  customer: Customer | null | undefined,
-  display?: Record<string, unknown>
+  customer: Customer | null | undefined
 ): Record<string, string> {
   const labels: Record<string, string> = {};
   if (customer) {
@@ -72,15 +81,6 @@ export function buildCustomerHandleLabels(
       const last4 = card.last4 || cardId.slice(-4);
       const kind = card.type.trim().toLowerCase() || "card";
       labels[cardId.toLowerCase()] = `${kind} card ending ${last4}`;
-    }
-  }
-  if (display && typeof display.account_handles === "object" && display.account_handles !== null) {
-    for (const [key, val] of Object.entries(
-      display.account_handles as Record<string, unknown>
-    )) {
-      if (typeof val === "string" && val.trim()) {
-        labels[key.toLowerCase()] = val.trim();
-      }
     }
   }
   return labels;
@@ -118,17 +118,19 @@ export function formatCustomerFieldValue(
     return `${Math.round(Number(value))} days`;
   }
   const raw = String(value ?? "");
-  const lower = raw.toLowerCase();
-  const mapped = handleLabels?.[lower];
-  if (mapped) return mapped;
-  if (lower.startsWith("acc-") && raw.length >= 8) {
-    return `account ending ${raw.slice(-4)}`;
-  }
-  if (lower.startsWith("tok_cc_")) {
-    return `credit card ending ${raw.slice(-4)}`;
-  }
-  if (lower.startsWith("tok_deb_")) {
-    return `debit card ending ${raw.slice(-4)}`;
+  if (HANDLE_FIELDS.has(key)) {
+    const lower = raw.toLowerCase();
+    const mapped = handleLabels?.[lower];
+    if (mapped) return mapped;
+    if (lower.startsWith("acc-") && raw.length >= 8) {
+      return `account ending ${raw.slice(-4)}`;
+    }
+    if (lower.startsWith("tok_cc_")) {
+      return `credit card ending ${raw.slice(-4)}`;
+    }
+    if (lower.startsWith("tok_deb_")) {
+      return `debit card ending ${raw.slice(-4)}`;
+    }
   }
   if (key === "account_type" || key === "reason") {
     return raw.charAt(0).toUpperCase() + raw.slice(1);

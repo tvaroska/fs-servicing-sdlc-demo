@@ -20,6 +20,13 @@
             "title": "Facts",
             "type": "object"
           },
+          "planned_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Planned Actions",
+            "type": "array"
+          },
           "request_id": {
             "title": "Request Id",
             "type": "string"
@@ -192,6 +199,17 @@
             "default": "approve",
             "title": "Decision",
             "type": "string"
+          },
+          "values_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Values Hash"
           }
         },
         "title": "ConsentRequest",
@@ -564,6 +582,22 @@
           },
           {
             "in": "header",
+            "name": "x-fs-service-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Service-Key"
+            }
+          },
+          {
+            "in": "header",
             "name": "x-fs-identity",
             "required": false,
             "schema": {
@@ -707,6 +741,22 @@
             "schema": {
               "title": "Approval Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-service-key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Service-Key"
             }
           },
           {

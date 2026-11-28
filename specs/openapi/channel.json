@@ -15,6 +15,17 @@
             ],
             "title": "Decision",
             "type": "string"
+          },
+          "values_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Values Hash"
           }
         },
         "required": [
@@ -299,6 +310,22 @@
           },
           {
             "in": "header",
+            "name": "x-fs-agent-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Identity"
+            }
+          },
+          {
+            "in": "header",
             "name": "x-fs-identity",
             "required": false,
             "schema": {
@@ -429,6 +456,22 @@
           },
           {
             "in": "header",
+            "name": "x-fs-agent-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Identity"
+            }
+          },
+          {
+            "in": "header",
             "name": "x-fs-identity",
             "required": false,
             "schema": {
@@ -494,6 +537,22 @@
           },
           {
             "in": "header",
+            "name": "x-fs-agent-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Identity"
+            }
+          },
+          {
+            "in": "header",
             "name": "x-fs-identity",
             "required": false,
             "schema": {
@@ -555,6 +614,22 @@
             "schema": {
               "title": "Conversation Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-fs-agent-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Fs-Agent-Identity"
             }
           },
           {

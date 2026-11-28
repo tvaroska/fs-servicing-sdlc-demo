@@ -98,12 +98,20 @@ export async function submitServiceForm(
 export async function recordConsent(
   convId: string,
   approvalId: string,
-  decision: "approve" | "reject" = "approve"
+  decision: "approve" | "reject" = "approve",
+  valuesHash?: string
 ): Promise<ConsentResponse> {
+  const payload: Record<string, string> = {
+    approval_id: approvalId,
+    decision,
+  };
+  if (valuesHash) {
+    payload.values_hash = valuesHash;
+  }
   const res = await fetch(`/api/channel/conversations/${convId}/consent`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ approval_id: approvalId, decision }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { detail?: string };

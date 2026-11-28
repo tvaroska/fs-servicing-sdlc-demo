@@ -8,11 +8,12 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from bank.common.http_auth import verify_identity_or_raise
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import AGENT_OR_BANK_AUDIENCES, IdentityTokenError, verify_identity_token
 from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
 from bank.control_plane.approvals import create_approval, get_approval, record_customer_consent
 from bank.control_plane.deps import (
     ApprovalCreatorService,
+    ChannelCallerService,
     CustomerAuth,
     PolicyCallerService,
     StoreDep,
@@ -41,10 +42,12 @@ class ApprovalCreateRequest(BaseModel):
     action: str
     values: dict[str, Any]
     facts: dict[str, Any] = Field(default_factory=dict)
+    planned_actions: list[str] = Field(default_factory=list)
 
 
 class ConsentRequest(BaseModel):
     decision: str = "approve"
+    values_hash: str | None = None
 
 
 class OtpVerifyRequest(BaseModel):
@@ -78,6 +81,17 @@ async def post_approvals(
     _caller: ApprovalCreatorService,
     identity_header: str | None = Header(default=None, alias=HEADER_IDENTITY),
 ) -> dict[str, Any]:
+    if identity_header:
+        claims = verify_identity_or_raise(
+            identity_header,
+            expected_role="customer",
+            expected_audience=AGENT_OR_BANK_AUDIENCES,
+        )
+        if claims.sub != req.customer_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Identity token subject does not match approval customer_id",
+            )
     try:
         return await create_approval(
             cp_store,
@@ -88,6 +102,7 @@ async def post_approvals(
             action=req.action,
             values=req.values,
             facts=req.facts,
+            planned_actions=req.planned_actions,
             identity_token=identity_header,
         )
     except ValueError as exc:
@@ -137,17 +152,20 @@ async def get_approval_route(
 async def post_approval_consent(
     approval_id: str,
     cp_store: StoreDep,
+    _caller: ChannelCallerService,
     auth: CustomerAuth,
     req: ConsentRequest | None = None,
 ) -> dict[str, Any]:
     claims, id_tok = auth
     decision = req.decision if req is not None else "approve"
+    values_hash = req.values_hash if req is not None else None
     try:
         return await record_customer_consent(
             cp_store,
             approval_id,
             customer_id=claims.sub,
             decision=decision,
+            values_hash=values_hash,
             identity_token=id_tok,
         )
     except KeyError as exc:
@@ -172,7 +190,9 @@ async def post_approval_otp_send(
         if identity_header:
             try:
                 owner_customer = verify_identity_token(
-                    identity_header, expected_role={"customer"}
+                    identity_header,
+                    expected_role={"customer"},
+                    expected_audience=AGENT_OR_BANK_AUDIENCES,
                 ).sub
             except IdentityTokenError:
                 owner_customer = None
@@ -204,6 +224,7 @@ async def post_approval_otp_verify(
     approval_id: str,
     req: OtpVerifyRequest,
     cp_store: StoreDep,
+    _caller: ChannelCallerService,
     auth: CustomerAuth,
 ) -> dict[str, Any]:
     claims, id_tok = auth

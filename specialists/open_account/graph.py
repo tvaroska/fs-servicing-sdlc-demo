@@ -13,7 +13,11 @@ from langgraph.graph import END, START, StateGraph
 
 from bank.common.approval import ApprovalTokenError, verify_approval_token
 from bank.common.clients import CoreClient, ServiceClientError
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.money import MoneyError, format_money, parse_money
 from bank.common.servicing import ServiceResult, ServicingPayload
 
@@ -108,7 +112,11 @@ def build_open_account_graph(
                 ).model_dump(mode="json")
             }
         try:
-            claims = verify_identity_token(identity_token, expected_role="customer")
+            claims = verify_identity_token(
+                identity_token,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             return {
                 "service_result": ServiceResult(
@@ -342,7 +350,11 @@ def build_open_account_graph(
             }
 
         try:
-            id_claims = verify_identity_token(identity_token, expected_role="customer")
+            id_claims = verify_identity_token(
+                identity_token,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             return {
                 "service_result": ServiceResult(
@@ -370,12 +382,19 @@ def build_open_account_graph(
         funding_id = str(
             raw_values.get("funding_account_id") or raw_values.get("funding_account") or ""
         ).strip()
+        if not funding_id:
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="funding_account_required",
+                    errors=["Opening an account requires an owned funding account"],
+                ).model_dump(mode="json")
+            }
         approved_values: dict[str, Any] = {
             "account_type": account_type,
             "initial_deposit": str(deposit),
+            "funding_account_id": funding_id,
         }
-        if funding_id:
-            approved_values["funding_account_id"] = funding_id
 
         try:
             verify_approval_token(
@@ -414,7 +433,13 @@ def build_open_account_graph(
 
         funding_id = str(state.get("funding_account_id") or "")
         if not funding_id:
-            return {"funded": True, "transfer_receipt": {}}
+            return {
+                "service_result": ServiceResult(
+                    status="refused",
+                    code="funding_account_required",
+                    errors=["Opening an account requires an owned funding account"],
+                ).model_dump(mode="json")
+            }
 
         account_type = str(state["account_type"])
         deposit_str = str(state["deposit_str"])

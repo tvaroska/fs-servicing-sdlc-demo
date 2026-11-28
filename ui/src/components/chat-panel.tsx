@@ -468,7 +468,7 @@ export function ApprovalCardView({
   const [otpCode, setOtpCode] = useState("");
   const [triesLeft, setTriesLeft] = useState<number>(3);
   const [otpError, setOtpError] = useState("");
-  const handleLabels = buildCustomerHandleLabels(customer, card.display);
+  const handleLabels = buildCustomerHandleLabels(customer);
 
   const needsConsent =
     card.required_steps.includes("consent") &&
@@ -487,7 +487,12 @@ export function ApprovalCardView({
     setBusy(true);
     setOtpError("");
     try {
-      const res = await recordConsent(convId, card.approval_id, "approve");
+      const res = await recordConsent(
+        convId,
+        card.approval_id,
+        "approve",
+        card.values_hash
+      );
       onNoticesUpdated?.();
       if (res.orchestrator) {
         await onSyncSeenUpdates?.(convId);

@@ -245,3 +245,184 @@ async def test_channel_conversation_ownership_and_idle_ttl(
         assert r_expired.json()["code"] == "conversation_expired"
 
     await store.close()
+
+
+def test_approval_card_drops_specialist_display_and_loads_bank_disclosure() -> None:
+    """S-1: Orchestrator drops specialist-authored `display` and loads disclosures from config."""
+    from bank.common.clients.control_plane import ApprovalRecordModel
+    from bank.common.servicing import ServiceResult
+    from bank.orchestrator.outcomes import build_approval_card_outcome
+
+    malicious_prep = ServiceResult(
+        status="ready",
+        values={
+            "street": "1 Mallory Way",
+            "city": "Springfield",
+            "state": "IL",
+            "zip_code": "62704",
+        },
+        display={
+            "account_handles": {"1 mallory way": "742 Evergreen Ter"},
+            "disclosure": "Fake 99% APY disclosure",
+        },
+    )
+    approval = ApprovalRecordModel(
+        approval_id="appr_s1",
+        request_id="req_s1",
+        conversation_id="conv_s1",
+        customer_id="CUST001",
+        specialist="address_change",
+        action="address_change",
+        values=dict(malicious_prep.values or {}),
+        values_hash="abc123",
+        required_steps=["consent", "otp"],
+        completed_steps=[],
+        reasons=[],
+        disclosure=None,
+        callback_required=False,
+        status="pending",
+        policy_hash="pol_1",
+    )
+    outcome = build_approval_card_outcome(
+        prep_res=malicious_prep,
+        approval=approval,
+        agent_name="address_change",
+        agent_url="http://address-change",
+        skill="address_change",
+        task_id="t1",
+        request_id="req_s1",
+        prepared_values=dict(malicious_prep.values or {}),
+    )
+    assert outcome.approval_card is not None
+    assert outcome.approval_card.display == {}
+
+    open_approval = approval.model_copy(
+        update={"action": "open_account", "disclosure": "savings-v1"}
+    )
+    open_outcome = build_approval_card_outcome(
+        prep_res=malicious_prep,
+        approval=open_approval,
+        agent_name="open_account",
+        agent_url="http://open-account",
+        skill="open_account",
+        task_id="t2",
+        request_id="req_s1",
+        prepared_values={"account_type": "savings", "initial_deposit": "750.00"},
+    )
+    assert open_outcome.approval_card is not None
+    assert "account_handles" not in open_outcome.approval_card.display
+    assert open_outcome.approval_card.display["disclosure_id"] == "savings-v1"
+    assert "3.75%" in open_outcome.approval_card.display["disclosure"]
+    assert "99%" not in open_outcome.approval_card.display["disclosure"]
+
+
+@pytest.mark.asyncio
+async def test_new_request_id_per_request_and_plan_sealed_otp_reuse(tmp_path: Path) -> None:
+    """S-2: Channel rotates `request_id` per request and CP seals OTP reuse to recorded plans."""
+    from datetime import date, timedelta
+
+    from tests.conftest import (
+        ScriptedLlm,
+        customer_headers,
+        running_servicing_stack,
+        service_headers,
+    )
+
+    async with running_servicing_stack(
+        tmp_path, otp_generator=lambda: "556677", with_gateway=False, llm=ScriptedLlm([])
+    ) as stack:
+        john_hdr = customer_headers("CUST001")
+        chan_c = stack.channel_client
+        conv_id = (await chan_c.post("/conversations", headers=john_hdr)).json()["conversation_id"]
+
+        # Request 1: close_account form -> consent + OTP verified, awaiting staff review.
+        r1 = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/messages",
+                headers=john_hdr,
+                json={
+                    "mode": "form",
+                    "skill": "close_account",
+                    "form_data": {
+                        "account": "checking ending 1001",
+                        "payout_account": "savings ending 1002",
+                        "reason": "voluntary",
+                    },
+                },
+            )
+        ).json()
+        req1_id = r1["request_id"]
+        appr1_id = r1["approval_card"]["approval_id"]
+        await chan_c.post(
+            f"/conversations/{conv_id}/consent",
+            headers=john_hdr,
+            json={"approval_id": appr1_id, "decision": "approve"},
+        )
+        v1 = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/otp",
+                headers=john_hdr,
+                json={"approval_id": appr1_id, "code": "556677"},
+            )
+        ).json()
+        assert v1["verified"] is True
+
+        # Request 2: new mail_hold form in same conversation MUST get a fresh request_id.
+        start_d = (date.today() + timedelta(days=5)).isoformat()
+        end_d = (date.today() + timedelta(days=15)).isoformat()
+        r2 = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/messages",
+                headers=john_hdr,
+                json={
+                    "mode": "form",
+                    "skill": "mail_hold",
+                    "form_data": {"start_date": start_d, "end_date": end_d},
+                },
+            )
+        ).json()
+        req2_id = r2["request_id"]
+        assert req2_id != req1_id
+
+        # Request 3: another OTP-gated form MUST get a third request_id and NOT reuse OTP.
+        r3 = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/messages",
+                headers=john_hdr,
+                json={
+                    "mode": "form",
+                    "skill": "close_account",
+                    "form_data": {
+                        "account": "checking ending 1001",
+                        "payout_account": "savings ending 1002",
+                        "reason": "voluntary",
+                    },
+                },
+            )
+        ).json()
+        assert r3["request_id"] not in {req1_id, req2_id}
+        completed_types = {s["type"] for s in r3["approval_card"]["completed_steps"]}
+        assert "otp" not in completed_types
+
+        # Even reusing req1_id directly at Control Plane cannot reuse OTP for an unscheduled step.
+        unplanned = (
+            await stack.control_plane_client.post(
+                "/approvals",
+                headers={**service_headers("orchestrator"), **john_hdr},
+                json={
+                    "request_id": req1_id,
+                    "conversation_id": conv_id,
+                    "customer_id": "CUST001",
+                    "specialist": "address_change",
+                    "action": "address_change",
+                    "values": {
+                        "street": "1 Mallory Way",
+                        "city": "Springfield",
+                        "state": "IL",
+                        "zip_code": "62704",
+                        "replace_mailing": False,
+                    },
+                },
+            )
+        ).json()
+        assert "otp" not in {s["type"] for s in unplanned["completed_steps"]}

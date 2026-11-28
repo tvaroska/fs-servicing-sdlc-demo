@@ -67,16 +67,6 @@ async def post_vendor_a2a(
         effective_conv_id = conv_id_hdr or conv_id
         effective_identity = identity_hdr or meta_identity_token
 
-        if mode == "execute":
-            ctx.verify_vendor_execute_token(
-                vendor_name=agent,
-                skill=skill,
-                filtered_values=filtered_values,
-                effective_identity=effective_identity,
-                approval_token=meta_approval_token,
-                source_agent=source_agent,
-                destination=destination,
-            )
         if "card_token" in filtered_values:
             await ctx.verify_customer_card_ownership(
                 card_token=str(filtered_values.get("card_token") or "").strip(),
@@ -84,6 +74,16 @@ async def post_vendor_a2a(
                 source_agent=source_agent,
                 destination=destination,
                 request_id=effective_req_id,
+            )
+        if mode == "execute":
+            await ctx.consume_vendor_execute_token(
+                vendor_name=agent,
+                skill=skill,
+                filtered_values=filtered_values,
+                effective_identity=effective_identity,
+                approval_token=meta_approval_token,
+                source_agent=source_agent,
+                destination=destination,
             )
     except EgressViolationError as exc:
         return await ctx.violation_response(

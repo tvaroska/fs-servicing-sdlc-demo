@@ -18,6 +18,9 @@ from bank.common.canonical import (
     sha256_canonical,
 )
 from bank.common.identity import (
+    AGENT_IDENTITY_AUDIENCE,
+    AGENT_OR_BANK_AUDIENCES,
+    IDENTITY_AUDIENCE,
     IdentityClaims,
     IdentityTokenError,
     Role,
@@ -25,6 +28,7 @@ from bank.common.identity import (
     verify_identity_token,
 )
 from bank.common.ids import (
+    HEADER_AGENT_IDENTITY,
     HEADER_AGENT_KEY,
     HEADER_APPROVAL,
     HEADER_CONVERSATION_ID,
@@ -67,6 +71,9 @@ from bank.common.servicing import (
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 
 __all__ = [
+    "AGENT_IDENTITY_AUDIENCE",
+    "AGENT_OR_BANK_AUDIENCES",
+    "HEADER_AGENT_IDENTITY",
     "HEADER_AGENT_KEY",
     "HEADER_APPROVAL",
     "HEADER_CONVERSATION_ID",
@@ -76,6 +83,7 @@ __all__ = [
     "HEADER_REQUEST_ID",
     "HEADER_SERVICE_KEY",
     "HEADER_TRACEPARENT",
+    "IDENTITY_AUDIENCE",
     "META_APPROVAL",
     "META_CONVERSATION_ID",
     "META_IDENTITY",

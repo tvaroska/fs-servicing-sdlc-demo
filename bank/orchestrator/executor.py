@@ -24,7 +24,11 @@ from bank.common.events import (
     PlanMadeEventData,
     RequestStartedEventData,
 )
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.ids import (
     META_CONVERSATION_ID,
     META_IDENTITY,
@@ -196,6 +200,7 @@ class OrchestratorExecutor(AgentExecutor):
                 conversation_id=conversation_id,
                 specialist_task_id=next_call.specialist_task_id,
                 user_text=next_call.user_text,
+                planned_actions=plan.planned_actions,
             )
             if step_res.phase == "completed":
                 plan.completed_messages.append(step_res.message)
@@ -426,7 +431,8 @@ class OrchestratorExecutor(AgentExecutor):
                     agent_url=matched_url,
                     values=clean_values,
                 )
-            ]
+            ],
+            planned_actions=[skill],
         )
         return await self._advance_plan(
             conversation_id=conversation_id,
@@ -555,7 +561,10 @@ class OrchestratorExecutor(AgentExecutor):
                     event_type="plan_made",
                     data=PlanMadeEventData(actions=[c.skill for c in sorted_calls]),
                 )
-            self._plans[conversation_id] = ExecutionPlan(pending_steps=sorted_calls)
+            self._plans[conversation_id] = ExecutionPlan(
+                pending_steps=sorted_calls,
+                planned_actions=[c.skill for c in sorted_calls],
+            )
             return await self._advance_plan(
                 conversation_id=conversation_id,
                 customer_id=customer_id,
@@ -693,7 +702,11 @@ class OrchestratorExecutor(AgentExecutor):
         conversation_id = str(req_meta.get(META_CONVERSATION_ID) or context_id)
         identity_token = str(req_meta.get(META_IDENTITY) or "")
         try:
-            id_claims = verify_identity_token(identity_token, expected_role="customer")
+            id_claims = verify_identity_token(
+                identity_token,
+                expected_role="customer",
+                expected_audience=AGENT_OR_BANK_AUDIENCES,
+            )
         except IdentityTokenError as exc:
             await self._emit(
                 updater,

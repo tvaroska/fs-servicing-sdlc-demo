@@ -256,6 +256,7 @@ async def decide_and_record(
             customer_id=customer_id,
             conversation_id=conversation_id,
             request_id=request_id,
+            action=action,
         )
     decision: PolicyDecision = store.policy.decide(
         action,

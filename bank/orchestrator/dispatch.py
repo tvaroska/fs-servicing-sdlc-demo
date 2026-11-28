@@ -267,6 +267,7 @@ class SpecialistDispatcher:
         facts: dict[str, Any],
         required_steps: list[str],
         identity_token: str,
+        planned_actions: list[str] | None = None,
     ) -> ApprovalRecordModel:
         appr = await self.cp_client.create_approval(
             request_id=request_id,
@@ -276,6 +277,7 @@ class SpecialistDispatcher:
             action=action,
             values=values,
             facts=facts,
+            planned_actions=planned_actions,
             identity_token=identity_token,
         )
         completed_types = {str(s.get("type")) for s in appr.completed_steps}
@@ -477,6 +479,7 @@ class SpecialistDispatcher:
         identity_token: str,
         request_id: str,
         conversation_id: str,
+        planned_actions: list[str] | None = None,
     ) -> StepOutcome:
         prepared_values = dict(prep_res.values or effective_values)
         combined_facts = {**prepared_values, **(prep_res.facts or {})}
@@ -518,6 +521,7 @@ class SpecialistDispatcher:
             facts=combined_facts,
             required_steps=list(decision.required_steps),
             identity_token=identity_token,
+            planned_actions=planned_actions,
         )
         return build_approval_card_outcome(
             prep_res=prep_res,
@@ -543,6 +547,7 @@ class SpecialistDispatcher:
         conversation_id: str,
         specialist_task_id: str | None = None,
         user_text: str | None = None,
+        planned_actions: list[str] | None = None,
     ) -> StepOutcome:
         """Run `prepare`, evaluate policy fail-closed, and pause, stop, or execute."""
         resolved = await self._resolve_vendor_values(
@@ -611,6 +616,7 @@ class SpecialistDispatcher:
             identity_token=identity_token,
             request_id=request_id,
             conversation_id=conversation_id,
+            planned_actions=planned_actions,
         )
 
     async def _verify_catalog_before_execute(

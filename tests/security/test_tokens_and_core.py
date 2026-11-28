@@ -524,18 +524,19 @@ async def test_transactions_base_exception_protocol_split_no_nesting_and_sqlite_
                     json=appr_json,
                 )
                 appr_id = c_resp.json()["approval_id"]
+                chan_cust_hdr = {**service_headers("channel"), **cust_hdr}
                 await cp_http_1.post(
-                    f"/approvals/{appr_id}/consent", headers=cust_hdr, json={"accepted": True}
+                    f"/approvals/{appr_id}/consent", headers=chan_cust_hdr, json={"accepted": True}
                 )
                 await cp_http_1.post(
                     f"/approvals/{appr_id}/otp/send",
-                    headers={**service_headers("channel"), **cust_hdr},
+                    headers=chan_cust_hdr,
                     json={"phone": "555-0101"},
                 )
                 v_url = f"/approvals/{appr_id}/otp/verify"
                 await asyncio.gather(
                     *[
-                        c.post(v_url, headers=cust_hdr, json={"code": code})
+                        c.post(v_url, headers=chan_cust_hdr, json={"code": code})
                         for c, code in (
                             (cp_http_1, "000001"),
                             (cp_http_2, "000002"),
@@ -640,3 +641,246 @@ async def test_no_demo_fallbacks_keyword_routing_or_request_fault_flags(tmp_path
             (await ca_client.post("/", headers=specialist_a2a_headers(), json=exec_rpc)).json()
         )
         assert exec_res["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_bearer_consent_and_agent_audience_token_refused_without_channel_key(
+    tmp_path: Path,
+) -> None:
+    """A-1: Consent/OTP require channel key + bank audience + matching values_hash."""
+    from bank.common.identity import AGENT_IDENTITY_AUDIENCE
+
+    async with running_servicing_stack(
+        tmp_path, otp_generator=lambda: "334455", with_gateway=False, llm=ScriptedLlm([])
+    ) as stack:
+        cp_c = stack.control_plane_client
+        bank_tok = issue_identity_token("CUST001", "customer")
+        agent_tok = issue_identity_token("CUST001", "customer", audience=AGENT_IDENTITY_AUDIENCE)
+
+        appr = (
+            await cp_c.post(
+                "/approvals",
+                headers={**service_headers("orchestrator"), HEADER_IDENTITY: agent_tok},
+                json={
+                    "request_id": "req_a1_bearer",
+                    "conversation_id": "conv_a1_bearer",
+                    "customer_id": "CUST001",
+                    "specialist": "address_change",
+                    "action": "address_change",
+                    "values": ADDR_VALS,
+                },
+            )
+        ).json()
+        appr_id = appr["approval_id"]
+        await cp_c.post(
+            f"/approvals/{appr_id}/otp/send", headers=service_headers("orchestrator"), json={}
+        )
+
+        # Bare customer token (no channel service key) is refused (401).
+        assert (
+            await cp_c.post(f"/approvals/{appr_id}/consent", headers={HEADER_IDENTITY: bank_tok})
+        ).status_code == 401
+        assert (
+            await cp_c.post(
+                f"/approvals/{appr_id}/otp/verify",
+                headers={HEADER_IDENTITY: bank_tok},
+                json={"code": "334455"},
+            )
+        ).status_code == 401
+
+        # Orchestrator service key + forwarded customer token is refused (403).
+        orch_bank = {**service_headers("orchestrator"), HEADER_IDENTITY: bank_tok}
+        assert (
+            await cp_c.post(f"/approvals/{appr_id}/consent", headers=orch_bank)
+        ).status_code == 403
+        assert (
+            await cp_c.post(
+                f"/approvals/{appr_id}/otp/verify", headers=orch_bank, json={"code": "334455"}
+            )
+        ).status_code == 403
+
+        # Agent-audience token is refused on consent/OTP even with the channel key (401).
+        chan_agent = {**service_headers("channel"), HEADER_IDENTITY: agent_tok}
+        assert (
+            await cp_c.post(f"/approvals/{appr_id}/consent", headers=chan_agent)
+        ).status_code == 401
+        assert (
+            await cp_c.post(
+                f"/approvals/{appr_id}/otp/verify", headers=chan_agent, json={"code": "334455"}
+            )
+        ).status_code == 401
+
+        # Mismatched values_hash on consent is refused (400); matching hash succeeds (200).
+        chan_bank = {**service_headers("channel"), HEADER_IDENTITY: bank_tok}
+        bad_hash = await cp_c.post(
+            f"/approvals/{appr_id}/consent",
+            headers=chan_bank,
+            json={"decision": "approve", "values_hash": "0" * 64},
+        )
+        assert bad_hash.status_code == 400
+        ok_consent = await cp_c.post(
+            f"/approvals/{appr_id}/consent",
+            headers=chan_bank,
+            json={"decision": "approve", "values_hash": appr["values_hash"]},
+        )
+        assert ok_consent.status_code == 200
+
+        # Agent-audience token is still accepted by Core Banking for customer reads.
+        facts_r = await stack.core_client.get(
+            "/customers/CUST001/facts",
+            headers={HEADER_AGENT_KEY: agent_key("orchestrator"), HEADER_IDENTITY: agent_tok},
+        )
+        assert facts_r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_unfunded_open_account_refused_at_core_and_specialist(tmp_path: Path) -> None:
+    """A-1: Core Banking and Open Account specialist refuse `open_account` without funding."""
+    async with running_servicing_stack(tmp_path, with_gateway=False, llm=ScriptedLlm([])) as stack:
+        unfunded_vals = {"account_type": "savings", "initial_deposit": "24999.99"}
+        open_tok = _tok("open_account", "CUST001", unfunded_vals, "req_a1_unfunded")
+        hdr = _core_hdr("open_account", "CUST001", open_tok, "req_a1_unfunded", "open")
+
+        before_accts = await stack.core_store.backend.select_rows(
+            "accounts", where={"customer_id": "CUST001"}
+        )
+        r_core = await stack.core_client.post("/accounts/open", headers=hdr, json=unfunded_vals)
+        assert r_core.status_code == 400
+        assert r_core.json()["code"] == "funding_account_required"
+
+        oa_client = stack.specialist_clients["open_account"]
+        rpc = a2a_send_rpc(
+            {"mode": "execute", "skill": "open_account", "values": unfunded_vals},
+            {
+                META_IDENTITY: issue_identity_token("CUST001", "customer"),
+                META_APPROVAL: open_tok,
+                META_REQUEST_ID: "req_a1_unfunded",
+                META_CONVERSATION_ID: "conv_a1_unfunded",
+            },
+        )
+        sp_res = extract_result(
+            (await oa_client.post("/", headers=specialist_a2a_headers(), json=rpc)).json()
+        )
+        assert sp_res["status"] == "refused"
+        assert sp_res["code"] == "funding_account_required"
+
+        after_accts = await stack.core_store.backend.select_rows(
+            "accounts", where={"customer_id": "CUST001"}
+        )
+        assert len(after_accts) == len(before_accts)
+
+
+@pytest.mark.asyncio
+async def test_stale_policy_facts_escalate_to_staff_and_pending_approval_expires(
+    tmp_path: Path,
+) -> None:
+    """A-2: Re-running policy before token issuance escalates to staff; old approvals expire."""
+    async with running_servicing_stack(
+        tmp_path, otp_generator=lambda: "778899", with_gateway=False, llm=ScriptedLlm([])
+    ) as stack:
+        # Lower ACC-1001 below $1,000 so initial close_account needs only consent + otp.
+        await stack.core_store.backend.update_rows(
+            "accounts", where={"account_id": "ACC-1001"}, values={"balance": "900.00"}
+        )
+        john_hdr = customer_headers("CUST001")
+        chan_c = stack.channel_client
+        conv_id = (await chan_c.post("/conversations", headers=john_hdr)).json()["conversation_id"]
+        close_form = {
+            "mode": "form",
+            "skill": "close_account",
+            "form_data": {
+                "account": "checking ending 1001",
+                "payout_account": "savings ending 1002",
+                "reason": "voluntary",
+            },
+        }
+        r_prep = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/messages", headers=john_hdr, json=close_form
+            )
+        ).json()
+        card = r_prep["approval_card"]
+        assert card["required_steps"] == ["consent", "otp"]
+        assert card["callback_required"] is False
+        close_appr_id = card["approval_id"]
+
+        # Meanwhile an address change commits on Core -> `address_changed_days` becomes 0.
+        addr_tok = _tok("address_change", "CUST001", ADDR_VALS, "req_a2_addr")
+        r_addr = await stack.core_client.post(
+            "/customers/CUST001/address",
+            headers=_core_hdr("address_change", "CUST001", addr_tok, "req_a2_addr"),
+            json=ADDR_VALS,
+        )
+        assert r_addr.status_code == 200
+
+        # Completing consent + OTP on the pending close MUST escalate to staff (no token issued).
+        await chan_c.post(
+            f"/conversations/{conv_id}/consent",
+            headers=john_hdr,
+            json={"approval_id": close_appr_id, "decision": "approve"},
+        )
+        r_otp = (
+            await chan_c.post(
+                f"/conversations/{conv_id}/otp",
+                headers=john_hdr,
+                json={"approval_id": close_appr_id, "code": "778899"},
+            )
+        ).json()
+        assert r_otp["verified"] is True
+        assert r_otp["orchestrator"] is None
+        escalated = r_otp["approval"]
+        assert escalated["status"] == "pending"
+        assert "staff" in escalated["required_steps"]
+        assert escalated["callback_required"] is True
+        assert any("address changed" in r for r in escalated["reasons"])
+
+        acc_still_open = await stack.core_store.backend.select_one(
+            "accounts", where={"account_id": "ACC-1001"}
+        )
+        assert acc_still_open is not None and acc_still_open["status"] == "open"
+
+        # Priya logs a reached call-back and approves -> now finalizes and closes cleanly.
+        priya_hdr = staff_headers("priya", "ops")
+        assert (
+            await stack.control_plane_client.post(
+                f"/queue/{close_appr_id}/callback",
+                headers=priya_hdr,
+                json={"outcome": "reached", "notes": "Confirmed post-move close"},
+            )
+        ).status_code == 200
+        staff_ok = await stack.control_plane_client.post(
+            f"/queue/{close_appr_id}/decision", headers=priya_hdr, json={"decision": "approve"}
+        )
+        assert staff_ok.status_code == 200 and staff_ok.json()["status"] == "approved"
+
+        # Pending approvals older than TTL expire and refuse consent.
+        old_appr = (
+            await stack.control_plane_client.post(
+                "/approvals",
+                headers={**service_headers("orchestrator"), **john_hdr},
+                json={
+                    "request_id": "req_a2_exp",
+                    "conversation_id": "conv_a2_exp",
+                    "customer_id": "CUST001",
+                    "specialist": "address_change",
+                    "action": "address_change",
+                    "values": ADDR_VALS,
+                },
+            )
+        ).json()
+        old_id = old_appr["approval_id"]
+        await stack.control_plane_store.backend.update_rows(
+            "approvals",
+            where={"approval_id": old_id},
+            values={"created_at": "2025-01-01T00:00:00Z"},
+        )
+        exp_resp = await stack.control_plane_client.post(
+            f"/approvals/{old_id}/consent",
+            headers={**service_headers("channel"), **john_hdr},
+            json={"decision": "approve"},
+        )
+        assert exp_resp.status_code == 400
+        exp_row = await stack.control_plane_store.backend.select_one(
+            "approvals", where={"approval_id": old_id}
+        )
+        assert exp_row is not None and exp_row["status"] == "expired"

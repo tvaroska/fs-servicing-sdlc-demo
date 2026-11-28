@@ -157,7 +157,7 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     rec_store: RecordsStore = cp_env["rec_store"]
     otp_state: dict[str, str] = cp_env["otp_state"]
     cust_token = issue_identity_token("CUST001", "customer")
-    cust_hdrs = {HEADER_IDENTITY: cust_token}
+    cust_hdrs = {**_svc_headers("channel"), HEADER_IDENTITY: cust_token}
     orch_hdrs = _svc_headers("orchestrator")
 
     # 1. Create an address_change approval and test 1 wrong OTP try followed by success
@@ -171,6 +171,7 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
             "customer_id": "CUST001",
             "specialist": "address_change",
             "action": "address_change",
+            "planned_actions": ["address_change", "close_account"],
             "values": {
                 "street": "742 Evergreen Ter",
                 "city": "Springfield",
@@ -220,7 +221,7 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
     close_appr = (
         await client.post(
             "/approvals",
-            headers={**orch_hdrs, **cust_hdrs},
+            headers={**orch_hdrs, HEADER_IDENTITY: cust_token},
             json={
                 "request_id": "req_uc3",
                 "conversation_id": "conv_uc3",
@@ -319,11 +320,12 @@ async def test_staff_queue_callback_gate_enforced(cp_env: dict) -> None:
     ).json()
     appr_id = appr["approval_id"]
 
-    await client.post(f"/approvals/{appr_id}/consent", headers={HEADER_IDENTITY: cust_token})
+    chan_cust = {**_svc_headers("channel"), HEADER_IDENTITY: cust_token}
+    await client.post(f"/approvals/{appr_id}/consent", headers=chan_cust)
     await client.post(f"/approvals/{appr_id}/otp/send", headers=orch_hdrs, json={})
     await client.post(
         f"/approvals/{appr_id}/otp/verify",
-        headers={HEADER_IDENTITY: cust_token},
+        headers=chan_cust,
         json={"code": "999888"},
     )
 

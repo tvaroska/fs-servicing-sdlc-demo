@@ -138,6 +138,7 @@ class ActiveStep(BaseModel):
 class ExecutionPlan(BaseModel):
     active_step: ActiveStep | None = None
     pending_steps: list[PlannedCall] = Field(default_factory=list)
+    planned_actions: list[str] = Field(default_factory=list)
     completed_messages: list[str] = Field(default_factory=list)
     receipts: list[dict[str, Any]] = Field(default_factory=list)
 

@@ -77,25 +77,54 @@ async def has_valid_plan_otp_window(
     customer_id: str,
     conversation_id: str | None = None,
     request_id: str | None = None,
+    action: str | None = None,
+    consume: bool = False,
     now_epoch: int | None = None,
 ) -> dict[str, Any] | None:
-    """Return active step-up OTP record if `customer_id` verified an OTP in the same request."""
+    """Return active OTP step if `action` was pre-recorded on `request_id` before verification."""
+    if not action:
+        return None
     now = now_epoch if now_epoch is not None else int(time.time())
     where: dict[str, Any] = {"customer_id": customer_id}
     if request_id is not None:
         where["request_id"] = request_id
     elif conversation_id is not None:
         where["conversation_id"] = conversation_id
+    if consume:
+        async with store.backend.transaction() as tx:
+            rows = await tx.select_rows(
+                "plan_otp_windows", where=where, order_by="id", descending=True
+            )
+            for row in rows:
+                allowed = [str(a) for a in (row.get("allowed_actions") or [])]
+                if int(row.get("expires_at_epoch") or 0) >= now and action in allowed:
+                    remaining = list(allowed)
+                    remaining.remove(action)
+                    await tx.update_rows(
+                        "plan_otp_windows",
+                        where={"id": row["id"]},
+                        values={"allowed_actions": remaining},
+                    )
+                    return dict(row["step_record"])
+        return None
+
     rows = await store.backend.select_rows(
-        "plan_otp_windows",
-        where=where,
-        order_by="id",
-        descending=True,
+        "plan_otp_windows", where=where, order_by="id", descending=True
     )
     for row in rows:
-        if int(row.get("expires_at_epoch") or 0) >= now:
+        allowed = [str(a) for a in (row.get("allowed_actions") or [])]
+        if int(row.get("expires_at_epoch") or 0) >= now and action in allowed:
             return dict(row["step_record"])
     return None
+
+
+def _remaining_planned_actions(row: dict[str, Any]) -> list[str]:
+    planned = [str(a) for a in (row.get("planned_actions") or []) if str(a).strip()]
+    current_action = str(row.get("action") or "")
+    if current_action not in planned:
+        return []
+    idx = planned.index(current_action)
+    return [a for a in planned[idx + 1 :] if a != current_action]
 
 
 async def send_approval_otp(
@@ -117,7 +146,18 @@ async def send_approval_otp(
         msg = "Approval is locked due to maximum failed OTP attempts"
         raise ValueError(msg)
 
+    from bank.control_plane.approvals import is_approval_expired
+
     now = now_epoch if now_epoch is not None else int(time.time())
+    if row["status"] == "pending" and is_approval_expired(row, now_epoch=now):
+        await store.backend.update_rows(
+            "approvals", where={"approval_id": approval_id}, values={"status": "expired"}
+        )
+        msg = "Approval has expired"
+        raise ValueError(msg)
+    if row["status"] != "pending":
+        msg = f"Approval is {row['status']}"
+        raise ValueError(msg)
     ttl = int(store.policy.otp_config.get("ttl_seconds", 300))
     digits = int(store.policy.otp_config.get("digits", 6))
     max_attempts = int(store.policy.otp_config.get("attempts", 3))
@@ -200,6 +240,12 @@ async def verify_approval_otp(
     handoff_row: dict[str, Any] | None = None
     row_snapshot: dict[str, Any] = {}
 
+    from bank.control_plane.approvals import (
+        _finalize_approval_if_ready,
+        is_approval_expired,
+        sanitize_approval_row,
+    )
+
     async with store.backend.transaction() as tx:
         row = await tx.select_one("approvals", where={"approval_id": approval_id})
         if row is None:
@@ -212,6 +258,15 @@ async def verify_approval_otp(
         row_snapshot = dict(row)
         if row["status"] == "locked":
             outcome_kind = "already_locked"
+        elif row["status"] == "expired" or (
+            row["status"] == "pending" and is_approval_expired(row, now_epoch=now)
+        ):
+            if row["status"] == "pending":
+                await tx.update_rows(
+                    "approvals", where={"approval_id": approval_id}, values={"status": "expired"}
+                )
+            tries_left = 0
+            outcome_kind = "expired"
         else:
             expires_at = row.get("otp_expires_at")
             if expires_at is not None and now > int(expires_at):
@@ -230,17 +285,20 @@ async def verify_approval_otp(
                         where={"approval_id": approval_id},
                         values={"completed_steps": completed},
                     )
-                    await tx.insert_row(
-                        "plan_otp_windows",
-                        {
-                            "customer_id": row["customer_id"],
-                            "conversation_id": row["conversation_id"],
-                            "request_id": row["request_id"],
-                            "verified_at_epoch": now,
-                            "expires_at_epoch": now + window_minutes * 60,
-                            "step_record": step_rec,
-                        },
-                    )
+                    allowed_actions = _remaining_planned_actions(row)
+                    if allowed_actions:
+                        await tx.insert_row(
+                            "plan_otp_windows",
+                            {
+                                "customer_id": row["customer_id"],
+                                "conversation_id": row["conversation_id"],
+                                "request_id": row["request_id"],
+                                "allowed_actions": allowed_actions,
+                                "verified_at_epoch": now,
+                                "expires_at_epoch": now + window_minutes * 60,
+                                "step_record": step_rec,
+                            },
+                        )
                     tries_left = max_attempts - int(row.get("otp_attempts") or 0)
                     outcome_kind = "verified"
                 else:
@@ -304,12 +362,9 @@ async def verify_approval_otp(
         }
 
     if outcome_kind == "verified":
-        from bank.control_plane.approvals import (
-            _finalize_approval_if_ready,
-            sanitize_approval_row,
+        finalized = await _finalize_approval_if_ready(
+            store, approval_id, identity_token=identity_token, now_epoch=now
         )
-
-        finalized = await _finalize_approval_if_ready(store, approval_id)
         safe_appr = sanitize_approval_row(finalized, include_token=False)
         return {
             "approval_id": approval_id,

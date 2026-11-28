@@ -105,6 +105,7 @@ async def get_facts(
             expected_customer_id=customer_id,
             agent_name=agent_name,
             request_id=request_id,
+            allow_control_plane_staff=True,
         )
         return await get_customer_facts(core_store, customer_id)
     except (CoreAuthError, CoreRuleError) as exc:

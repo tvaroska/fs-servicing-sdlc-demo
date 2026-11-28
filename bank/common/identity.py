@@ -15,6 +15,9 @@ Role = Literal["customer", "ops", "risk", "coo", "auditor"]
 
 IDENTITY_ISSUER: Literal["springfield-web"] = "springfield-web"
 IDENTITY_AUDIENCE: Literal["springfield-bank"] = "springfield-bank"
+AGENT_IDENTITY_AUDIENCE: Literal["springfield-agents"] = "springfield-agents"
+AGENT_OR_BANK_AUDIENCES: frozenset[str] = frozenset({IDENTITY_AUDIENCE, AGENT_IDENTITY_AUDIENCE})
+IdentityAudience = Literal["springfield-bank", "springfield-agents"]
 DEFAULT_IDENTITY_TTL_SECONDS = 900
 
 
@@ -30,7 +33,7 @@ class IdentityClaims(BaseModel):
     """Verified claims from a Springfield Savings identity JWS."""
 
     iss: Literal["springfield-web"] = IDENTITY_ISSUER
-    aud: Literal["springfield-bank"] = IDENTITY_AUDIENCE
+    aud: IdentityAudience = IDENTITY_AUDIENCE
     sub: str
     role: Role
     sid: str
@@ -43,6 +46,7 @@ def issue_identity_token(
     role: Role,
     *,
     sid: str | None = None,
+    audience: IdentityAudience = IDENTITY_AUDIENCE,
     ttl_seconds: int = DEFAULT_IDENTITY_TTL_SECONDS,
     private_key_pem: bytes | None = None,
     now: int | None = None,
@@ -51,6 +55,7 @@ def issue_identity_token(
     issued_at = now if now is not None else int(time.time())
     session_id = sid or f"sid_{str(ULID()).lower()}"
     claims = IdentityClaims(
+        aud=audience,
         sub=sub,
         role=role,
         sid=session_id,
@@ -70,19 +75,23 @@ def verify_identity_token(
     *,
     public_key_pem: bytes | None = None,
     expected_role: Role | set[Role] | None = None,
+    expected_audience: str | set[str] | frozenset[str] = IDENTITY_AUDIENCE,
 ) -> IdentityClaims:
-    """Verify an EdDSA identity token and optionally enforce `expected_role`."""
+    """Verify an EdDSA identity token and enforce `expected_audience` and `expected_role`."""
     if not token or not token.strip():
         msg = "Identity token is missing"
         raise IdentityTokenError(msg)
     key = public_key_pem or load_public_key_pem("web_identity")
+    aud_arg: str | list[str] = (
+        expected_audience if isinstance(expected_audience, str) else sorted(expected_audience)
+    )
     try:
         decoded = jwt.decode(
             token,
             key,
             algorithms=["EdDSA"],
             issuer=IDENTITY_ISSUER,
-            audience=IDENTITY_AUDIENCE,
+            audience=aud_arg,
             options={"require": ["iss", "aud", "sub", "role", "sid", "iat", "exp"]},
         )
         claims = IdentityClaims.model_validate(decoded)

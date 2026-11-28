@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from bank.channel.conversations import ConversationError, ConversationStore
 from bank.channel.orchestrator_client import OrchestratorClient
 from bank.common.clients import ControlPlaneClient, RecordsClient, ServiceClientError
-from bank.common.http_auth import make_role_dependency
-from bank.common.identity import IdentityClaims
+from bank.common.http_auth import make_role_dependency, verify_identity_or_raise
+from bank.common.identity import AGENT_IDENTITY_AUDIENCE, IdentityClaims
 
 
 def get_conv_store(request: Request) -> ConversationStore:
@@ -64,6 +64,28 @@ async def fetch_cp_approval(
         return None
 
 
+def resolve_agent_identity_token(
+    agent_identity_header: str | None,
+    *,
+    customer_claims: IdentityClaims,
+    fallback_token: str,
+) -> str:
+    """Validate optional `x-fs-agent-identity` (audience-bound for agents) or fall back."""
+    if not agent_identity_header or not agent_identity_header.strip():
+        return fallback_token
+    agent_claims = verify_identity_or_raise(
+        agent_identity_header,
+        expected_role="customer",
+        expected_audience=AGENT_IDENTITY_AUDIENCE,
+    )
+    if agent_claims.sub != customer_claims.sub or agent_claims.sid != customer_claims.sid:
+        raise HTTPException(
+            status_code=403,
+            detail="Agent identity token does not match customer session",
+        )
+    return agent_identity_header.strip()
+
+
 async def resume_if_approval_ready(
     conv_store: ConversationStore,
     orch_client: OrchestratorClient,
@@ -72,6 +94,7 @@ async def resume_if_approval_ready(
     conv: dict[str, Any],
     approval_id: str,
     identity_token: str,
+    agent_identity_token: str | None = None,
 ) -> dict[str, Any] | None:
     appr = await fetch_cp_approval(cp_typed, approval_id, identity_token=identity_token)
     if appr is None or appr.get("status") != "approved":
@@ -80,16 +103,17 @@ async def resume_if_approval_ready(
     req_id = str(appr.get("request_id") or conv["latest_request_id"])
     orch_res = await orch_client.send_message(
         conversation_id=str(conv["conversation_id"]),
-        identity_token=identity_token,
+        identity_token=agent_identity_token or identity_token,
         request_id=req_id,
         data={"event": "approval_ready", "approval_id": approval_id},
         task_id=conv.get("active_task_id"),
     )
     next_appr = orch_res.get("approval_card")
     next_appr_id = str(next_appr["approval_id"]) if isinstance(next_appr, dict) else None
+    next_active_task = orch_res["task_id"] if orch_res.get("status") == "input_required" else None
     await conv_store.touch_conversation(
         str(conv["conversation_id"]),
-        active_task_id=orch_res["task_id"],
+        active_task_id=next_active_task,
         latest_request_id=req_id,
         pending_approval_id=next_appr_id,
     )

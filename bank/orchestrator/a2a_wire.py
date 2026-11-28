@@ -7,7 +7,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from bank.common.clients import CoreClient, ServiceClientError
-from bank.common.identity import IdentityTokenError, verify_identity_token
+from bank.common.identity import (
+    AGENT_OR_BANK_AUDIENCES,
+    IdentityTokenError,
+    verify_identity_token,
+)
 from bank.common.ids import META_APPROVAL, META_CONVERSATION_ID, META_IDENTITY, META_REQUEST_ID
 from bank.common.servicing import ServiceResult, ServicingPayload
 from bank.orchestrator.models import A2aRpcEnvelope, VendorResolution
@@ -93,7 +97,9 @@ def extract_specialist_result(
 def safe_customer_sub(identity_token: str) -> str:
     """Best-effort verified `sub` extraction for audit logging on error paths."""
     try:
-        return verify_identity_token(identity_token).sub
+        return verify_identity_token(
+            identity_token, expected_audience=AGENT_OR_BANK_AUDIENCES
+        ).sub
     except IdentityTokenError:
         return "unknown"
 

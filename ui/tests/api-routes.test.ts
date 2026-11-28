@@ -22,11 +22,17 @@ import {
   POST as postStaff,
 } from "../src/app/api/staff/[...path]/route";
 import {
+  AGENT_IDENTITY_AUDIENCE,
+  HEADER_AGENT_IDENTITY,
   HEADER_IDENTITY,
   IDENTITY_AUDIENCE,
   IDENTITY_COOKIE,
   IDENTITY_ISSUER,
 } from "../src/lib/server-auth";
+import {
+  buildCustomerHandleLabels,
+  formatCustomerFieldValue,
+} from "../src/components/chat-formatting";
 
 declare global {
   var __TEST_COOKIES__: Map<string, string> | undefined;
@@ -36,6 +42,7 @@ interface CapturedUpstream {
   method: string;
   url: string;
   identityHeader: string | undefined;
+  agentIdentityHeader: string | undefined;
   body: string;
 }
 
@@ -76,10 +83,14 @@ describe("Next.js BFF API route handlers (/api/session, /api/channel, /api/staff
       }
       const rawBody = Buffer.concat(chunks).toString("utf-8");
       const rawId = req.headers[HEADER_IDENTITY];
+      const rawAgentId = req.headers[HEADER_AGENT_IDENTITY];
       capturedRequests.push({
         method: req.method ?? "GET",
         url: req.url ?? "/",
         identityHeader: Array.isArray(rawId) ? rawId[0] : rawId,
+        agentIdentityHeader: Array.isArray(rawAgentId)
+          ? rawAgentId[0]
+          : rawAgentId,
         body: rawBody,
       });
       res.writeHead(200, { "content-type": "application/json" });
@@ -252,6 +263,63 @@ describe("Next.js BFF API route handlers (/api/session, /api/channel, /api/staff
     });
     assert.equal(forwardedJwt.payload.sub, "CUST001");
     assert.equal(forwardedJwt.payload.role, "customer");
+    assert.ok(req?.agentIdentityHeader);
+    assert.notEqual(req?.agentIdentityHeader, req?.identityHeader);
+    const agentJwt = await jwtVerify(req?.agentIdentityHeader ?? "", pubKey, {
+      issuer: IDENTITY_ISSUER,
+      audience: AGENT_IDENTITY_AUDIENCE,
+      algorithms: ["EdDSA"],
+    });
+    assert.equal(agentJwt.payload.sub, "CUST001");
+    assert.equal(agentJwt.payload.role, "customer");
+  });
+
+  it("formats consent card labels solely from customer records for handle fields only", () => {
+    const labels = buildCustomerHandleLabels({
+      customer_id: "CUST001",
+      username: "jsmith",
+      full_name: "John Smith",
+      email: "john@example.com",
+      phone: "555-0101",
+      addresses: [],
+      accounts: [
+        {
+          account_id: "ACC-1001",
+          type: "checking",
+          balance: "5200.00",
+          debit_card_token: "tok_deb_1001",
+        },
+      ],
+      cards: [
+        {
+          card_id: "tok_cc_4821",
+          type: "credit",
+          last4: "4821",
+          status: "active",
+        },
+      ],
+    });
+    assert.equal(
+      formatCustomerFieldValue("account_id", "ACC-1001", labels),
+      "checking ending 1001"
+    );
+    assert.equal(
+      formatCustomerFieldValue("card_token", "tok_cc_4821", labels),
+      "credit card ending 4821"
+    );
+    // Non-handle fields always display the exact signed value even if it looks like an ID or handle key.
+    assert.equal(
+      formatCustomerFieldValue("street", "1 Mallory Way", labels),
+      "1 Mallory Way"
+    );
+    assert.equal(
+      formatCustomerFieldValue("street", "ACC-1001", labels),
+      "ACC-1001"
+    );
+    assert.equal(
+      formatCustomerFieldValue("mailing_address", "tok_cc_4821", labels),
+      "tok_cc_4821"
+    );
   });
 
   it("enforces 401/403 customer-vs-staff boundary on /api/staff and routes staff to channel proxies", async () => {
