@@ -19,7 +19,7 @@ One-call jobs need no model (card freeze is a plain form). Multi-turn servicing 
 
 ## What the Code Guarantees
 
-260 tests across 30 files (offline, scripted model, ~2 min): 59 promise checks below (11 files) and 201 unit, security, isolation, and contract tests (19 files).
+262 tests across 30 files (offline, scripted model, ~2 min): 59 promise checks below (11 files) and 203 unit, security, isolation, and contract tests (19 files).
 
 | Promise | Demo moment | Tests passing |
 | :--- | :--- | :--- |

@@ -593,3 +593,74 @@ async def test_policy_hash_stamp_detail_pseudonym_and_unknown_vendor_refused(
     assert any("uncatalogued vendor destination" in c for c in rep["overshared_calls"])
     await cp_store.close()
     await rec_store.close()
+
+
+def test_compliance_bundle_sign_verify_and_tamper_detection(tmp_path: Path) -> None:
+    """Detached Ed25519 compliance bundle verifies offline and rejects tampering/wrong keys."""
+    import json
+    from decimal import Decimal
+
+    from bank.common.canonical import sha256_canonical
+    from bank.common.keys import load_public_key_pem
+    from bank.records import bundle as bundle_mod
+
+    sample = {"passed": True, "compliance_rate": 1.0, "total_events": 4, "limit": Decimal("25.00")}
+    bundle_path = tmp_path / "out" / "compliance_bundle.json"
+    written_bundle, written_sig = bundle_mod.write_signed_compliance_bundle(
+        bundle_path, sample, source={"mode": "db_dir"}
+    )
+    assert written_bundle.is_file() and written_sig == Path(f"{bundle_path}.sig")
+    assert written_sig == bundle_mod.default_signature_path(bundle_path)
+    ok = bundle_mod.verify_compliance_bundle(bundle_path)
+    assert ok["valid"] is True and ok["report_passed"] is True and ok["signer"] == "deployer"
+    bundle_obj = json.loads(bundle_path.read_text(encoding="utf-8"))
+    sig_obj = json.loads(written_sig.read_text(encoding="utf-8"))
+    assert bundle_obj["report"]["limit"] == "25.00"
+
+    tampered = {**bundle_obj, "report": {**bundle_obj["report"], "total_events": 99}}
+    assert bundle_mod.verify_compliance_bundle_data(tampered, sig_obj)["valid"] is False
+    forged = {**sig_obj, "payload_sha256": sha256_canonical(tampered)}
+    assert bundle_mod.verify_compliance_bundle_data(tampered, forged)["valid"] is False
+    bad_sig = {**sig_obj, "signature": "A" * 86}
+    assert bundle_mod.verify_compliance_bundle_data(bundle_obj, bad_sig)["valid"] is False
+    wrong = bundle_mod.verify_compliance_bundle(
+        bundle_path, public_key_pem=load_public_key_pem("web_identity")
+    )
+    assert wrong["valid"] is False
+    bad = bundle_mod.verify_compliance_bundle_data(
+        {**bundle_obj, "signer": "../x"}, {**sig_obj, "key_name": "../x"}
+    )
+    assert bad["valid"] is False
+    written_sig.unlink()
+    assert bundle_mod.verify_compliance_bundle(bundle_path)["valid"] is False
+
+
+@pytest.mark.asyncio
+async def test_auditor_check_cli_bundle_out_and_verify_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`auditor_check --bundle-out` emits verifiable bundle alongside `--json`/`--html`."""
+    import json
+
+    from scripts.auditor_check import main_async
+
+    async def _fake_db(db_dir: Path, anchor_path: Path | None) -> dict[str, object]:
+        del db_dir, anchor_path
+        return {"passed": True, "compliance_rate": 1.0, "total_events": 2, "chain_valid": True}
+
+    monkeypatch.setattr("scripts.auditor_check._run_against_db_dir", _fake_db)
+    html_out, bundle_out = tmp_path / "scorecard.html", tmp_path / "audit_bundle.json"
+    cli_args = [
+        "--db-dir", str(tmp_path), "--json", "--html", str(html_out),
+        "--bundle-out", str(bundle_out),
+    ]
+    assert await main_async(cli_args) == 0 and json.loads(capsys.readouterr().out)["passed"] is True
+    assert html_out.is_file() and bundle_out.is_file()
+    assert (tmp_path / "audit_bundle.json.sig").is_file()
+    assert await main_async(["--verify-bundle", str(bundle_out), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["valid"] is True
+    data = json.loads(bundle_out.read_text(encoding="utf-8"))
+    data["report"]["passed"] = False
+    bundle_out.write_text(json.dumps(data), encoding="utf-8")
+    assert await main_async(["--verify-bundle", str(bundle_out)]) == 1
+    assert "INVALID" in capsys.readouterr().out

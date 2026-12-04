@@ -27,6 +27,7 @@ from bank.control_plane.store import CONTROL_PLANE_METADATA
 from bank.core.store import CORE_METADATA
 from bank.records.anchor import get_anchor_log_path
 from bank.records.auditor import evaluate_audit_bundle
+from bank.records.bundle import verify_compliance_bundle, write_signed_compliance_bundle
 from bank.records.scorecard_html import render_auditor_html
 from bank.records.store import RECORDS_METADATA, RecordsStore
 
@@ -286,14 +287,33 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Write standalone HTML compliance scorecard to this file.",
     )
+    parser.add_argument(
+        "--bundle-out", type=Path, default=None,
+        help="Write detached Ed25519-signed compliance JSON bundle (and .sig) to this path.",
+    )
+    parser.add_argument(
+        "--verify-bundle", type=Path, default=None,
+        help="Verify a compliance JSON bundle and detached .sig offline, then exit.",
+    )
     return parser
 
 
 async def main_async(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    if args.verify_bundle is not None:
+        res = verify_compliance_bundle(args.verify_bundle)
+        verdict = "VALID" if res["valid"] else "INVALID"
+        out = (
+            json.dumps(res, indent=2)
+            if args.emit_json
+            else f"Compliance Bundle: {verdict} (signer={res.get('signer')})"
+        )
+        sys.stdout.write(out + "\n")
+        return 0 if res["valid"] else 1
 
     if args.db_dir is not None:
         report = await _run_against_db_dir(args.db_dir, args.anchor_path)
+        source: dict[str, Any] = {"mode": "db_dir"}
     else:
         report = await _run_against_http(
             args.records_url,
@@ -302,10 +322,14 @@ async def main_async(argv: list[str] | None = None) -> int:
             egress_url=args.egress_url,
             anchor_path=args.anchor_path,
         )
+        source = {"mode": "http", "records_url": args.records_url}
 
     if args.html is not None:
         args.html.parent.mkdir(parents=True, exist_ok=True)
         args.html.write_text(render_auditor_html(report), encoding="utf-8")
+
+    if args.bundle_out is not None:
+        write_signed_compliance_bundle(args.bundle_out, report, source=source)
 
     if args.emit_json:
         sys.stdout.write(json.dumps(report, indent=2) + "\n")
