@@ -293,6 +293,59 @@ async def test_python_signed_v1_and_v2_cards_verify_and_upload() -> None:
     assert list(v1_ext.skills.keys()) == ["freeze_card"]
     assert v1_ext.skills["freeze_card"].data_scope == ["card_token"]
 
+    # Tampered or unsigned Python AgentCards must fail signature verification
+    tampered_v1 = {**v1_card, "version": "9.9.9"}
+    assert verify_agent_card_signature(tampered_v1, pub_pem) is False
+    unsigned_v1 = {k: v for k, v in v1_card.items() if k != "signatures"}
+    assert verify_agent_card_signature(unsigned_v1, pub_pem) is False
+
+    # Recorded card vendor mirror fails closed on bad auth, unsupported skill, and missing token
+    from tests.conftest import a2a_send_rpc, asgi_client
+
+    mirror_app, _, mirror_calls = create_recorded_card_vendor_app(version="1.0.0")
+    async with asgi_client(mirror_app, "http://card-mirror") as mirror_client:
+        bad_auth = await mirror_client.post(
+            "/",
+            headers={"Authorization": "Bearer wrong-credential"},
+            json=a2a_send_rpc({"mode": "prepare", "skill": "freeze_card", "values": {}}),
+        )
+        assert bad_auth.status_code == 403
+
+        cred = load_egress_keys()["card_vendor_credential"]
+        bad_skill = await mirror_client.post(
+            "/",
+            headers={"Authorization": f"Bearer {cred}"},
+            json=a2a_send_rpc(
+                {
+                    "mode": "execute",
+                    "skill": "replace_card",
+                    "values": {"card_token": "tok_cc_4821", "mailing_address": "1 Elm St"},
+                }
+            ),
+        )
+        assert bad_skill.status_code == 200
+        assert (
+            bad_skill.json()["result"]["artifacts"][0]["parts"][0]["data"]["code"]
+            == "unsupported_skill"
+        )
+        bad_card = await mirror_client.post(
+            "/",
+            headers={"Authorization": f"Bearer {cred}"},
+            json=a2a_send_rpc(
+                {
+                    "mode": "prepare",
+                    "skill": "freeze_card",
+                    "values": {"card_token": "tok_unknown_9999"},
+                }
+            ),
+        )
+        assert bad_card.status_code == 200
+        assert (
+            bad_card.json()["result"]["artifacts"][0]["parts"][0]["data"]["code"]
+            == "card_not_found"
+        )
+        assert mirror_calls == []
+
     v2_card = build_python_signed_vendor_card("2")
     assert v2_card["version"] == "2.0.0"
     assert verify_agent_card_signature(v2_card, pub_pem) is True
@@ -353,5 +406,18 @@ async def test_typescript_signed_v1_and_v2_cards_verify_in_python() -> None:
         )
         assert entry_v2["status"] == "pending"
         assert entry_v2["card"]["version"] == "2.0.0"
+
+        # Tampered or stripped TypeScript-signed cards must fail Control Plane upload
+        tampered_ts_v2 = {**v2_card, "description": "Tampered external processor"}
+        assert verify_agent_card_signature(tampered_ts_v2, pub_pem) is False
+        with pytest.raises(ValueError, match="signature"):
+            await upload_vendor_card(
+                cp_store, card=tampered_ts_v2, staff_id="dana", request_id="req_ts_tampered"
+            )
+        unsigned_ts_v1 = {k: v for k, v in v1_card.items() if k != "signatures"}
+        with pytest.raises(ValueError, match="signature"):
+            await upload_vendor_card(
+                cp_store, card=unsigned_ts_v1, staff_id="dana", request_id="req_ts_unsigned"
+            )
         await cp_store.close()
     await rec_store.close()

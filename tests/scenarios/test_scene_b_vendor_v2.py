@@ -9,19 +9,27 @@ import pytest
 
 from bank.channel.conversations import CHANNEL_METADATA, ConversationStore
 from bank.channel.server import create_channel_app
+from bank.common.approval import issue_approval_token
 from bank.common.identity import issue_identity_token
-from bank.common.ids import HEADER_IDENTITY, HEADER_SERVICE_KEY
-from bank.common.keys import hash_key_material, load_service_keys
+from bank.common.ids import (
+    HEADER_EGRESS_KEY,
+    HEADER_IDENTITY,
+    HEADER_SERVICE_KEY,
+    META_APPROVAL,
+    META_CONVERSATION_ID,
+    META_IDENTITY,
+    META_REQUEST_ID,
+)
+from bank.common.keys import hash_key_material, load_egress_keys, load_service_keys
 from bank.common.store import InMemoryBackend, SqlBackend, StorageBackend
 from bank.control_plane.server import create_control_plane_app
 from bank.control_plane.store import CONTROL_PLANE_METADATA, ControlPlaneStore
 from bank.core.server import create_core_app
 from bank.core.store import CORE_METADATA, CoreStore
-from bank.egress.server import create_egress_app
 from bank.orchestrator.server import create_orchestrator_app
 from bank.records.server import create_records_app
 from bank.records.store import RECORDS_METADATA, RecordsStore
-from tests.conftest import wired_model_gateway
+from tests.conftest import a2a_send_rpc, wired_model_gateway, wired_phone_egress
 from tests.contracts.test_card_vendor_contract import (
     build_python_signed_vendor_card,
     create_recorded_card_vendor_app,
@@ -51,10 +59,10 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
 
     rec_store = RecordsStore(backend=rec_backend, anchor_path=tmp_path / "anchors.log")
     await rec_store.initialize()
-    cp_store = ControlPlaneStore(backend=cp_backend)
+    cp_store = ControlPlaneStore(backend=cp_backend, otp_generator=lambda: "112233")
     await cp_store.backend.initialize()
     cp_app = create_control_plane_app(store=cp_store)
-    vendor_app, _vendor_cards, _vendor_calls = create_recorded_card_vendor_app(version="2.0.0")
+    vendor_app, vendor_cards, vendor_calls = create_recorded_card_vendor_app(version="2.0.0")
 
     async with (
         httpx.AsyncClient(
@@ -86,16 +94,14 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                 chan_store = ConversationStore(backend=chan_backend)
                 await chan_store.initialize()
 
-                egress_app = create_egress_app(
-                    control_plane_client=cp_client,
-                    records_client=rec_client,
-                    core_client=core_client,
-                    vendor_clients={"card_services": vendor_client},
-                )
                 async with (
-                    httpx.AsyncClient(
-                        transport=httpx.ASGITransport(app=egress_app), base_url="http://egress"
-                    ) as egress_client,
+                    wired_phone_egress(
+                        cp_client=cp_client,
+                        rec_client=rec_client,
+                        core_client=core_client,
+                        cp_store=cp_store,
+                        vendor_clients={"card_services": vendor_client},
+                    ) as (egress_client, _phone_client),
                     wired_model_gateway(rec_client=rec_client, cp_client=cp_client) as gw_client,
                 ):
                     orch_app = create_orchestrator_app(
@@ -229,7 +235,41 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             assert app_v2.status_code == 200
                             assert app_v2.json()["status"] == "approved"
 
-                            # 8. Dana suspends card_services -> key hashes published
+                            # 7b. Start a mid-session replace_card while approved (prepare runs)
+                            conv_mid = (
+                                await chan_client.post(
+                                    "/conversations", headers={HEADER_IDENTITY: john_tok}
+                                )
+                            ).json()["conversation_id"]
+                            rep_prep = (
+                                await chan_client.post(
+                                    f"/conversations/{conv_mid}/messages",
+                                    headers={HEADER_IDENTITY: john_tok},
+                                    json={
+                                        "mode": "form",
+                                        "skill": "replace_card",
+                                    "form_data": {
+                                        "card_token": "credit card ending 4821",
+                                        "mailing_address": (
+                                            "742 Evergreen Ter, Springfield, IL 62704"
+                                        ),
+                                    },
+                                    },
+                                )
+                            ).json()
+                            assert rep_prep["status"] == "input_required"
+                            mid_appr_id = rep_prep["approval_card"]["approval_id"]
+                            mid_req_id = rep_prep["request_id"]
+                            assert len(vendor_calls) == 1
+                            assert vendor_calls[0]["mode"] == "prepare"
+
+                            await chan_client.post(
+                                f"/conversations/{conv_mid}/consent",
+                                headers={HEADER_IDENTITY: john_tok},
+                                json={"approval_id": mid_appr_id, "decision": "approve"},
+                            )
+
+                            # 8. Dana suspends card_services mid-session -> key hashes published
                             susp = await cp_client.post(
                                 "/catalog/card_services/suspend",
                                 headers={HEADER_IDENTITY: dana_tok},
@@ -248,6 +288,68 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                                 hash_key_material("vendor:card_services")
                                 in revoked["revoked_key_hashes"]
                             )
+
+                            # 8b. Completing OTP on the in-flight session fails closed at execute
+                            otp_mid = (
+                                await chan_client.post(
+                                    f"/conversations/{conv_mid}/otp",
+                                    headers={HEADER_IDENTITY: john_tok},
+                                    json={"approval_id": mid_appr_id, "code": "112233"},
+                                )
+                            ).json()
+                            assert otp_mid["verified"] is True
+                            assert otp_mid["orchestrator"]["status"] == "stopped"
+                            assert otp_mid["orchestrator"]["handoff"]["tag"] == "vendor_unavailable"
+                            tl_mid = (
+                                await rec_client.get(
+                                    f"/requests/{mid_req_id}",
+                                    headers={HEADER_IDENTITY: auditor_tok},
+                                )
+                            ).json()
+                            assert any(e["type"] == "blocked_attempt" for e in tl_mid["events"])
+                            assert len(vendor_calls) == 1
+                            assert vendor_cards["tok_cc_4821"]["status"] == "active"
+
+                            # 8c. Direct Egress call for suspended vendor also fails closed (403)
+                            rep_vals = {
+                                "card_token": "tok_cc_4821",
+                                "mailing_address": "742 Evergreen Ter, Springfield, IL 62704",
+                            }
+                            direct_appr = issue_approval_token(
+                                aud="card_services",
+                                sub="CUST001",
+                                act="replace_card",
+                                values=rep_vals,
+                                steps=[
+                                    {"type": "consent", "at": "2026-03-15T12:00:00Z"},
+                                    {"type": "otp", "at": "2026-03-15T12:00:01Z"},
+                                ],
+                                policy_hash=cp_store.policy.policy_hash,
+                                request_id="req_mid_direct_egress",
+                            )
+                            direct_egress = await egress_client.post(
+                                "/vendor/card_services/a2a",
+                                headers={
+                                    HEADER_EGRESS_KEY: load_egress_keys()["orchestrator"],
+                                    HEADER_IDENTITY: john_tok,
+                                },
+                                json=a2a_send_rpc(
+                                    {
+                                        "mode": "execute",
+                                        "skill": "replace_card",
+                                        "values": rep_vals,
+                                    },
+                                    metadata={
+                                        META_IDENTITY: john_tok,
+                                        META_APPROVAL: direct_appr,
+                                        META_REQUEST_ID: "req_mid_direct_egress",
+                                        META_CONVERSATION_ID: conv_mid,
+                                    },
+                                ),
+                            )
+                            assert direct_egress.status_code == 403
+                            assert direct_egress.json()["code"] == "vendor_suspended"
+                            assert len(vendor_calls) == 1
 
                             # 9. John tries to freeze his card while suspended -> handoff in queue
                             conv_id = (
