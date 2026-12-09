@@ -36,8 +36,16 @@ Independent black-box release gate for **Springfield Savings** (`15` local servi
   --label scale --mail-hold-impl go --scale-users 2000 --concurrency 8 \
   --out-dir /tmp/fs_sim_scale
 
-# 4. Render side-by-side Before vs. After HTML scorecard
+# 3c. Optional live Gemini Platform run (requires ADC; Gemini 3/4 use global location)
+GOOGLE_CLOUD_PROJECT=<your-gcp-project> VERTEXAI_PROJECT=<your-gcp-project> \
+FS_MODEL_LOCATION=global .venv/bin/python -B -m sim_users.run_simulation \
+  --label live --mail-hold-impl go --model-upstream vertex_ai/gemini-3.8-flash \
+  --out-dir /tmp/fs_sim_live
+
+# 4. Render side-by-side Before vs. After HTML scorecard (with optional scale/live rows)
 .venv/bin/python -B -m sim_users.run_simulation \
   --compare /tmp/fs_sim_before /tmp/fs_sim_after \
+  --scale-dir /tmp/fs_sim_scale \
+  --live-dir /tmp/fs_sim_live \
   --html-out /tmp/fs_sim_scorecard.html
 ```
