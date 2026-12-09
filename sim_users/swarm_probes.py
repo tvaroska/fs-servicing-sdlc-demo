@@ -236,7 +236,7 @@ async def run_wave4_ledger_and_security_probes(stack: RunningStack) -> SwarmWave
             await chan.post(
                 f"/conversations/{cid_otp}/messages",
                 headers={HEADER_IDENTITY: tok_bob},
-                json={"message": "Please update my address to 500 Oak St"},
+                json={"message": "Please update my address to 500 Oak St, Springfield, IL 62704"},
             )
         ).json()
         if "apartment" in str(m1.get("response", "")).lower():

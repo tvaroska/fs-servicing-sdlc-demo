@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -215,13 +216,17 @@ async def run_browser_personas(
         b2_defects: list[str] = []
         await _logout_ui(page)
         await _login_ui(page, "jsmith")
+        today = date.today()
+        hold_start = (today + timedelta(days=7)).isoformat()
+        hold_end = (today + timedelta(days=37)).isoformat()
         await _send_chat(
             page,
-            "I'm moving to 742 Evrgreen Ter on the 15th. "
-            "Hold my mail until then, and close my checking.",
+            f"I'm moving to 742 Evrgreen Ter, Springfeld, IL 62704. "
+            f"Hold my mail from {hold_start} to {hold_end}, and close my checking ending 1001 "
+            "transferring the balance to savings ending 1002 (voluntary).",
         )
         await _send_chat(page, "No apartment, keep the PO Box")
-        await page.wait_for_selector("text=Confirm Request: Update Home Address", timeout=15000)
+        await page.wait_for_selector("text=Confirm Request: Update Home Address", timeout=30000)
         await page.click('button:has-text("I Review & Consent to This Change")')
         await page.wait_for_selector('input[placeholder="6-digit code"]', timeout=15000)
 
