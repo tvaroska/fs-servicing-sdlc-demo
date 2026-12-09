@@ -87,13 +87,34 @@ def _scale_section_html(
         rows.append(_extra_run_row("High-Volume Scale Fleet", scale))
     if not rows:
         return ""
+    if live and scale:
+        heading = "5. Live Model &amp; High-Volume Scale Proofs (Go mail_hold)"
+        subtitle = (
+            "Same 15-service stack executed against live Gemini Platform inference and "
+            "high-volume concurrent fleets with zero application code changes:"
+        )
+    elif live:
+        heading = "5. Live Model Rehearsal Proof (Go mail_hold)"
+        subtitle = (
+            "Same 15-service stack executed against live Gemini Platform inference "
+            "with zero application code changes:"
+        )
+    elif scale:
+        heading = (
+            f"5. High-Volume Scale Proof ({scale.get('total_journeys', 0)} End-User Journeys "
+            "&bull; Go mail_hold)"
+        )
+        subtitle = (
+            f"Same 15-service stack scaled via <code>--scale-users {scale.get('scale_users', 0)}"
+            "</code> (deterministic <code>scripted/fs-default</code> model; zero application "
+            "code changes):"
+        )
+    else:
+        return ""
     return f"""
   <section class="card">
-    <h2>5. Live Model &amp; High-Volume Scale Proofs (Go mail_hold)</h2>
-    <p class="sub">
-      Same 15-service stack executed against live Gemini Platform inference and high-volume
-      concurrent fleets with zero application code changes:
-    </p>
+    <h2>{heading}</h2>
+    <p class="sub">{subtitle}</p>
     <table style="margin-top:10px">
       <thead>
         <tr>
