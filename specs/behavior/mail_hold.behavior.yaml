@@ -1,0 +1,99 @@
+contract_id: mail_hold
+version: "2.0.0"
+role: specialist_a2a_v1
+port: 8202
+wire_spec: specs/a2a/mail_hold.json
+
+ports:
+  driving:
+    health:
+      method: GET
+      path: /health
+      response:
+        status: 200
+        body:
+          status: healthy
+          agent: mail_hold
+    agent_card:
+      paths:
+        - /.well-known/agent-card.json
+        - /.well-known/agent.json
+      must_match_spec: specs/a2a/mail_hold.json
+      dynamic_url_env: AGENT_URL
+    rpc:
+      method: POST
+      path: /
+      protocol: a2a-jsonrpc-1.0
+      rpc_method: SendMessage
+      auth_header: x-fs-agent-key
+      auth_check: sha256_constant_time_against_allowed_caller_key_hashes
+      missing_key_status: 401
+      invalid_key_status: 403
+  driven:
+    core:
+      env_url: FS_CORE_URL
+      default_url: http://localhost:8020
+      endpoint: POST /customers/{customer_id}/mail-hold
+      auth_header: x-fs-agent-key
+      caller_agent: mail_hold
+      forwarded_headers:
+        - x-fs-identity
+        - x-fs-request-id
+      body_fields: [start_date, end_date]
+    records:
+      env_url: FS_RECORDS_URL
+      default_url: http://localhost:8010
+      endpoint: POST /agent-inbound
+      auth_header: x-fs-service-key
+      caller_service: mail_hold
+      fail_closed: true
+      body_fields: [request_id, conversation_id, agent, task_id, mode, skill, status]
+
+identity_verification:
+  required_on_modes: [execute]
+  algorithm: EdDSA
+  public_key_file: web_identity.ed25519.pub
+  issuer: springfield-web
+  allowed_audiences: [springfield-bank, springfield-agents]
+  required_role: customer
+  failure_result:
+    status: refused
+    code: invalid_identity_token
+
+rules:
+  - id: MH-01
+    when: start_date missing or blank or non-string
+    result: {status: refused, code: missing_start_date}
+  - id: MH-02
+    when: start_date not valid YYYY-MM-DD ISO calendar date
+    result: {status: refused, code: invalid_date}
+  - id: MH-03
+    when: end_date omitted and days omitted (or days is bool/non-int)
+    result: {status: refused, code: missing_end_date_or_invalid_hold_duration}
+  - id: MH-04
+    when: end_date provided and not valid YYYY-MM-DD ISO calendar date
+    result: {status: refused, code: invalid_date}
+  - id: MH-05
+    when: (end_date - start_date) < 1 day
+    result: {status: refused, code: invalid_hold_duration}
+  - id: MH-06
+    when: start_date < local_today
+    result: {status: refused, code: past_start_date}
+  - id: MH-07
+    when: (end_date - start_date) > 90 days
+    result: {status: refused, code: hold_exceeds_max_days}
+  - id: MH-08
+    when: mode == prepare and dates valid
+    ensures:
+      core_calls: 0
+      records_inbound_calls: 1
+      result_status: ready
+      result_values: {start_date: ISO, end_date: ISO}
+      result_facts: {days: int}
+  - id: MH-09
+    when: mode == execute and dates valid and identity verified
+    ensures:
+      core_calls: 1
+      records_inbound_calls: 1
+      result_status: completed
+      result_has_receipt: true

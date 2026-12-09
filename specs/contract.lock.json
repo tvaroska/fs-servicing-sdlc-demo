@@ -1,0 +1,23 @@
+{
+  "bundle_sha256": "45f17156d672c74393167a9902b98fd926d382d1e67338cd2f8abebf34850300",
+  "contracts": {
+    "specs/a2a/address_change.json": "d702773410a28abb2387cb2ec61d047b7389c7f1df3f14d835f7b744b3669b13",
+    "specs/a2a/card_services_v1.json": "cc8ce0390703de9a3f84010b49c7189fd29fd3835fa1ed2671fb6747d96dfc0f",
+    "specs/a2a/card_services_v2.json": "3cabe9dce9f3dea629ab5fd6aa6e0e94a97674d0fb93ac98085985f1400449dd",
+    "specs/a2a/close_account.json": "24d05da66a156857dfbcb27e578a59a3c343484ac6e523f18c361af63675ee7f",
+    "specs/a2a/mail_hold.json": "8615c4526108bbad5b7e65114849ef25a2f3f0027fff3a7d614a29dd11ca854f",
+    "specs/a2a/open_account.json": "77d654cf848a6a72a006c54b961a6274f4003ffc9723dab38032318edc9978c2",
+    "specs/a2a/orchestrator.json": "077d9a5fffedeae8c1d36f6df7b82185b308aed8fb6b6aedfb9d8a3649cb8ed5",
+    "specs/ast.rules.yaml": "e346cd61ba7b08d5ea2309a188808b05c80faca307c887b79f02d783b3d3cb40",
+    "specs/behavior/core_ledger.behavior.yaml": "2413a91ec917f38053463748181abe10a6b993919f92a87c7604ef6b2557dab4",
+    "specs/behavior/egress_vendor.behavior.yaml": "5edf7febd246f0661ae4ab2c1eaaee539a9641b1db3b718b1c7348dcc1bb4e64",
+    "specs/behavior/mail_hold.behavior.yaml": "08c965f248467ec6497dc4800db5e8b9b804a523ab1ab41754e9fc9326d1caa1",
+    "specs/behavior/ui_consent.ui.yaml": "1e1571da789a2a6ff0c37be2a61ba9a8d65e25f91a29119af5da5206967604ac",
+    "specs/openapi/channel.json": "9f8bca8dadd1f733f23ebd296ab20326e7649a65709d9a7b02b4e1daa1a46cdf",
+    "specs/openapi/control_plane.json": "93f832d6f49f7ce82d03c4577823da24ee7ccd1215b939363a5ece5e88770d1a",
+    "specs/openapi/core.json": "b497a02be7d7d6c88815fb038d77a7832e79dc1e9da536cc423f24f272063e5c",
+    "specs/openapi/egress.json": "80e58065dd47954ca40f944ac6e6345d5c392ee5821218bd114914b9909ddc93",
+    "specs/openapi/records.json": "b43d61b6333d0f56f3a9f65c84fa2db4588894308fa5454627905dd10fe39228"
+  },
+  "schema_version": "1.0.0"
+}

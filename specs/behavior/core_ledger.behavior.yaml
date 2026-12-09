@@ -1,0 +1,35 @@
+contract_id: core_ledger
+version: "1.1.0"
+role: core_banking_and_records_invariants
+services: [core, control_plane, channel, records]
+
+invariants:
+  - id: LEDGER-01
+    defect_ref: AC-1
+    title: Atomic outbox claim and strict 1:1 core-receipt-to-ledger-event bijection
+    requires:
+      - flush_outbox claims pending rows inside a DB transaction with a lease token before HTTP delivery
+      - failed or cancelled deliveries release the claim for retry without duplicating delivered rows
+      - bank/records receipt ingestion is idempotent on receipt_id or auditor fails on duplicate receipt_id counts
+    ensures:
+      - Under N >= 10 concurrent mutations, count(records.events where type == 'receipt' and receipt_id == r) == 1 for every core receipt r
+      - auditor_check returns logs_agree=false and passed=false whenever any receipt_id appears more than once
+
+  - id: LEDGER-02
+    defect_ref: AC-17
+    title: Self-transfer refusal and strict Decimal balance conservation
+    requires:
+      - _transfer_balances_in_tx refuses src_id == dst_id with HTTP 400 (code: self_transfer_not_allowed)
+    ensures:
+      - Sum of open account balances before and after any transfer or compensation is conserved to 0.01 Decimal precision
+      - No money can be minted via transfer(A -> A) or compensate_transfer(A -> A)
+
+  - id: LEDGER-03
+    defect_ref: AC-4
+    title: Mandatory canonical values_hash binding on customer consent
+    requires:
+      - channel POST /conversations/{id}/consent requires non-empty values_hash (HTTP 422 when omitted)
+      - control_plane POST /approvals/{id}/consent requires non-empty values_hash (HTTP 422 when omitted)
+      - record_customer_consent rejects missing or mismatched values_hash against approval.values_hash (HTTP 400)
+    ensures:
+      - Customer cannot approve mutated or stale values without matching the exact canonical SHA-256 hash

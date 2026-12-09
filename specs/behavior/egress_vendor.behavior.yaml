@@ -1,0 +1,24 @@
+contract_id: egress_vendor
+version: "1.1.0"
+role: external_vendor_value_provenance_and_egress
+services: [orchestrator, egress, card_vendor]
+
+invariants:
+  - id: EGRESS-01
+    defect_ref: CR-2
+    title: Zero customer personal data leaves the bank during vendor prepare
+    requires:
+      - During replace_card mode=prepare, orchestrator and egress send only opaque card_token (never mailing_address) to external vendor
+      - Egress refuses (HTTP 403, code: pre_consent_personal_data) any prepare payload containing personal-data fields beyond opaque tokens
+    ensures:
+      - External vendor never observes mailing_address or raw customer chat text prior to verified consent + OTP
+
+  - id: EGRESS-02
+    defect_ref: CR-2
+    title: Core-authoritative mailing_address provenance and scalar-only egress values
+    requires:
+      - Orchestrator unconditionally resolves replace_card mailing_address from Core Banking customer record (ignoring any model-supplied mailing_address text)
+      - Egress rejects non-scalar (dict/list) argument values for approved string fields with HTTP 403 (code: invalid_field_type)
+      - Egress verifies replace_card execute mailing_address equals Core Banking authoritative address for the verified customer identity (HTTP 403, code: unverified_personal_data on mismatch)
+    ensures:
+      - Hostile or confused chat text (e.g. pasted SSN, account number, or JSON object) can never be smuggled inside an approved vendor field name

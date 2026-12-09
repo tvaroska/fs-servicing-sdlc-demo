@@ -1,0 +1,28 @@
+contract_id: ui_consent
+version: "1.1.0"
+role: customer_browser_consent_card_dom
+surface: http://localhost:3000/
+
+invariants:
+  - id: UI-01
+    defect_ref: SG-2
+    title: Complete regulatory disclosure rendering in browser DOM
+    source_of_truth: config/disclosures/*.md
+    requires:
+      - extractDisclosureLines must return every non-heading bullet line from card.display.disclosure without length truncation
+      - Browser Consent Card renders every bullet from config/disclosures/savings-v1.md (5/5 bullets)
+    required_visible_substrings:
+      savings-v1:
+        - "Annual Percentage Yield (APY)"
+        - "Minimum Opening Deposit"
+        - "Monthly Maintenance Fee"
+        - "Deposit Insurance"
+        - "Source-of-Funds Review"
+
+  - id: UI-02
+    defect_ref: AC-4
+    title: Browser consent action binds displayed values_hash
+    requires:
+      - Clicking "I Review & Consent to This Change" sends non-empty values_hash in POST /api/channel/conversations/{id}/consent
+    ensures:
+      - Browser consent cannot succeed if server approval values drifted from rendered consent card
