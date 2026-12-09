@@ -10,10 +10,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -42,7 +43,9 @@ class RunningStack:
             except subprocess.TimeoutExpired:
                 self._card_vendor_proc.kill()
         node_bin = shutil.which("node", path=self.env.get("PATH"))
-        tsx_cli = REPO_ROOT / "vendor" / "card_services" / "node_modules" / "tsx" / "dist" / "cli.mjs"
+        tsx_cli = (
+            REPO_ROOT / "vendor" / "card_services" / "node_modules" / "tsx" / "dist" / "cli.mjs"
+        )
         if not node_bin or not tsx_cli.is_file():
             msg = "Node.js and vendor/card_services tsx are required"
             raise RuntimeError(msg)
@@ -54,7 +57,7 @@ class RunningStack:
             "PORT": "8411",
             "CARD_AGENT_VERSION": "2",
             "CARD_AGENT_URL": "http://localhost:8401",
-            "FS_CARD_VENDOR_STORE_PATH": str(self.card_store_path),
+            "CARD_STORE_PATH": str(self.card_store_path),
         }
         proc = subprocess.Popen(
             [node_bin, str(tsx_cli), "src/server.ts"],
@@ -116,7 +119,12 @@ def _ensure_go_mail_hold_built(env: dict[str, str]) -> Path:
         if not go_bin:
             msg = "Go toolchain not found on PATH for --mail-hold-impl go"
             raise RuntimeError(msg)
-        subprocess.run([go_bin, "build", "-o", "mail_hold_go", "."], cwd=str(go_dir), env=env, check=True)
+        subprocess.run(
+            [go_bin, "build", "-o", "mail_hold_go", "."],
+            cwd=str(go_dir),
+            env=env,
+            check=True,
+        )
     return bin_path
 
 
@@ -165,7 +173,8 @@ def launch_full_stack(
         "PYTHONDONTWRITEBYTECODE": "1",
         "FS_SECRETS_DIR": str(secrets_dir),
         "FS_LOGS_DIR": str(logs_dir),
-        "FS_ANCHORS_PATH": str(anchor_path),
+        "FS_ANCHOR_LOG": str(anchor_path),
+        "FS_ANCHOR_PATH": str(anchor_path),
         "FS_RECORDS_URL": "http://127.0.0.1:8010",
         "FS_CONTROL_PLANE_URL": "http://127.0.0.1:8000",
         "FS_CORE_URL": "http://127.0.0.1:8020",
@@ -187,7 +196,8 @@ def launch_full_stack(
         "FS_CORE_DB_URL": f"sqlite+aiosqlite:///{db_dir / 'core.db'}",
         "FS_CHANNEL_DB_URL": f"sqlite+aiosqlite:///{db_dir / 'channel.db'}",
         "FS_EGRESS_DB_URL": f"sqlite+aiosqlite:///{db_dir / 'egress.db'}",
-        "FS_CARD_VENDOR_STORE_PATH": str(card_store_path),
+        "CARD_STORE_PATH": str(card_store_path),
+        "OTEL_EXPORTER": "none",
         "NEXT_PUBLIC_PHONE_SIM_URL": "http://localhost:8402",
         "SESSION_SECRET": secrets.token_hex(32),
     }
@@ -225,19 +235,32 @@ def launch_full_stack(
         return proc, log_path
 
     try:
-        _, l_rec = _spawn("records", [py_bin, "-B", "-m", "bank.records.server"], extra_env={"PORT": "8010"})
+        _, l_rec = _spawn(
+            "records",
+            [py_bin, "-B", "-m", "bank.records.server"],
+            extra_env={"PORT": "8010"},
+        )
         wait_http_ok("http://127.0.0.1:8010/health", log_file=l_rec)
 
-        _, l_cp = _spawn("control-plane", [py_bin, "-B", "-m", "bank.control_plane.server"], extra_env={"PORT": "8000"})
+        _, l_cp = _spawn(
+            "control-plane",
+            [py_bin, "-B", "-m", "bank.control_plane.server"],
+            extra_env={"PORT": "8000"},
+        )
         wait_http_ok("http://127.0.0.1:8000/health", log_file=l_cp)
 
-        _, l_core = _spawn("core", [py_bin, "-B", "-m", "bank.core.server"], extra_env={"PORT": "8020"})
+        _, l_core = _spawn(
+            "core",
+            [py_bin, "-B", "-m", "bank.core.server"],
+            extra_env={"PORT": "8020"},
+        )
         wait_http_ok("http://127.0.0.1:8020/health", log_file=l_core)
 
         litellm_bin = str(REPO_ROOT / ".venv" / "bin" / "litellm")
+        mg_cfg = str(REPO_ROOT / "model_gateway" / "config.yaml")
         _, l_mg = _spawn(
             "model-gateway",
-            [litellm_bin, "--config", str(REPO_ROOT / "model_gateway" / "config.yaml"), "--port", "4000"],
+            [litellm_bin, "--config", mg_cfg, "--port", "4000"],
             extra_env={"PORT": "4000"},
         )
         wait_http_ok("http://127.0.0.1:4000/health/liveliness", log_file=l_mg)
@@ -246,7 +269,11 @@ def launch_full_stack(
             "card-vendor",
             [node_bin, str(tsx_cli), "src/server.ts"],
             cwd=REPO_ROOT / "vendor" / "card_services",
-            extra_env={"PORT": "8411", "CARD_AGENT_VERSION": "1", "CARD_AGENT_URL": "http://localhost:8401"},
+            extra_env={
+                "PORT": "8411",
+                "CARD_AGENT_VERSION": "1",
+                "CARD_AGENT_URL": "http://localhost:8401",
+            },
         )
         wait_http_ok("http://127.0.0.1:8411/health", log_file=l_cv)
 
@@ -267,7 +294,11 @@ def launch_full_stack(
         )
         wait_http_ok("http://127.0.0.1:8401/health", log_file=l_tap)
 
-        _, l_ph = _spawn("phone-simulator", [py_bin, "-B", "-m", "vendor.phone_simulator.server"], extra_env={"PORT": "8402"})
+        _, l_ph = _spawn(
+            "phone-simulator",
+            [py_bin, "-B", "-m", "vendor.phone_simulator.server"],
+            extra_env={"PORT": "8402"},
+        )
         wait_http_ok("http://127.0.0.1:8402/health", log_file=l_ph)
 
         subprocess.run(
@@ -288,15 +319,39 @@ def launch_full_stack(
             stdout=subprocess.DEVNULL,
         )
 
-        _, l_addr = _spawn("address-change", [py_bin, "-B", "-m", "specialists.address_change.server"], extra_env={"PORT": "8201"})
+        _, l_addr = _spawn(
+            "address-change",
+            [py_bin, "-B", "-m", "specialists.address_change.server"],
+            extra_env={"PORT": "8201"},
+        )
         if mail_hold_impl == "go":
             go_bin = _ensure_go_mail_hold_built(env)
-            _, l_mail = _spawn("mail-hold-go", [str(go_bin)], extra_env={"PORT": "8202", "AGENT_URL": "http://localhost:8202"})
+            _, l_mail = _spawn(
+                "mail-hold-go",
+                [str(go_bin)],
+                extra_env={"PORT": "8202", "AGENT_URL": "http://localhost:8202"},
+            )
         else:
-            _, l_mail = _spawn("mail-hold", [py_bin, "-B", "-m", "specialists.mail_hold.server"], extra_env={"PORT": "8202"})
-        _, l_open = _spawn("open-account", [py_bin, "-B", "-m", "specialists.open_account.server"], extra_env={"PORT": "8203"})
-        _, l_close = _spawn("close-account", [py_bin, "-B", "-m", "specialists.close_account.server"], extra_env={"PORT": "8204"})
-        _, l_egr = _spawn("egress", [py_bin, "-B", "-m", "bank.egress.server"], extra_env={"PORT": "8030"})
+            _, l_mail = _spawn(
+                "mail-hold",
+                [py_bin, "-B", "-m", "specialists.mail_hold.server"],
+                extra_env={"PORT": "8202"},
+            )
+        _, l_open = _spawn(
+            "open-account",
+            [py_bin, "-B", "-m", "specialists.open_account.server"],
+            extra_env={"PORT": "8203"},
+        )
+        _, l_close = _spawn(
+            "close-account",
+            [py_bin, "-B", "-m", "specialists.close_account.server"],
+            extra_env={"PORT": "8204"},
+        )
+        _, l_egr = _spawn(
+            "egress",
+            [py_bin, "-B", "-m", "bank.egress.server"],
+            extra_env={"PORT": "8030"},
+        )
 
         wait_http_ok("http://127.0.0.1:8201/health", log_file=l_addr)
         wait_http_ok("http://127.0.0.1:8202/health", log_file=l_mail)
@@ -304,13 +359,25 @@ def launch_full_stack(
         wait_http_ok("http://127.0.0.1:8204/health", log_file=l_close)
         wait_http_ok("http://127.0.0.1:8030/health", log_file=l_egr)
 
-        _, l_orch = _spawn("orchestrator", [py_bin, "-B", "-m", "bank.orchestrator.server"], extra_env={"PORT": "8100"})
+        _, l_orch = _spawn(
+            "orchestrator",
+            [py_bin, "-B", "-m", "bank.orchestrator.server"],
+            extra_env={"PORT": "8100"},
+        )
         wait_http_ok("http://127.0.0.1:8100/health", log_file=l_orch)
 
-        _, l_chan = _spawn("channel", [py_bin, "-B", "-m", "bank.channel.server"], extra_env={"PORT": "8300"})
+        _, l_chan = _spawn(
+            "channel",
+            [py_bin, "-B", "-m", "bank.channel.server"],
+            extra_env={"PORT": "8300"},
+        )
         wait_http_ok("http://127.0.0.1:8300/health", log_file=l_chan)
 
-        _, l_ui = _spawn("ui", [npm_bin, "run", "start", "--", "-p", "3000"], cwd=REPO_ROOT / "ui")
+        _, l_ui = _spawn(
+            "ui",
+            [npm_bin, "run", "start", "--", "-p", "3000"],
+            cwd=REPO_ROOT / "ui",
+        )
         wait_http_ok("http://127.0.0.1:3000/login", log_file=l_ui)
 
         yield RunningStack(

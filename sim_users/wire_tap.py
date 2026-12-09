@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,7 +41,7 @@ class _WireTapServer(ThreadingHTTPServer):
 class _WireTapHandler(BaseHTTPRequestHandler):
     server: _WireTapServer
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
     def _forward(self) -> None:
@@ -57,7 +58,7 @@ class _WireTapHandler(BaseHTTPRequestHandler):
         if raw_body:
             try:
                 parsed_body = json.loads(raw_body.decode("utf-8"))
-            except Exception:
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 parsed_body = raw_body.decode("utf-8", errors="replace")
 
         if self.command == "POST":
@@ -90,7 +91,13 @@ class _WireTapHandler(BaseHTTPRequestHandler):
 
         self.send_response(resp.status_code)
         for k, v in resp.headers.items():
-            if k.lower() in {"transfer-encoding", "connection", "content-encoding", "content-length"}:
+            hop_headers = {
+                "transfer-encoding",
+                "connection",
+                "content-encoding",
+                "content-length",
+            }
+            if k.lower() in hop_headers:
                 continue
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(resp.content)))
@@ -110,8 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--upstream", default=os.getenv("WIRE_TAP_UPSTREAM", "http://127.0.0.1:8411")
     )
+    default_capture = str(Path(tempfile.gettempdir()) / "vendor_wire.jsonl")
     parser.add_argument(
-        "--capture-file", default=os.getenv("WIRE_TAP_CAPTURE_FILE", "/tmp/vendor_wire.jsonl")
+        "--capture-file", default=os.getenv("WIRE_TAP_CAPTURE_FILE", default_capture)
     )
     args = parser.parse_args(argv)
     capture_path = Path(args.capture_file)

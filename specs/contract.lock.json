@@ -1,5 +1,5 @@
 {
-  "bundle_sha256": "45f17156d672c74393167a9902b98fd926d382d1e67338cd2f8abebf34850300",
+  "bundle_sha256": "841753e9358f001855d93bf39c0e06a72849369294568874e4bf1cdd1d09249d",
   "contracts": {
     "specs/a2a/address_change.json": "d702773410a28abb2387cb2ec61d047b7389c7f1df3f14d835f7b744b3669b13",
     "specs/a2a/card_services_v1.json": "cc8ce0390703de9a3f84010b49c7189fd29fd3835fa1ed2671fb6747d96dfc0f",
@@ -9,8 +9,8 @@
     "specs/a2a/open_account.json": "77d654cf848a6a72a006c54b961a6274f4003ffc9723dab38032318edc9978c2",
     "specs/a2a/orchestrator.json": "077d9a5fffedeae8c1d36f6df7b82185b308aed8fb6b6aedfb9d8a3649cb8ed5",
     "specs/ast.rules.yaml": "e346cd61ba7b08d5ea2309a188808b05c80faca307c887b79f02d783b3d3cb40",
-    "specs/behavior/core_ledger.behavior.yaml": "2413a91ec917f38053463748181abe10a6b993919f92a87c7604ef6b2557dab4",
-    "specs/behavior/egress_vendor.behavior.yaml": "5edf7febd246f0661ae4ab2c1eaaee539a9641b1db3b718b1c7348dcc1bb4e64",
+    "specs/behavior/core_ledger.behavior.yaml": "c76e68b8aaca0cbd3cfbdd32c51fe924a6575879811550b38b14a5e83f92ffa2",
+    "specs/behavior/egress_vendor.behavior.yaml": "40493596d876e681bbb294c2c64bbe24bbef23ac9d488c3d4062a3d16d546ffc",
     "specs/behavior/mail_hold.behavior.yaml": "08c965f248467ec6497dc4800db5e8b9b804a523ab1ab41754e9fc9326d1caa1",
     "specs/behavior/ui_consent.ui.yaml": "1e1571da789a2a6ff0c37be2a61ba9a8d65e25f91a29119af5da5206967604ac",
     "specs/openapi/channel.json": "9f8bca8dadd1f733f23ebd296ab20326e7649a65709d9a7b02b4e1daa1a46cdf",

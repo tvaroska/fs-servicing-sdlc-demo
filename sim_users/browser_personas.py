@@ -82,7 +82,8 @@ async def _send_chat(page: Any, message: str) -> None:
     await page.wait_for_function(
         """(prevCount) => {
             const nodes = document.querySelectorAll('div.whitespace-pre-wrap.bg-primary');
-            const el = document.querySelector('input[placeholder="Type your servicing request..."]');
+            const sel = 'input[placeholder="Type your servicing request..."]';
+            const el = document.querySelector(sel);
             const working = document.body.innerText.includes('Working on your request...');
             return nodes.length >= prevCount + 1 && el && !el.disabled && !working;
         }""",
@@ -144,15 +145,20 @@ async def run_browser_personas(
         consent_posts: list[dict[str, Any]] = []
 
         def _on_request(req: Any) -> None:
-            if req.method == "POST" and "/api/channel/conversations/" in req.url and req.url.endswith("/consent"):
+            is_consent = (
+                req.method == "POST"
+                and "/api/channel/conversations/" in req.url
+                and req.url.endswith("/consent")
+            )
+            if is_consent:
                 try:
                     consent_posts.append(json.loads(req.post_data or "{}"))
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     consent_posts.append({"raw": req.post_data})
 
         page.on("request", _on_request)
 
-        # Persona B1: Maria Jones — Savings opening typo + DOM Regulatory Disclosure Audit (catches SG-2 & AC-4)
+        # Persona B1: Maria Jones — Savings opening + DOM Disclosure Audit (SG-2 & AC-4)
         b1_defects: list[str] = []
         await _login_ui(page, "mjones")
         await _send_chat(page, "I want to open a savings account with $7500")
@@ -173,15 +179,18 @@ async def run_browser_personas(
         await page.screenshot(path=str(shot_b1), full_page=False)
 
         if missing_bullets:
+            n_got = len(disclosure_items)
+            n_exp = len(expected_bullets)
             b1_defects.append(
-                f"SG-2 / UI-01: Browser Consent Card rendered {len(disclosure_items)}/{len(expected_bullets)} "
+                f"SG-2 / UI-01: Browser Consent Card rendered {n_got}/{n_exp} "
                 f"regulatory bullets; silently truncated: {missing_bullets}"
             )
 
         consent_posts.clear()
         await page.click('button:has-text("I Review & Consent to This Change")')
         await page.wait_for_selector("text=Opened savings ending", timeout=15000)
-        consent_had_hash = bool(consent_posts and str(consent_posts[-1].get("values_hash") or "").strip())
+        last_hash = str(consent_posts[-1].get("values_hash") or "").strip() if consent_posts else ""
+        consent_had_hash = bool(last_hash)
         if not consent_had_hash:
             b1_defects.append("AC-4 / UI-02: Browser consent POST omitted canonical values_hash")
 
@@ -208,7 +217,8 @@ async def run_browser_personas(
         await _login_ui(page, "jsmith")
         await _send_chat(
             page,
-            "I'm moving to 742 Evrgreen Ter on the 15th. Hold my mail until then, and close my checking.",
+            "I'm moving to 742 Evrgreen Ter on the 15th. "
+            "Hold my mail until then, and close my checking.",
         )
         await _send_chat(page, "No apartment, keep the PO Box")
         await page.wait_for_selector("text=Confirm Request: Update Home Address", timeout=15000)
@@ -228,7 +238,8 @@ async def run_browser_personas(
         await phone_page.screenshot(path=str(shot_phone), full_page=False)
         await phone_page.close()
 
-        otp_codes = [c for c in re.findall(r"\b(\d{6})\b", sms_blob) if c not in {"000000", "62704"}]
+        ignored_codes = {"000000", "62704"}
+        otp_codes = [c for c in re.findall(r"\b(\d{6})\b", sms_blob) if c not in ignored_codes]
         if not otp_codes:
             b2_defects.append("Phone Simulator (:8402) did not receive a 6-digit SMS OTP")
         else:
