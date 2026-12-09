@@ -88,7 +88,7 @@ async def _send_chat(page: Any, message: str) -> None:
             return nodes.length >= prevCount + 1 && el && !el.disabled && !working;
         }""",
         arg=prev,
-        timeout=25000,
+        timeout=60000,
     )
 
 

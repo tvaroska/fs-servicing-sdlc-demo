@@ -42,7 +42,7 @@ async def _run_wave1_benign_fleet(stack: RunningStack) -> SwarmWaveResult:
     total = 0
 
     async with httpx.AsyncClient(
-        base_url="http://127.0.0.1:8300", timeout=25.0, trust_env=False
+        base_url="http://127.0.0.1:8300", timeout=60.0, trust_env=False
     ) as chan:
         # 6 form card freezes (0 model calls): 4 valid CUST001 + 2 cross-customer refusals
         form_freeze_cases: list[tuple[str, str, bool]] = [

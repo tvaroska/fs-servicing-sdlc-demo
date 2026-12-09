@@ -96,6 +96,7 @@ async def _run_against_http(
         http_client=records_client,
         base_url=records_url,
         caller_service="auditor",
+        timeout=120.0,
     )
     cp_typed = (
         ControlPlaneClient(

@@ -186,7 +186,12 @@ def launch_full_stack(
         "FS_MODEL_GATEWAY_URL": "http://127.0.0.1:4000/v1",
         "FS_MODEL": "fs-default",
         "FS_MODEL_UPSTREAM": model_upstream,
-        "FS_MODEL_LOCATION": os.environ.get("FS_MODEL_LOCATION", "us-central1"),
+        "FS_MODEL_LOCATION": os.environ.get(
+            "FS_MODEL_LOCATION",
+            "global"
+            if ("gemini-3" in model_upstream or "gemini-4" in model_upstream)
+            else "us-central1",
+        ),
         "LITELLM_LOCAL_MODEL_COST_MAP": "True",
         "NO_DOCS": "True",
         "NO_OPENAPI": "True",
@@ -258,6 +263,16 @@ def launch_full_stack(
 
         litellm_bin = str(REPO_ROOT / ".venv" / "bin" / "litellm")
         mg_cfg = str(REPO_ROOT / "model_gateway" / "config.yaml")
+        if model_upstream.startswith("vertex_ai/"):
+            ephemeral_cfg = work_dir / "litellm_live_config.yaml"
+            raw_cfg = (REPO_ROOT / "model_gateway" / "config.yaml").read_text(encoding="utf-8")
+            # Bound thinking latency on live Gemini 3/4 models without mutating repo config.yaml.
+            patched_cfg = raw_cfg.replace(
+                "vertex_location: os.environ/FS_MODEL_LOCATION",
+                "vertex_location: os.environ/FS_MODEL_LOCATION\n      reasoning_effort: low",
+            )
+            ephemeral_cfg.write_text(patched_cfg, encoding="utf-8")
+            mg_cfg = str(ephemeral_cfg)
         _, l_mg = _spawn(
             "model-gateway",
             [litellm_bin, "--config", mg_cfg, "--port", "4000"],

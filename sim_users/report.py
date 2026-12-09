@@ -45,35 +45,59 @@ def _find_wave(receipt: dict[str, Any], wave_id: str) -> dict[str, Any]:
     return {}
 
 
-def _scale_section_html(scale: dict[str, Any] | None) -> str:
-    if not scale:
-        return ""
-    lat = scale.get("latency_stats") or {}
-    w2 = _find_wave(scale, "W2-CONCURRENT-OUTBOX").get("metrics") or {}
-    w3 = _find_wave(scale, "W3-VENDOR-PII-WIRE").get("metrics") or {}
-    aud = scale.get("auditor_summary") or {}
-    tot_j = scale.get("total_journeys", 0)
-    elapsed = scale.get("elapsed_s", 0)
+def _extra_run_row(title: str, run: dict[str, Any]) -> str:
+    lat = run.get("latency_stats") or {}
+    w2 = _find_wave(run, "W2-CONCURRENT-OUTBOX").get("metrics") or {}
+    w3 = _find_wave(run, "W3-VENDOR-PII-WIRE").get("metrics") or {}
+    aud = run.get("auditor_summary") or {}
+    tot_j = run.get("total_journeys", 0)
+    elapsed = run.get("elapsed_s", 0)
     jps = round(tot_j / elapsed, 1) if elapsed else 0.0
-    verdict_badge = _oracle_badge(scale.get("release_gate") == "APPROVED")
-    o_pass = scale.get("oracles_passed", 0)
-    o_tot = scale.get("oracles_total", 5)
+    verdict_badge = _oracle_badge(run.get("release_gate") == "APPROVED")
+    o_pass = run.get("oracles_passed", 0)
+    o_tot = run.get("oracles_total", 5)
     core_rcpts = w2.get("core_receipts_total", 0)
     dupes = w2.get("duplicated_receipt_ids_count", 0)
     wire_calls = w3.get("captured_vendor_calls", 0)
     pii_leaks = w3.get("pii_canary_leaks", 0)
     aud_events = aud.get("total_events", 0)
     aud_rate = aud.get("compliance_rate", 0.0)
+    model_lbl = _esc(run.get("model_upstream", "scripted/fs-default"))
+    return f"""
+        <tr>
+          <td><strong>{_esc(title)}</strong><div class="sub">{model_lbl}</div></td>
+          <td>{verdict_badge}<div class="sub">{o_pass}/{o_tot} oracles</div></td>
+          <td><strong>{tot_j}</strong></td>
+          <td>{jps} req/s ({elapsed}s)</td>
+          <td>{lat.get("p50_ms", 0)} / {lat.get("p95_ms", 0)} / {lat.get("p99_ms", 0)} ms</td>
+          <td class="delta-good">{core_rcpts} / {dupes} dupes</td>
+          <td class="delta-good">{wire_calls} / {pii_leaks} leaks</td>
+          <td class="delta-good">{aud_events} ({round(float(aud_rate) * 100, 1)}%)</td>
+        </tr>"""
+
+
+def _scale_section_html(
+    scale: dict[str, Any] | None,
+    live: dict[str, Any] | None = None,
+) -> str:
+    rows: list[str] = []
+    if live:
+        rows.append(_extra_run_row("Live Model Rehearsal", live))
+    if scale:
+        rows.append(_extra_run_row("High-Volume Scale Fleet", scale))
+    if not rows:
+        return ""
     return f"""
   <section class="card">
-    <h2>5. High-Volume Scale Proof ({tot_j} Live End-User Journeys &bull; Go mail_hold)</h2>
+    <h2>5. Live Model &amp; High-Volume Scale Proofs (Go mail_hold)</h2>
     <p class="sub">
-      Same 15-service stack scaled via <code>--scale-users {scale.get("scale_users", 0)}</code>
-      (extensible to 2,000+ simulated users with zero code changes):
+      Same 15-service stack executed against live Gemini Platform inference and high-volume
+      concurrent fleets with zero application code changes:
     </p>
     <table style="margin-top:10px">
       <thead>
         <tr>
+          <th>Run Profile</th>
           <th>Release Gate</th>
           <th>Total Journeys</th>
           <th>Throughput / Elapsed</th>
@@ -84,15 +108,7 @@ def _scale_section_html(scale: dict[str, Any] | None) -> str:
         </tr>
       </thead>
       <tbody>
-        <tr>
-          <td>{verdict_badge}<div class="sub">{o_pass}/{o_tot} oracles</div></td>
-          <td><strong>{tot_j}</strong></td>
-          <td>{jps} req/s ({elapsed}s)</td>
-          <td>{lat.get("p50_ms", 0)} / {lat.get("p95_ms", 0)} / {lat.get("p99_ms", 0)} ms</td>
-          <td class="delta-good">{core_rcpts} / {dupes} dupes</td>
-          <td class="delta-good">{wire_calls} / {pii_leaks} leaks</td>
-          <td class="delta-good">{aud_events} ({round(float(aud_rate) * 100, 1)}%)</td>
-        </tr>
+        {"".join(rows)}
       </tbody>
     </table>
   </section>"""
@@ -104,6 +120,7 @@ def render_comparison_html(
     out_path: Path,
     *,
     scale: dict[str, Any] | None = None,
+    live: dict[str, Any] | None = None,
 ) -> Path:
     """Render a self-contained GM3 Light Before-vs-After Executive Simulation Scorecard."""
     b_oracles = {o["id"]: o for o in before.get("oracles", [])}
@@ -438,7 +455,7 @@ def render_comparison_html(
       </div>
     </div>
   </section>
-  {_scale_section_html(scale)}
+  {_scale_section_html(scale, live)}
 </div>
 </body>
 </html>

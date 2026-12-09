@@ -87,7 +87,7 @@ async def run_wave4_ledger_and_security_probes(stack: RunningStack) -> SwarmWave
             base_url="http://127.0.0.1:8020", timeout=15.0, trust_env=False
         ) as core,
         httpx.AsyncClient(
-            base_url="http://127.0.0.1:8300", timeout=20.0, trust_env=False
+            base_url="http://127.0.0.1:8300", timeout=60.0, trust_env=False
         ) as chan,
     ):
         # Probe 1 (AC-17): Self-transfer money conservation probe on Bob's ACC-3002

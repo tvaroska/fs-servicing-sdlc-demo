@@ -283,6 +283,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional high-volume scale simulation directory to include in HTML scorecard",
     )
     parser.add_argument(
+        "--live-dir",
+        default=None,
+        help="Optional live-model simulation directory to include in HTML scorecard",
+    )
+    parser.add_argument(
         "--html-out",
         default=str(tmp_root / "fs_sim_scorecard.html"),
         help="Comparison HTML output path",
@@ -297,7 +302,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.scale_dir
             else None
         )
-        out = render_comparison_html(b, a, Path(args.html_out), scale=s)
+        lv = (
+            json.loads((Path(args.live_dir) / "sim_receipt.json").read_text(encoding="utf-8"))
+            if args.live_dir
+            else None
+        )
+        out = render_comparison_html(b, a, Path(args.html_out), scale=s, live=lv)
         print(f"Rendered Before vs. After HTML scorecard: {out}")
         return 0
 

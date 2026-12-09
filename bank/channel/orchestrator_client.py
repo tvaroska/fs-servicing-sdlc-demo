@@ -31,7 +31,7 @@ class OrchestratorClient:
             orchestrator_url or os.getenv("FS_ORCHESTRATOR_URL") or DEFAULT_ORCHESTRATOR_URL
         )
         named = {"orchestrator": http_client} if http_client is not None else None
-        self._a2a = A2AClient(named_clients=named, caller_service="channel")
+        self._a2a = A2AClient(named_clients=named, caller_service="channel", timeout=60.0)
 
     async def aclose(self) -> None:
         await self._a2a.aclose()
