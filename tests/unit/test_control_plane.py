@@ -181,9 +181,14 @@ async def test_otp_retry_lockout_and_step_up_reuse_window(cp_env: dict) -> None:
         },
     )
     assert create_resp.status_code == 200
-    appr_id = create_resp.json()["approval_id"]
+    create_json = create_resp.json()
+    appr_id = create_json["approval_id"]
 
-    await client.post(f"/approvals/{appr_id}/consent", headers=cust_hdrs)
+    await client.post(
+        f"/approvals/{appr_id}/consent",
+        headers=cust_hdrs,
+        json={"decision": "approve", "values_hash": create_json["values_hash"]},
+    )
     await client.post(f"/approvals/{appr_id}/otp/send", headers=orch_hdrs, json={})
 
     # Wrong try 1 -> "That code didn't match. 2 tries left."
@@ -321,7 +326,11 @@ async def test_staff_queue_callback_gate_enforced(cp_env: dict) -> None:
     appr_id = appr["approval_id"]
 
     chan_cust = {**_svc_headers("channel"), HEADER_IDENTITY: cust_token}
-    await client.post(f"/approvals/{appr_id}/consent", headers=chan_cust)
+    await client.post(
+        f"/approvals/{appr_id}/consent",
+        headers=chan_cust,
+        json={"decision": "approve", "values_hash": appr["values_hash"]},
+    )
     await client.post(f"/approvals/{appr_id}/otp/send", headers=orch_hdrs, json={})
     await client.post(
         f"/approvals/{appr_id}/otp/verify",
@@ -891,7 +900,11 @@ async def test_staff_decision_tx_preserves_concurrent_steps(cp_env: dict) -> Non
 
     # Race customer consent + staff approval concurrently: both steps must survive and finalize!
     r_consent, r_staff = await asyncio.gather(
-        client.post(f"/approvals/{appr_id}/consent", headers=chan_cust),
+        client.post(
+            f"/approvals/{appr_id}/consent",
+            headers=chan_cust,
+            json={"decision": "approve", "values_hash": appr["values_hash"]},
+        ),
         client.post(
             f"/queue/{appr_id}/decision",
             headers={HEADER_IDENTITY: priya_tok},

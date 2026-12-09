@@ -185,7 +185,10 @@ async def test_uc2_open_savings_and_sanctions_stop(
                                 await chan_client.post(
                                     f"/conversations/{conv_id}/consent",
                                     headers={HEADER_IDENTITY: maria_tok},
-                                    json={"approval_id": approval_id},
+                                    json={
+                                        "approval_id": approval_id,
+                                        "values_hash": card["values_hash"],
+                                    },
                                 )
                             ).json()
                             assert c_res["approval"]["status"] == "approved"

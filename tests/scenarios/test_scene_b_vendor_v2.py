@@ -266,7 +266,11 @@ async def test_scene_b_vendor_v2_catalog_lifecycle_and_suspension(
                             await chan_client.post(
                                 f"/conversations/{conv_mid}/consent",
                                 headers={HEADER_IDENTITY: john_tok},
-                                json={"approval_id": mid_appr_id, "decision": "approve"},
+                                json={
+                                    "approval_id": mid_appr_id,
+                                    "decision": "approve",
+                                    "values_hash": rep_prep["approval_card"]["values_hash"],
+                                },
                             )
 
                             # 8. Dana suspends card_services mid-session -> key hashes published

@@ -211,7 +211,11 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
                                 await chan_client.post(
                                     f"/conversations/{conv_id}/consent",
                                     headers={HEADER_IDENTITY: john_tok},
-                                    json={"approval_id": addr_appr_id, "decision": "approve"},
+                                    json={
+                                        "approval_id": addr_appr_id,
+                                        "decision": "approve",
+                                        "values_hash": addr_card["values_hash"],
+                                    },
                                 )
                             ).json()
                             assert consent1["approval"]["status"] == "pending"
@@ -275,7 +279,11 @@ async def test_uc3_moving_full_lifecycle(backend_kind: str, tmp_path: Path) -> N
                                 await chan_client.post(
                                     f"/conversations/{conv_id}/consent",
                                     headers={HEADER_IDENTITY: john_tok},
-                                    json={"approval_id": close_appr_id, "decision": "approve"},
+                                    json={
+                                        "approval_id": close_appr_id,
+                                        "decision": "approve",
+                                        "values_hash": close_card["values_hash"],
+                                    },
                                 )
                             ).json()
                             assert consent2["approval"]["status"] == "pending"

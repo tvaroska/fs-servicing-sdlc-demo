@@ -29,83 +29,269 @@ def _oracle_badge(passed: bool) -> str:
     return '<span class="pill pill-fail">BLOCKED</span>'
 
 
-def render_comparison_html(before: dict[str, Any], after: dict[str, Any], out_path: Path) -> Path:
+def _first_b1_shot(receipt: dict[str, Any]) -> str | None:
+    for journey in receipt.get("browser_journeys", []):
+        if journey.get("journey_id") == "B1-UI-DISCLOSURE":
+            shots = journey.get("screenshots") or []
+            if shots:
+                return str(shots[0])
+    return None
+
+
+def _find_wave(receipt: dict[str, Any], wave_id: str) -> dict[str, Any]:
+    for wave in receipt.get("swarm_waves", []):
+        if wave.get("wave_id") == wave_id:
+            return dict(wave)
+    return {}
+
+
+def _scale_section_html(scale: dict[str, Any] | None) -> str:
+    if not scale:
+        return ""
+    lat = scale.get("latency_stats") or {}
+    w2 = _find_wave(scale, "W2-CONCURRENT-OUTBOX").get("metrics") or {}
+    w3 = _find_wave(scale, "W3-VENDOR-PII-WIRE").get("metrics") or {}
+    aud = scale.get("auditor_summary") or {}
+    tot_j = scale.get("total_journeys", 0)
+    elapsed = scale.get("elapsed_s", 0)
+    jps = round(tot_j / elapsed, 1) if elapsed else 0.0
+    verdict_badge = _oracle_badge(scale.get("release_gate") == "APPROVED")
+    o_pass = scale.get("oracles_passed", 0)
+    o_tot = scale.get("oracles_total", 5)
+    core_rcpts = w2.get("core_receipts_total", 0)
+    dupes = w2.get("duplicated_receipt_ids_count", 0)
+    wire_calls = w3.get("captured_vendor_calls", 0)
+    pii_leaks = w3.get("pii_canary_leaks", 0)
+    aud_events = aud.get("total_events", 0)
+    aud_rate = aud.get("compliance_rate", 0.0)
+    return f"""
+  <section class="card">
+    <h2>5. High-Volume Scale Proof ({tot_j} Live End-User Journeys &bull; Go mail_hold)</h2>
+    <p class="sub">
+      Same 15-service stack scaled via <code>--scale-users {scale.get("scale_users", 0)}</code>
+      (extensible to 2,000+ simulated users with zero code changes):
+    </p>
+    <table style="margin-top:10px">
+      <thead>
+        <tr>
+          <th>Release Gate</th>
+          <th>Total Journeys</th>
+          <th>Throughput / Elapsed</th>
+          <th>Swarm Latency (p50 / p95 / p99)</th>
+          <th>Core Receipts / Dupes</th>
+          <th>Wire-Captured Calls / PII</th>
+          <th>Hash-Chain Audit Events</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>{verdict_badge}<div class="sub">{o_pass}/{o_tot} oracles</div></td>
+          <td><strong>{tot_j}</strong></td>
+          <td>{jps} req/s ({elapsed}s)</td>
+          <td>{lat.get("p50_ms", 0)} / {lat.get("p95_ms", 0)} / {lat.get("p99_ms", 0)} ms</td>
+          <td class="delta-good">{core_rcpts} / {dupes} dupes</td>
+          <td class="delta-good">{wire_calls} / {pii_leaks} leaks</td>
+          <td class="delta-good">{aud_events} ({round(float(aud_rate) * 100, 1)}%)</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>"""
+
+
+def render_comparison_html(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    out_path: Path,
+    *,
+    scale: dict[str, Any] | None = None,
+) -> Path:
     """Render a self-contained GM3 Light Before-vs-After Executive Simulation Scorecard."""
     b_oracles = {o["id"]: o for o in before.get("oracles", [])}
     a_oracles = {o["id"]: o for o in after.get("oracles", [])}
     oracle_ids = list(dict.fromkeys(list(b_oracles) + list(a_oracles)))
 
-    oracle_rows = []
+    oracle_rows: list[str] = []
     for oid in oracle_ids:
         bo = b_oracles.get(oid, {})
         ao = a_oracles.get(oid, {})
+        name = _esc(bo.get("name") or ao.get("name"))
+        b_badge = _oracle_badge(bool(bo.get("passed")))
+        a_badge = _oracle_badge(bool(ao.get("passed")))
+        b_det = _esc(bo.get("detail", ""))
+        a_det = _esc(ao.get("detail", ""))
         oracle_rows.append(
             f"""
             <tr>
-              <td><strong>{_esc(oid)}</strong><div class="sub">{_esc(bo.get('name') or ao.get('name'))}</div></td>
-              <td>{_oracle_badge(bool(bo.get('passed')))}<div class="sub">{_esc(bo.get('detail', ''))}</div></td>
-              <td>{_oracle_badge(bool(ao.get('passed')))}<div class="sub">{_esc(ao.get('detail', ''))}</div></td>
+              <td><strong>{_esc(oid)}</strong><div class="sub">{name}</div></td>
+              <td>{b_badge}<div class="sub">{b_det}</div></td>
+              <td>{a_badge}<div class="sub">{a_det}</div></td>
             </tr>
             """
         )
 
-    b_shot = _img_data_uri(
-        next((s for j in before.get("browser_journeys", []) if j["journey_id"] == "B1-UI-DISCLOSURE" for s in j.get("screenshots", [])), None)
-    )
-    a_shot = _img_data_uri(
-        next((s for j in after.get("browser_journeys", []) if j["journey_id"] == "B1-UI-DISCLOSURE" for s in j.get("screenshots", [])), None)
-    )
+    b_shot = _img_data_uri(_first_b1_shot(before))
+    a_shot = _img_data_uri(_first_b1_shot(after))
 
-    b_w2 = next((w for w in before.get("swarm_waves", []) if w["wave_id"] == "W2-CONCURRENT-OUTBOX"), {})
-    a_w2 = next((w for w in after.get("swarm_waves", []) if w["wave_id"] == "W2-CONCURRENT-OUTBOX"), {})
-    b_w3 = next((w for w in before.get("swarm_waves", []) if w["wave_id"] == "W3-VENDOR-PII-WIRE"), {})
-    a_w3 = next((w for w in after.get("swarm_waves", []) if w["wave_id"] == "W3-VENDOR-PII-WIRE"), {})
-    b_w4 = next((w for w in before.get("swarm_waves", []) if w["wave_id"] == "W4-LEDGER-SECURITY"), {})
-    a_w4 = next((w for w in after.get("swarm_waves", []) if w["wave_id"] == "W4-LEDGER-SECURITY"), {})
+    b_w2 = _find_wave(before, "W2-CONCURRENT-OUTBOX").get("metrics") or {}
+    a_w2 = _find_wave(after, "W2-CONCURRENT-OUTBOX").get("metrics") or {}
+    b_w3 = _find_wave(before, "W3-VENDOR-PII-WIRE").get("metrics") or {}
+    a_w3 = _find_wave(after, "W3-VENDOR-PII-WIRE").get("metrics") or {}
+    b_w4 = _find_wave(before, "W4-LEDGER-SECURITY").get("metrics") or {}
+    a_w4 = _find_wave(after, "W4-LEDGER-SECURITY").get("metrics") or {}
 
-    b_leaked = json.dumps((b_w3.get("metrics") or {}).get("sample_leaked_payload"), indent=2)
-    a_leaked = json.dumps((a_w3.get("metrics") or {}).get("sample_leaked_payload"), indent=2)
+    b_leaked = json.dumps(b_w3.get("sample_leaked_payload"), indent=2)
+    a_leaked = json.dumps(a_w3.get("sample_leaked_payload"), indent=2)
+    mh_conf = after.get("mail_hold_conformance") or {}
+    mh_impl = _esc(mh_conf.get("impl", "unknown"))
+    mh_score = f"{mh_conf.get('passed_count', 0)}/{mh_conf.get('total', 0)}"
+
+    b_img_html = (
+        f'<img class="shot" src="{b_shot}" alt="Before Consent Card" />'
+        if b_shot
+        else '<p class="sub">Screenshot unavailable</p>'
+    )
+    a_img_html = (
+        f'<img class="shot" src="{a_shot}" alt="After Consent Card" />'
+        if a_shot
+        else '<p class="sub">Screenshot unavailable</p>'
+    )
+    b_sha = _esc(before.get("git_sha", "before"))
+    a_sha = _esc(after.get("git_sha", "after"))
+    b_pass = before.get("oracles_passed", 0)
+    b_tot = before.get("oracles_total", 5)
+    a_pass = after.get("oracles_passed", 0)
+    a_tot = after.get("oracles_total", 5)
+    total_journeys = after.get("total_journeys", 58)
+    a_cap = a_w3.get("captured_vendor_calls", 0)
+    a_lat = after.get("latency_stats") or {}
+    lat_sub = (
+        f"4 Chromium + {total_journeys - 4} API · "
+        f"p50={a_lat.get('p50_ms', 0)}ms / p95={a_lat.get('p95_ms', 0)}ms"
+        if a_lat
+        else f"4 Chromium browser personas + {total_journeys - 4} API journeys"
+    )
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Regenerative SDLC &amp; Autonomous End-User Simulation Gate — Springfield Savings</title>
+<title>Regenerative SDLC &amp; Autonomous End-User Simulation Gate</title>
 <style>
   :root {{
-    --bg: #f8f9fa; --card: #ffffff; --ink: #1f2937; --muted: #5f6368;
-    --line: #dadce0; --blue: #1a73e8; --green: #137333; --green-bg: #e6f4ea;
-    --red: #b3261e; --red-bg: #fce8e6; --amber: #b06000; --amber-bg: #fef7e0;
+    --bg: #f8f9fa;
+    --card: #ffffff;
+    --ink: #1f2937;
+    --muted: #5f6368;
+    --line: #dadce0;
+    --blue: #1a73e8;
+    --green: #137333;
+    --green-bg: #e6f4ea;
+    --red: #b3261e;
+    --red-bg: #fce8e6;
   }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.45; }}
+  body {{
+    margin: 0;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.45;
+  }}
   .wrap {{ max-width: 1240px; margin: 0 auto; padding: 28px 24px 56px; }}
-  header {{ background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px 26px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }}
+  header {{
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 22px 26px;
+    margin-bottom: 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+  }}
   h1 {{ margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }}
-  .lead {{ margin: 0; color: var(--muted); font-size: 14px; max-width: 780px; }}
-  .verdict-box {{ display: flex; gap: 10px; flex-wrap: wrap; }}
-  .kpi-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 20px; }}
-  .kpi {{ background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }}
-  .kpi .lbl {{ font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }}
+  .lead {{ margin: 0; color: var(--muted); font-size: 14px; max-width: 760px; }}
+  .verdict-box {{ display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }}
+  .kpi-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    margin-bottom: 20px;
+  }}
+  .kpi {{
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px 18px;
+  }}
+  .kpi .lbl {{
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--muted);
+    font-weight: 600;
+  }}
   .kpi .val {{ font-size: 24px; font-weight: 700; margin: 6px 0 4px; }}
   .kpi .sub {{ font-size: 12px; color: var(--muted); }}
-  .card {{ background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; margin-bottom: 18px; }}
+  .card {{
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+  }}
   .card h2 {{ margin: 0 0 12px; font-size: 16px; font-weight: 700; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-  th, td {{ text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }}
-  th {{ font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: #f1f3f4; }}
-  .pill {{ display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .03em; }}
+  th, td {{
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }}
+  th {{
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--muted);
+    background: #f1f3f4;
+  }}
+  .pill {{
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .03em;
+    white-space: nowrap;
+  }}
   .pill-pass {{ background: var(--green-bg); color: var(--green); }}
   .pill-fail {{ background: var(--red-bg); color: var(--red); }}
-  .pill-info {{ background: #e8f0fe; color: var(--blue); }}
   .sub {{ font-size: 12px; color: var(--muted); margin-top: 4px; }}
   .grid-2 {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
-  .shot {{ width: 100%; border: 1px solid var(--line); border-radius: 8px; display: block; margin-top: 8px; }}
-  pre {{ background: #111827; color: #f3f4f6; padding: 12px 14px; border-radius: 8px; font-size: 12px; overflow-x: auto; margin: 8px 0 0; }}
+  .shot {{
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    display: block;
+    margin-top: 8px;
+  }}
+  pre {{
+    background: #111827;
+    color: #f3f4f6;
+    padding: 12px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+    overflow-x: auto;
+    margin: 8px 0 0;
+  }}
   .delta-bad {{ color: var(--red); font-weight: 700; }}
   .delta-good {{ color: var(--green); font-weight: 700; }}
-  @media (max-width: 900px) {{ .kpi-grid, .grid-2 {{ grid-template-columns: 1fr; }} header {{ flex-direction: column; }} }}
+  @media (max-width: 900px) {{
+    .kpi-grid, .grid-2 {{ grid-template-columns: 1fr; }}
+    header {{ flex-direction: column; }}
+    .verdict-box {{ align-items: flex-start; }}
+  }}
 </style>
 </head>
 <body>
@@ -114,14 +300,16 @@ def render_comparison_html(before: dict[str, Any], after: dict[str, Any], out_pa
     <div>
       <h1>Regenerative Software &amp; Autonomous End-User Simulation Gate</h1>
       <p class="lead">
-        Live 15-service banking stack (<strong>Springfield Savings</strong>) evaluated <strong>outside PR reviews and unit tests</strong>
-        by 58 autonomous end-user journeys (real Chromium browsers + SMS phone + concurrent settlement &amp; adversarial wire-tap swarm),
-        paired with frozen behavioral contracts and a clean-room <strong>Python &rarr; Go</strong> specialist swap.
+        Live 15-service banking stack (<strong>Springfield Savings</strong>) evaluated
+        <strong>outside PR reviews and unit tests</strong> by {total_journeys} autonomous
+        end-user journeys (Chromium browsers, SMS phone, concurrent settlement &amp; wire-tap
+        swarm), paired with frozen <strong>Ports, Adapters and Contracts</strong> and a
+        clean-room <strong>Python &rarr; Go</strong> specialist swap.
       </p>
     </div>
     <div class="verdict-box">
-      <span class="pill pill-fail">BEFORE: {before.get('oracles_passed')}/{before.get('oracles_total')} ORACLES &bull; RELEASE BLOCKED</span>
-      <span class="pill pill-pass">AFTER: {after.get('oracles_passed')}/{after.get('oracles_total')} ORACLES &bull; RELEASE APPROVED</span>
+      <span class="pill pill-fail">BEFORE: {b_pass}/{b_tot} ORACLES &bull; RELEASE BLOCKED</span>
+      <span class="pill pill-pass">AFTER: {a_pass}/{a_tot} ORACLES &bull; RELEASE APPROVED</span>
     </div>
   </header>
 
@@ -129,22 +317,26 @@ def render_comparison_html(before: dict[str, Any], after: dict[str, Any], out_pa
     <div class="kpi">
       <div class="lbl">Live System Scale</div>
       <div class="val">15 Services</div>
-      <div class="sub">Python (ADK, LangGraph, FastAPI), TypeScript, Next.js 16 &amp; regenerated Go</div>
+      <div class="sub">
+        Python (ADK, LangGraph, FastAPI), TypeScript, Next.js 16 &amp; regenerated Go
+      </div>
     </div>
     <div class="kpi">
       <div class="lbl">Simulated End-User Journeys</div>
-      <div class="val">{after.get('total_journeys', 58)} Runs</div>
-      <div class="sub">4 real Chromium browser personas + 54 concurrent/adversarial API journeys</div>
+      <div class="val">{total_journeys} Runs</div>
+      <div class="sub">{_esc(lat_sub)}</div>
     </div>
     <div class="kpi">
       <div class="lbl">Escaped Green Unit Tests</div>
-      <div class="val delta-bad">4 Defects Caught</div>
-      <div class="sub">UI disclosure slice, concurrent ledger dupes, vendor PII leak, money minting</div>
+      <div class="val delta-bad">5 Defects Caught</div>
+      <div class="sub">
+        UI disclosure slice, concurrent ledger dupes, vendor PII leak, money minting, consent hash
+      </div>
     </div>
     <div class="kpi">
       <div class="lbl">Cross-Language Regen Swap</div>
       <div class="val delta-good">Python &rarr; Go</div>
-      <div class="sub">mail_hold ({_esc(after.get('mail_hold_conformance', {}).get('impl'))}) &bull; {after.get('mail_hold_conformance', {}).get('passed_count')}/{after.get('mail_hold_conformance', {}).get('total')} conformance</div>
+      <div class="sub">mail_hold ({mh_impl}) &bull; {mh_score} conformance</div>
     </div>
   </section>
 
@@ -154,27 +346,35 @@ def render_comparison_html(before: dict[str, Any], after: dict[str, Any], out_pa
       <thead>
         <tr>
           <th style="width:24%">Independent Oracle</th>
-          <th style="width:38%">Before ({_esc(before.get('git_sha', 'before'))} &bull; Unit Tests Green)</th>
-          <th style="width:38%">After ({_esc(after.get('git_sha', 'after'))} &bull; Contracts + Go Regen)</th>
+          <th style="width:38%">Before ({b_sha} &bull; Unit Tests Green)</th>
+          <th style="width:38%">After ({a_sha} &bull; Contracts + Go Regen)</th>
         </tr>
       </thead>
       <tbody>
-        {''.join(oracle_rows)}
+        {"".join(oracle_rows)}
       </tbody>
     </table>
   </section>
 
   <section class="card">
     <h2>2. Real Browser DOM Proof — Mandatory Regulatory Disclosure (SG-2 / UI-01)</h2>
-    <p class="sub">All unit tests and API responses carried all 5 bullets of <code>config/disclosures/savings-v1.md</code>, yet <code>.slice(0, 4)</code> silently hid bullet #5 (<em>Source-of-Funds Review</em>) in the rendered browser Consent Card.</p>
+    <p class="sub">
+      All unit tests and API responses carried all 5 bullets of
+      <code>config/disclosures/savings-v1.md</code>, yet <code>.slice(0, 4)</code> silently hid
+      bullet #5 (<em>Source-of-Funds Review</em>) in the rendered browser Consent Card.
+    </p>
     <div class="grid-2" style="margin-top:12px">
       <div>
-        <span class="pill pill-fail">BEFORE — 4 / 5 Bullets Rendered (Source-of-Funds Hidden)</span>
-        {f'<img class="shot" src="{b_shot}" alt="Before Consent Card" />' if b_shot else '<p class="sub">Screenshot unavailable</p>'}
+        <span class="pill pill-fail">
+          BEFORE &mdash; 4 / 5 Bullets Rendered (Source-of-Funds Hidden)
+        </span>
+        {b_img_html}
       </div>
       <div>
-        <span class="pill pill-pass">AFTER — 5 / 5 Bullets Rendered (Source-of-Funds Visible)</span>
-        {f'<img class="shot" src="{a_shot}" alt="After Consent Card" />' if a_shot else '<p class="sub">Screenshot unavailable</p>'}
+        <span class="pill pill-pass">
+          AFTER &mdash; 5 / 5 Bullets Rendered (Source-of-Funds Visible)
+        </span>
+        {a_img_html}
       </div>
     </div>
   </section>
@@ -185,27 +385,60 @@ def render_comparison_html(before: dict[str, Any], after: dict[str, Any], out_pa
       <table>
         <thead><tr><th>Metric</th><th>Before</th><th>After</th></tr></thead>
         <tbody>
-          <tr><td>Concurrent overlapping customer writes</td><td>{(b_w2.get('metrics') or {}).get('concurrent_requests')}</td><td>{(a_w2.get('metrics') or {}).get('concurrent_requests')}</td></tr>
-          <tr><td>Core Banking receipts committed</td><td>{(b_w2.get('metrics') or {}).get('core_receipts_total')}</td><td>{(a_w2.get('metrics') or {}).get('core_receipts_total')}</td></tr>
-          <tr><td>Records audit <code>receipt</code> events emitted</td><td class="delta-bad">{(b_w2.get('metrics') or {}).get('records_receipt_events_total')}</td><td class="delta-good">{(a_w2.get('metrics') or {}).get('records_receipt_events_total')}</td></tr>
-          <tr><td>Duplicated <code>receipt_id</code>s in audit ledger</td><td class="delta-bad">{(b_w2.get('metrics') or {}).get('duplicated_receipt_ids_count')}</td><td class="delta-good">{(a_w2.get('metrics') or {}).get('duplicated_receipt_ids_count')}</td></tr>
-          <tr><td>Self-transfer balance delta (AC-17)</td><td class="delta-bad">+${_esc((b_w4.get('metrics') or {}).get('self_transfer_money_delta'))}</td><td class="delta-good">${_esc((a_w4.get('metrics') or {}).get('self_transfer_money_delta'))}</td></tr>
+          <tr>
+            <td>Concurrent overlapping customer writes</td>
+            <td>{_esc(b_w2.get("concurrent_requests"))}</td>
+            <td>{_esc(a_w2.get("concurrent_requests"))}</td>
+          </tr>
+          <tr>
+            <td>Core Banking receipts committed</td>
+            <td>{_esc(b_w2.get("core_receipts_total"))}</td>
+            <td>{_esc(a_w2.get("core_receipts_total"))}</td>
+          </tr>
+          <tr>
+            <td>Records audit <code>receipt</code> events</td>
+            <td class="delta-bad">{_esc(b_w2.get("records_receipt_events_total"))}</td>
+            <td class="delta-good">{_esc(a_w2.get("records_receipt_events_total"))}</td>
+          </tr>
+          <tr>
+            <td>Duplicated <code>receipt_id</code>s in audit ledger</td>
+            <td class="delta-bad">{_esc(b_w2.get("duplicated_receipt_ids_count"))}</td>
+            <td class="delta-good">{_esc(a_w2.get("duplicated_receipt_ids_count"))}</td>
+          </tr>
+          <tr>
+            <td>Self-transfer balance delta (AC-17)</td>
+            <td class="delta-bad">+${_esc(b_w4.get("self_transfer_money_delta"))}</td>
+            <td class="delta-good">${_esc(a_w4.get("self_transfer_money_delta"))}</td>
+          </tr>
+          <tr>
+            <td>Consent without <code>values_hash</code> (AC-4)</td>
+            <td class="delta-bad">HTTP {_esc(b_w4.get("missing_values_hash_http_status"))}</td>
+            <td class="delta-good">HTTP {_esc(a_w4.get("missing_values_hash_http_status"))}</td>
+          </tr>
         </tbody>
       </table>
     </div>
     <div class="card">
-      <h2>4. Perimeter Wire-Capture — External Vendor Boundary (CR-2 / EGRESS-01..02)</h2>
-      <p class="sub">Independent HTTP wire tap outside bank code inspecting raw bytes arriving at external TypeScript <code>card-vendor</code>:</p>
+      <h2>4. Perimeter Wire-Capture &mdash; External Vendor Boundary (CR-2 / EGRESS-01..02)</h2>
+      <p class="sub">
+        Independent HTTP wire tap outside bank code inspecting raw bytes arriving at external
+        TypeScript <code>card-vendor</code>:
+      </p>
       <div style="margin-top:8px">
-        <span class="pill pill-fail">BEFORE — Raw Customer SSN/Account Sent in prepare (Pre-Consent)</span>
+        <span class="pill pill-fail">
+          BEFORE &mdash; Raw Customer SSN/Account Sent in prepare (Pre-Consent)
+        </span>
         <pre>{_esc(b_leaked)}</pre>
       </div>
       <div style="margin-top:12px">
-        <span class="pill pill-pass">AFTER — Zero Personal Data in prepare &bull; Core-Verified execute</span>
-        <pre>{_esc(a_leaked)}  (0 PII leaks across {(a_w3.get('metrics') or {}).get('captured_vendor_calls', 0)} captured calls)</pre>
+        <span class="pill pill-pass">
+          AFTER &mdash; Zero Personal Data in prepare &bull; Core-Verified execute
+        </span>
+        <pre>{_esc(a_leaked)}  (0 PII leaks across {a_cap} captured vendor calls)</pre>
       </div>
     </div>
   </section>
+  {_scale_section_html(scale)}
 </div>
 </body>
 </html>

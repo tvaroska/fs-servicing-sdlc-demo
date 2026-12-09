@@ -142,6 +142,25 @@ def sanitize_vendor_a2a_request(
         values=values,
         approved_scopes=approved_scopes,
     )
+    personal_fields = {"mailing_address", "email", "phone", "full_name"}
+    for fname in field_names:
+        val = values[fname]
+        if isinstance(val, (dict, list)):
+            raise EgressViolationError(
+                "invalid_field_type",
+                f"Field {fname!r} must be a scalar value, got {type(val).__name__}",
+                source_agent=source_agent,
+                destination=destination,
+                over_shared_fields=[fname],
+            )
+        if mode == "prepare" and fname in personal_fields:
+            raise EgressViolationError(
+                "pre_consent_personal_data",
+                f"Personal-data field {fname!r} cannot leave the bank during pre-consent prepare",
+                source_agent=source_agent,
+                destination=destination,
+                over_shared_fields=[fname],
+            )
     filtered_values = {fname: values[fname] for fname in field_names}
 
     vendor_call_id = new_vendor_call_id()

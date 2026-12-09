@@ -108,12 +108,13 @@ max-statements = 155
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "ANN", "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915"]
 "scripts/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "PLR0915"]
+"sim_users/**/*.py" = ["S105", "S603", "S607", "PLR0915"]
 "bank/**/server.py" = ["S104"]
 "specialists/**/server.py" = ["S104"]
 "vendor/**/server.py" = ["S104"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["bank", "model_gateway", "scripts", "specialists", "tests", "vendor"]
+known-first-party = ["bank", "model_gateway", "scripts", "sim_users", "specialists", "tests", "vendor"]
 
 [tool.mypy]
 python_version = "3.12"

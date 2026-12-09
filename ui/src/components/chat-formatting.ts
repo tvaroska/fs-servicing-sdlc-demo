@@ -151,8 +151,7 @@ export function extractDisclosureLines(card: ApprovalCard): string[] {
           .replace(/\*\*/g, "")
           .trim()
       )
-      .filter((line) => line.length > 0 && !line.startsWith("Springfield Savings"))
-      .slice(0, 4);
+      .filter((line) => line.length > 0 && !line.startsWith("Springfield Savings"));
   }
   return card.disclosure ? [card.disclosure] : [];
 }

@@ -392,10 +392,10 @@ async def record_customer_consent(
             )
             expired_now = True
         else:
-            if values_hash is not None and not secrets.compare_digest(
+            if not values_hash or not secrets.compare_digest(
                 str(values_hash), str(row["values_hash"])
             ):
-                msg = "Consent values_hash does not match approval values"
+                msg = "Consent values_hash is required and must match approval values"
                 raise ValueError(msg)
 
             if decision == "reject":

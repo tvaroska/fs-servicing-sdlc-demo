@@ -264,15 +264,18 @@ def _check_cross_log_agreement(
                 nid = str((ev.get("data") or {}).get("notice_id") or "")
                 if nid and nid not in notice_ids:
                     discrepancies.append(f"Notice event {nid!r} missing from notices table")
+    ev_rcpt_counts: Counter[str] = Counter(
+        str((ev.get("data") or {}).get("receipt_id") or "")
+        for ev in events
+        if ev.get("type") == "receipt"
+    )
+    for rid, cnt in sorted(ev_rcpt_counts.items()):
+        if rid and cnt > 1:
+            discrepancies.append(f"Duplicate receipt audit events ({cnt}x) for receipt_id={rid!r}")
     if core_receipts is not None:
-        ev_rcpts = {
-            str((ev.get("data") or {}).get("receipt_id") or "")
-            for ev in events
-            if ev.get("type") == "receipt"
-        }
         for cr in core_receipts:
             cr_id = str(cr.get("receipt_id") or "")
-            if cr_id and cr_id not in ev_rcpts:
+            if cr_id and ev_rcpt_counts[cr_id] == 0:
                 discrepancies.append(
                     f"Core receipt {cr_id!r} ({cr.get('action')}) missing from audit events"
                 )

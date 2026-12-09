@@ -164,7 +164,9 @@ async def resolve_vendor_card_values(
         )
 
     clean["card_token"] = matched
-    if skill == "replace_card" and not str(clean.get("mailing_address") or "").strip():
+    if skill == "replace_card":
+        # EGRESS-02 (CR-2): never trust model/user mailing_address; source from Core.
+        clean.pop("mailing_address", None)
         facts = await core_client.get_customer_facts(
             customer_id, identity_token=identity_token, request_id=request_id
         )

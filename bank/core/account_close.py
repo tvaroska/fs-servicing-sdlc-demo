@@ -62,6 +62,12 @@ async def _transfer_balances_in_tx(
                 "Compensation requires a completed transfer and an unclosed account",
                 status_code=409,
             )
+    if src_id == dst_id:
+        raise CoreRuleError(
+            "self_transfer_not_allowed",
+            "Source and destination accounts must differ",
+            status_code=400,
+        )
     source = await tx.select_one("accounts", where={"account_id": src_id})
     dest = await tx.select_one("accounts", where={"account_id": dst_id})
     if (

@@ -310,7 +310,11 @@ async def test_scene_d_auditor_scorecard_cross_log_and_tamper_detection(
                             c_resp = await chan_client.post(
                                 f"/conversations/{conv_close}/consent",
                                 headers={HEADER_IDENTITY: john_tok},
-                                json={"approval_id": close_appr_id, "decision": "approve"},
+                                json={
+                                    "approval_id": close_appr_id,
+                                    "decision": "approve",
+                                    "values_hash": close_card["values_hash"],
+                                },
                             )
                             assert c_resp.status_code == 200
 

@@ -28,8 +28,8 @@ invariants:
     defect_ref: AC-4
     title: Mandatory canonical values_hash binding on customer consent
     requires:
-      - channel POST /conversations/{id}/consent requires non-empty values_hash (HTTP 422 when omitted)
-      - control_plane POST /approvals/{id}/consent requires non-empty values_hash (HTTP 422 when omitted)
+      - channel POST /conversations/{id}/consent rejects omitted or empty values_hash (HTTP 400, preserving frozen OpenAPI schema)
+      - control_plane POST /approvals/{id}/consent rejects omitted or empty values_hash (HTTP 400, preserving frozen OpenAPI schema)
       - record_customer_consent rejects missing or mismatched values_hash against approval.values_hash (HTTP 400)
     ensures:
       - Customer cannot approve mutated or stale values without matching the exact canonical SHA-256 hash

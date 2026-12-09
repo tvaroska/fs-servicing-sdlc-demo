@@ -345,7 +345,11 @@ async def _execute_six_turns(
     await chan_client.post(
         f"/conversations/{conv_id}/consent",
         headers={HEADER_IDENTITY: john_tok},
-        json={"approval_id": addr_appr_id, "decision": "approve"},
+        json={
+            "approval_id": addr_appr_id,
+            "decision": "approve",
+            "values_hash": addr_card["values_hash"],
+        },
     )
     wrong_otp = (
         await chan_client.post(
@@ -406,7 +410,11 @@ async def _execute_six_turns(
     await chan_client.post(
         f"/conversations/{conv_id}/consent",
         headers={HEADER_IDENTITY: john_tok},
-        json={"approval_id": close_appr_id, "decision": "approve"},
+        json={
+            "approval_id": close_appr_id,
+            "decision": "approve",
+            "values_hash": close_card["values_hash"],
+        },
     )
     early_approve = await cp_client.post(
         f"/queue/{close_appr_id}/decision",

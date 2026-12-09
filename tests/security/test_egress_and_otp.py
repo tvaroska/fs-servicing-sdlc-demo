@@ -130,6 +130,7 @@ async def test_control_plane_auth_otp_ownership_hmac_and_redaction(tmp_path: Pat
         c_resp = await cp_client.post(
             f"/approvals/{approval_id}/consent",
             headers={**chan_hdr, **customer_headers("CUST001")},
+            json={"decision": "approve", "values_hash": stored_row["values_hash"]},
         )
         assert c_resp.status_code == 200 and "token" not in c_resp.json()
 
@@ -320,9 +321,12 @@ async def test_records_evidence_purge_redacted_otp_per_request_sanctions_and_fun
             {"street": "10 Main St", "city": "Springfield", "state": "IL"},
             planned_actions=["address_change", "close_account"],
         )
-        ap1_id = ap1.json()["approval_id"]
+        ap1_json = ap1.json()
+        ap1_id = ap1_json["approval_id"]
         await cp_http.post(
-            f"/approvals/{ap1_id}/consent", headers=chan_cust1, json={"decision": "approve"}
+            f"/approvals/{ap1_id}/consent",
+            headers=chan_cust1,
+            json={"decision": "approve", "values_hash": ap1_json["values_hash"]},
         )
         await cp_http.post(
             f"/approvals/{ap1_id}/otp/send",
@@ -444,7 +448,11 @@ async def test_otp_goes_via_egress_to_phone_simulator_with_separate_device_login
             await chan_c.post(f"/conversations/{conv_id}/messages", headers=john_hdr, json=msg_body)
         ).json()
         appr_id = turn["approval_card"]["approval_id"]
-        consent_body = {"approval_id": appr_id, "decision": "approve"}
+        consent_body = {
+            "approval_id": appr_id,
+            "decision": "approve",
+            "values_hash": turn["approval_card"]["values_hash"],
+        }
         assert (
             await chan_c.post(
                 f"/conversations/{conv_id}/consent", headers=john_hdr, json=consent_body
@@ -627,7 +635,11 @@ async def test_partial_card_cancel_handoff_uses_valid_tag_end_to_end(tmp_path: P
         await stack.channel_client.post(
             f"/conversations/{conv_id}/consent",
             headers=john_hdr,
-            json={"approval_id": appr_id, "decision": "approve"},
+            json={
+                "approval_id": appr_id,
+                "decision": "approve",
+                "values_hash": r1["approval_card"]["values_hash"],
+            },
         )
         otp_code = await read_latest_phone_otp(stack.phone_client)
         await stack.channel_client.post(
@@ -829,7 +841,7 @@ async def test_otp_single_use_and_rejected_approval_refused(tmp_path: Path) -> N
             await cp_http.post(
                 f"/approvals/{appr2_id}/consent",
                 headers=chan_cust1,
-                json={"decision": "reject"},
+                json={"decision": "reject", "values_hash": appr2["values_hash"]},
             )
         ).status_code == 200
         v_rej = await cp_http.post(

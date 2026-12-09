@@ -504,6 +504,7 @@ async def test_concurrent_resume_executes_once_and_preserves_remaining_plan_step
             addr_appr_id,
             customer_id="CUST001",
             decision="approve",
+            values_hash=turn["approval_card"]["values_hash"],
             identity_token=john_hdr[HEADER_IDENTITY],
         )
         await send_approval_otp(stack.control_plane_store, addr_appr_id, customer_id="CUST001")

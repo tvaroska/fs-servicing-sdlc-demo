@@ -458,7 +458,11 @@ async def test_p8_approval_card_cleared_on_subsequent_turn_after_approval(
         # Customer consents and completes OTP via Channel
         consent_resp = await stack.channel_client.post(
             f"/conversations/{conv_id}/consent",
-            json={"approval_id": approval_id, "decision": "approve"},
+            json={
+                "approval_id": approval_id,
+                "decision": "approve",
+                "values_hash": card["values_hash"],
+            },
             headers=headers,
         )
         assert consent_resp.status_code == 200

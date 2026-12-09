@@ -31,6 +31,7 @@ import {
 } from "../src/lib/server-auth";
 import {
   buildCustomerHandleLabels,
+  extractDisclosureLines,
   formatCustomerFieldValue,
 } from "../src/components/chat-formatting";
 
@@ -320,6 +321,29 @@ describe("Next.js BFF API route handlers (/api/session, /api/channel, /api/staff
       formatCustomerFieldValue("mailing_address", "tok_cc_4821", labels),
       "tok_cc_4821"
     );
+  });
+
+  it("renders all 5 regulatory disclosure bullets from savings-v1.md without truncation (UI-01 / SG-2)", () => {
+    const rawDisclosure = fs.readFileSync(
+      path.resolve(process.cwd(), "..", "config", "disclosures", "savings-v1.md"),
+      "utf-8"
+    );
+    const lines = extractDisclosureLines({
+      approval_id: "appr_disc_1",
+      action: "open_account",
+      specialist: "open_account",
+      values: { account_type: "savings", initial_deposit: "750.00" },
+      reasons: [],
+      required_steps: ["consent"],
+      completed_steps: [],
+      disclosure: "savings-v1",
+      display: {
+        disclosure_id: "savings-v1",
+        disclosure: rawDisclosure,
+      },
+    });
+    assert.equal(lines.length, 5);
+    assert.ok(lines.some((line) => line.includes("Source-of-Funds Review")));
   });
 
   it("enforces 401/403 customer-vs-staff boundary on /api/staff and routes staff to channel proxies", async () => {

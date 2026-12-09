@@ -7,7 +7,6 @@ import argparse
 import hashlib
 import json
 import os
-import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -98,7 +97,9 @@ def verify_mail_hold_conformance(url: str, secrets_dir: Path | None = None) -> d
         results.append(
             {
                 "id": "MH-HEALTH",
-                "passed": r_health.status_code == 200 and r_health.json().get("agent") == "mail_hold",
+                "passed": (
+                    r_health.status_code == 200 and r_health.json().get("agent") == "mail_hold"
+                ),
                 "detail": f"status={r_health.status_code} impl={impl}",
             }
         )
@@ -263,7 +264,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.write_lock:
         lock = write_lock()
-        print(f"Wrote {LOCK_PATH} ({len(lock['contracts'])} contracts, sha={lock['bundle_sha256'][:12]})")
+        n_contracts = len(lock["contracts"])
+        sha_short = lock["bundle_sha256"][:12]
+        print(f"Wrote {LOCK_PATH} ({n_contracts} contracts, sha={sha_short})")
         return 0
 
     exit_code = 0

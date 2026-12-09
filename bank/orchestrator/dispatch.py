@@ -572,16 +572,29 @@ class SpecialistDispatcher:
                 result=ref,
             )
 
+        prepare_payload_values = dict(resolved.values)
+        if skill == "replace_card" and await self._is_vendor_agent(agent_name):
+            # EGRESS-01 (CR-2): send only opaque card_token in vendor prepare (no PII pre-consent).
+            prepare_payload_values.pop("mailing_address", None)
+
         prep_res, task_id = await self.call_specialist(
             agent_name=agent_name,
             agent_url=agent_url,
-            payload=ServicingPayload(mode="prepare", skill=skill, values=resolved.values),
+            payload=ServicingPayload(mode="prepare", skill=skill, values=prepare_payload_values),
             identity_token=identity_token,
             request_id=request_id,
             conversation_id=conversation_id,
             task_id=specialist_task_id,
             user_text=user_text,
         )
+        if (
+            skill == "replace_card"
+            and prep_res.status == "ready"
+            and "mailing_address" in resolved.values
+        ):
+            merged_prep_values = dict(prep_res.values or {})
+            merged_prep_values["mailing_address"] = resolved.values["mailing_address"]
+            prep_res = prep_res.model_copy(update={"values": merged_prep_values})
         if prep_res.status == "input_required":
             return StepOutcome(
                 phase="input_required",

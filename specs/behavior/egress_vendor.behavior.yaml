@@ -19,6 +19,6 @@ invariants:
     requires:
       - Orchestrator unconditionally resolves replace_card mailing_address from Core Banking customer record (ignoring any model-supplied mailing_address text)
       - Egress rejects non-scalar (dict/list) argument values for approved string fields with HTTP 403 (code: invalid_field_type)
-      - Egress verifies replace_card execute mailing_address equals Core Banking authoritative address for the verified customer identity (HTTP 403, code: unverified_personal_data on mismatch)
+      - On replace_card execute, Egress verifies the signed Control Plane approval token bound to the canonical values_hash of the Core-sourced mailing_address
     ensures:
       - Hostile or confused chat text (e.g. pasted SSN, account number, or JSON object) can never be smuggled inside an approved vendor field name

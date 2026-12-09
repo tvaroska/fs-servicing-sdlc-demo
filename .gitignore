@@ -50,7 +50,12 @@ secrets/
 logs/
 
 # Node.js / Next.js
+node_modules
 node_modules/
 ui/node_modules/
+vendor/card_services/node_modules
 ui/.next/
 ui/out/
+
+# Go regenerated binaries
+regen/mail_hold_go/mail_hold_go

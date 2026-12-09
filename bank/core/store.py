@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ from bank.common.store import InMemoryBackend, StorageBackend, StorageTransactio
 
 CORE_METADATA = MetaData()
 REVOKED_CACHE_TTL_SECONDS = 2.0
+OUTBOX_CLAIM_LEASE_SECONDS = 30.0
 
 CUSTOMERS_TABLE = Table(
     "customers",
@@ -131,6 +133,7 @@ OUTBOX_EVENTS_TABLE = Table(
     Column("dedupe_key", String(128), nullable=False, unique=True),
     Column("request_id", String(64), nullable=False),
     Column("payload", JSON, nullable=False),
+    Column("claimed_at", String(64), nullable=True),
     Column("delivered_at", String(64), nullable=True),
     Column("created_at", String(64), nullable=False),
 )
@@ -307,32 +310,85 @@ class CoreStore:
                 "dedupe_key": dedupe_key,
                 "request_id": request_id,
                 "payload": dict(payload),
+                "claimed_at": None,
                 "delivered_at": None,
                 "created_at": utc_now_iso(),
             },
         )
 
-    async def flush_outbox(self) -> int:
-        """Deliver pending transactional outbox notices and receipt events to Records."""
-        pending = await self.backend.select_rows(
-            "outbox_events", where={"delivered_at": None}, order_by="id"
-        )
-        delivered = 0
-        for row in pending:
-            kind = str(row.get("kind") or "")
-            payload = dict(row.get("payload") or {})
-            if kind == "notice":
-                await self.send_notice(payload)
-            elif kind == "receipt_event":
-                await self.record_event(
-                    request_id=str(row.get("request_id") or "req_core"),
-                    event_type="receipt",
-                    data=payload,
-                )
-            await self.backend.update_rows(
-                "outbox_events",
-                where={"id": row["id"]},
-                values={"delivered_at": utc_now_iso()},
+    @staticmethod
+    def _is_claim_active(claimed_at: Any, now_ts: float) -> bool:
+        raw = str(claimed_at or "").strip()
+        if not raw:
+            return False
+        try:
+            claimed_ts = float(raw.split(":", 1)[0])
+        except ValueError:
+            return True
+        return (now_ts - claimed_ts) < OUTBOX_CLAIM_LEASE_SECONDS
+
+    async def _claim_pending_outbox(self) -> tuple[str, list[dict[str, Any]]]:
+        now_ts = time.time()
+        claim_token = f"{now_ts:.6f}:{uuid.uuid4().hex[:12]}"
+        claimed: list[dict[str, Any]] = []
+        async with self.backend.transaction() as tx:
+            pending = await tx.select_rows(
+                "outbox_events", where={"delivered_at": None}, order_by="id"
             )
-            delivered += 1
+            for row in pending:
+                if self._is_claim_active(row.get("claimed_at"), now_ts):
+                    continue
+                updated = await tx.update_rows(
+                    "outbox_events",
+                    where={
+                        "id": row["id"],
+                        "claimed_at": row.get("claimed_at"),
+                        "delivered_at": None,
+                    },
+                    values={"claimed_at": claim_token},
+                )
+                if updated == 1:
+                    claimed.append(dict(row))
+        return claim_token, claimed
+
+    async def _release_outbox_claims(self, claim_token: str, row_ids: list[int]) -> None:
+        if not row_ids:
+            return
+        async with self.backend.transaction() as tx:
+            for row_id in row_ids:
+                await tx.update_rows(
+                    "outbox_events",
+                    where={"id": row_id, "claimed_at": claim_token, "delivered_at": None},
+                    values={"claimed_at": None},
+                )
+
+    async def flush_outbox(self) -> int:
+        """Atomically claim and deliver pending transactional outbox items to Records."""
+        claim_token, claimed = await self._claim_pending_outbox()
+        if not claimed:
+            return 0
+        delivered = 0
+        remaining_ids = [int(r["id"]) for r in claimed]
+        try:
+            for row in claimed:
+                kind = str(row.get("kind") or "")
+                payload = dict(row.get("payload") or {})
+                if kind == "notice":
+                    await self.send_notice(payload)
+                elif kind == "receipt_event":
+                    await self.record_event(
+                        request_id=str(row.get("request_id") or "req_core"),
+                        event_type="receipt",
+                        data=payload,
+                    )
+                await self.backend.update_rows(
+                    "outbox_events",
+                    where={"id": row["id"], "claimed_at": claim_token},
+                    values={"delivered_at": utc_now_iso(), "claimed_at": None},
+                )
+                remaining_ids.remove(int(row["id"]))
+                delivered += 1
+        except BaseException:
+            await self._release_outbox_claims(claim_token, remaining_ids)
+            raise
         return delivered

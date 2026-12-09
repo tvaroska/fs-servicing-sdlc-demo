@@ -817,7 +817,11 @@ async def test_stale_policy_facts_escalate_to_staff_and_pending_approval_expires
         await chan_c.post(
             f"/conversations/{conv_id}/consent",
             headers=john_hdr,
-            json={"approval_id": close_appr_id, "decision": "approve"},
+            json={
+                "approval_id": close_appr_id,
+                "decision": "approve",
+                "values_hash": card["values_hash"],
+            },
         )
         r_otp = (
             await chan_c.post(

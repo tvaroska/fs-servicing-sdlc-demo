@@ -99,24 +99,13 @@ export function executeVendorServicing(
     };
   }
 
-  // replace_card (v2)
-  const mailingAddress =
-    typeof values.mailing_address === "string" ? values.mailing_address.trim() : "";
-  if (!mailingAddress) {
-    return {
-      status: "refused",
-      code: "missing_mailing_address",
-      errors: ["mailing_address is required for replace_card"],
-    };
-  }
-
+  // replace_card (v2): prepare requires only opaque card_token (zero personal data pre-consent)
   if (payload.mode === "prepare") {
     store.recordPrepare(cardToken, "replace_card", vendorCallId, nowIso);
     return {
       status: "ready",
       values: {
         card_token: cardToken,
-        mailing_address: mailingAddress,
       },
       facts: {
         card_type: card.card_type,
@@ -124,8 +113,18 @@ export function executeVendorServicing(
         current_status: card.status,
       },
       display: {
-        summary: `Replace ${card.card_type} card ending ${card.last4} and ship to ${mailingAddress}`,
+        summary: `Replace ${card.card_type} card ending ${card.last4}`,
       },
+    };
+  }
+
+  const mailingAddress =
+    typeof values.mailing_address === "string" ? values.mailing_address.trim() : "";
+  if (!mailingAddress) {
+    return {
+      status: "refused",
+      code: "missing_mailing_address",
+      errors: ["mailing_address is required for replace_card execute"],
     };
   }
 
