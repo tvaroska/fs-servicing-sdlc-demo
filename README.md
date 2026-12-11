@@ -4,6 +4,24 @@ John changes his address, holds his mail, then asks to close his old checking ac
 
 > Runs fully offline against *Springfield Savings*, a synthetic bank. No cloud credentials needed.
 
+## Regenerative SDLC & End-User Simulation Demo
+
+Compare two branches on the same multi-agent banking core (`before-baseline` @ `bc8163a` vs. `after-regen` / `main` @ `HEAD`) using **Ports, Adapters and Contracts**:
+
+| Component | Role in Demo |
+| :--- | :--- |
+| [`specs/behavior/*.yaml`](specs/behavior/mail_hold.behavior.yaml) & [`specs/contract.lock.json`](specs/contract.lock.json) | Compact frozen behavioral contracts checked in repo/CI (17 contracts, no bloated prompt specs) |
+| [`scripts/verify_contracts.py`](scripts/verify_contracts.py) | Verifies lockfile integrity and live A2A conformance across Python and Go specialists |
+| [`regen/mail_hold_go/`](regen/mail_hold_go/) & [`prompts/REGENERATE.md`](prompts/REGENERATE.md) | Clean-room stdlib Go `mail_hold` A2A replacement generated purely from frozen contracts |
+| [`sim_users/`](sim_users/) & [`scripts/demo_cli.py`](scripts/demo_cli.py) | `< 10s` CLI replay + 58-journey Playwright/swarm release gate and HTML delta scorecard |
+
+```bash
+uv run python -m scripts.verify_contracts --check-lock          # verify 17 frozen contract hashes
+uv run python -m scripts.demo_cli                               # <10s offline 6-turn takeover replay
+(cd regen/mail_hold_go && go test ./...)                        # clean-room Go specialist unit tests
+uv run python -m sim_users.run_simulation --label after --mail-hold-impl go --out-dir /tmp/fs_sim_after
+```
+
 ![Same chat, two setups: rules in the agent vs. rules in code](docs/assets/architecture_card.svg)
 
 ## Why Not Let the Agent Enforce It?

@@ -178,7 +178,7 @@ def render_comparison_html(
     a_w4 = _find_wave(after, "W4-LEDGER-SECURITY").get("metrics") or {}
 
     b_leaked = json.dumps(b_w3.get("sample_leaked_payload"), indent=2)
-    a_leaked = json.dumps(a_w3.get("sample_leaked_payload"), indent=2)
+    a_raw_leak = a_w3.get("sample_leaked_payload")
     mh_conf = after.get("mail_hold_conformance") or {}
     mh_impl = _esc(mh_conf.get("impl", "unknown"))
     mh_score = f"{mh_conf.get('passed_count', 0)}/{mh_conf.get('total', 0)}"
@@ -201,6 +201,11 @@ def render_comparison_html(
     a_tot = after.get("oracles_total", 5)
     total_journeys = after.get("total_journeys", 58)
     a_cap = a_w3.get("captured_vendor_calls", 0)
+    if a_raw_leak is None:
+        a_leak_summary = f"none (0 PII leaks across {a_cap} captured vendor calls)"
+    else:
+        a_dump = json.dumps(a_raw_leak, indent=2)
+        a_leak_summary = f"{a_dump}  (0 PII leaks across {a_cap} captured vendor calls)"
     a_lat = after.get("latency_stats") or {}
     lat_sub = (
         f"4 Chromium + {total_journeys - 4} API · "
@@ -419,7 +424,10 @@ def render_comparison_html(
 
   <section class="grid-2">
     <div class="card">
-      <h2>3. Concurrent Ledger 1:1 Receipt Bijection (AC-1 / LEDGER-01)</h2>
+      <h2>
+        3. Ledger Bijection, Self-Transfer &amp; Auth Invariants
+        (AC-1 / LEDGER-01, AC-17, AC-4)
+      </h2>
       <table>
         <thead><tr><th>Metric</th><th>Before</th><th>After</th></tr></thead>
         <tbody>
@@ -472,7 +480,7 @@ def render_comparison_html(
         <span class="pill pill-pass">
           AFTER &mdash; Zero Personal Data in prepare &bull; Core-Verified execute
         </span>
-        <pre>{_esc(a_leaked)}  (0 PII leaks across {a_cap} captured vendor calls)</pre>
+        <pre>{_esc(a_leak_summary)}</pre>
       </div>
     </div>
   </section>
