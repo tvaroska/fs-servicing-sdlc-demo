@@ -1,5 +1,8 @@
 # Governed Banking Agents: The Takeover No Single Call Shows
 
+> [!NOTE]
+> **Archived demo snapshot (`2026-12-11`, pre-`v0.3.2`).** This repository is frozen for the regenerative SDLC walkthrough (`before-baseline` @ `bc8163a` vs. `after-regen` @ `d02a7af`) and is not actively maintained.
+
 John changes his address, holds his mail, then asks to close his old checking account. Each step looks fine to the agent, but by turn 6 it is moving $5,200 out of an account whose address changed today. Core banking won't release it until a banker calls back and signs off on those exact values.
 
 > Runs fully offline against *Springfield Savings*, a synthetic bank. No cloud credentials needed.
